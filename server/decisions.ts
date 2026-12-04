@@ -134,7 +134,7 @@ export function agentGate(job: ResumeJob, observed: AgentObservation | null, mod
   if (agent.pendingPermissions.length > 0 || agent.attentionReason === "permission") {
     return canceled("permission", "agent is waiting for permission or input");
   }
-  if (inTurn(agent) || observed.recovering || observed.queue === "pending") return "wait";
+  if (inTurn(agent) || observed.turnActive || observed.recovering || observed.queue === "pending") return "wait";
   if (!job.enabled && mode === "auto") return "skip";
   return null;
 }

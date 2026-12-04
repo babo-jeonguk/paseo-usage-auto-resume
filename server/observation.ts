@@ -27,6 +27,8 @@ export interface AgentObservation {
   lastUserMessageAt: string | null;
   queue: QueueState;
   recovering: boolean;
+  /** A turn started after the observation's snapshot was loaded, so the snapshot's idle is stale. */
+  turnActive: boolean;
 }
 
 /** The agent's timeline tail, oldest first, and the latest user message it holds. */
@@ -59,14 +61,25 @@ export interface SessionLaunch {
 /** Reads a host agent's timeline and queue, and remembers sessions, recovery and our own sends. */
 export interface HostObserver {
   onSessionOpened(request: SessionOpenLike): void;
-  onTurnActivity(agentId: string, provider?: string): void;
+  onTurnStarted(agentId: string, provider?: string): void;
+  onTurnEnded(agentId: string, provider?: string): void;
   onAgentClosed(agentId: string, provider?: string): void;
   onAgentArchived(agentId: string): void;
   launchFor(agentId: string, provider: string, saved: LaunchContext | undefined): SessionLaunch;
   clearLaunch(agentId: string, token: unknown): void;
-  markSending(agentId: string, provider: string, active: boolean): void;
+  beginSend(agentId: string, provider: string): () => void;
   readTimeline(api: ResumerApi, agentId: string): Promise<TimelineTail>;
-  observeForDelivery(api: ResumerApi, agent: PaseoAgent, options: { resumeOnStartup: boolean }): Promise<AgentObservation>;
+  /**
+   * A turn-start sequence read before the caller's `sinceTurnSeq` snapshot, so a turn starting
+   * during either await is still reported as active.
+   */
+  turnSequence(): number;
+  hasTurnStartedSince(agentId: string, provider: string, since: number): boolean;
+  observeForDelivery(
+    api: ResumerApi,
+    agent: PaseoAgent,
+    options: { resumeOnStartup: boolean; sinceTurnSeq?: number },
+  ): Promise<AgentObservation>;
 }
 
 const TAIL_TIMELINE_ITEMS = 20;
@@ -104,8 +117,11 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
   const now = options.now ?? (() => new Date());
   /** Each agent's current session: its provider, remembered launch and startup-recovery grace. */
   const sessions = new Map<string, ObservedSession>();
-  /** The provider each agent's own continue is being sent for right now, whose reopen must not arm grace. */
-  const sending = new Map<string, string>();
+  /** Providers each agent's own continues are being sent for right now, whose reopen must not arm grace. */
+  const sending = new Map<string, Set<{ provider: string }>>();
+  /** The last turn-start sequence per agent and provider, kept apart from sessions so a stale start cannot create one. */
+  const turnStarts = new Map<string, Map<string, number>>();
+  let turnStartSeq = 0;
   /** Hosts that answered `queue.list()` as a version that does not have it. */
   const unsupportedHosts = new WeakSet<ResumerApi>();
 
@@ -114,7 +130,8 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
 
   function onSessionOpened(request: SessionOpenLike): void {
     if (request.purpose !== "interactive" || isSubagent(request)) return;
-    const suppressed = sending.has(request.agentId) && matchesProvider(sending.get(request.agentId), request.provider);
+    const activeSends = sending.get(request.agentId);
+    const suppressed = !!activeSends && [...activeSends].some((marker) => matchesProvider(marker.provider, request.provider));
     sessions.set(request.agentId, {
       provider: request.provider,
       launch: { context: captureLaunch(request), tokens: captureTokens(request) },
@@ -122,7 +139,19 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
     });
   }
 
-  function onTurnActivity(agentId: string, provider?: string): void {
+  function onTurnStarted(agentId: string, provider?: string): void {
+    const session = sessions.get(agentId);
+    if (session && matchesProvider(session.provider, provider)) session.recoveryOpenedAt = undefined;
+    turnStartSeq += 1;
+    let byProvider = turnStarts.get(agentId);
+    if (!byProvider) {
+      byProvider = new Map();
+      turnStarts.set(agentId, byProvider);
+    }
+    byProvider.set(provider ?? "", turnStartSeq);
+  }
+
+  function onTurnEnded(agentId: string, provider?: string): void {
     const session = sessions.get(agentId);
     if (session && matchesProvider(session.provider, provider)) session.recoveryOpenedAt = undefined;
   }
@@ -134,6 +163,7 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
 
   function onAgentArchived(agentId: string): void {
     sessions.delete(agentId);
+    turnStarts.delete(agentId);
   }
 
   function launchFor(agentId: string, provider: string, saved: LaunchContext | undefined): SessionLaunch {
@@ -148,14 +178,37 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
     if (token !== undefined && sessions.get(agentId) === token) sessions.get(agentId)!.launch = undefined;
   }
 
-  function markSending(agentId: string, provider: string, active: boolean): void {
-    if (active) {
-      sending.set(agentId, provider);
-      const session = sessions.get(agentId);
-      if (session && matchesProvider(session.provider, provider)) session.recoveryOpenedAt = undefined;
-    } else if (sending.get(agentId) === provider) {
-      sending.delete(agentId);
+  function beginSend(agentId: string, provider: string): () => void {
+    const marker = { provider };
+    let activeSends = sending.get(agentId);
+    if (!activeSends) {
+      activeSends = new Set();
+      sending.set(agentId, activeSends);
     }
+    activeSends.add(marker);
+    const session = sessions.get(agentId);
+    if (session && matchesProvider(session.provider, provider)) session.recoveryOpenedAt = undefined;
+    let ended = false;
+    return () => {
+      // Each send owns only its marker, so an overlapping send's reopen is still suppressed.
+      if (ended) return;
+      ended = true;
+      const markers = sending.get(agentId);
+      if (!markers) return;
+      markers.delete(marker);
+      if (markers.size === 0) sending.delete(agentId);
+    };
+  }
+
+  /** The current turn-start sequence, read before an agent snapshot so a later start is visible. */
+  function turnSequence(): number {
+    return turnStartSeq;
+  }
+
+  function hasTurnStartedSince(agentId: string, provider: string, since: number): boolean {
+    const byProvider = turnStarts.get(agentId);
+    if (!byProvider) return false;
+    return (byProvider.get(provider) ?? -Infinity) > since || (byProvider.get("") ?? -Infinity) > since;
   }
 
   async function readTimeline(api: ResumerApi, agentId: string): Promise<TimelineTail> {
@@ -213,8 +266,10 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
   async function observeForDelivery(
     api: ResumerApi,
     agent: PaseoAgent,
-    settings: { resumeOnStartup: boolean },
+    settings: { resumeOnStartup: boolean; sinceTurnSeq?: number },
   ): Promise<AgentObservation> {
+    // Read before either await: a turn starting during them bumps past this and must hold delivery.
+    const since = settings.sinceTurnSeq ?? turnStartSeq;
     const tail = await readTimeline(api, agent.id);
     const queue = await readQueue(api, agent.id);
     return {
@@ -222,18 +277,22 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
       lastUserMessageAt: laterTimestamp(agent.lastUserMessageAt, tail.lastUserMessageAt),
       queue,
       recovering: recoveringFor(agent, settings.resumeOnStartup),
+      turnActive: hasTurnStartedSince(agent.id, agent.provider, since),
     };
   }
 
   return {
     onSessionOpened,
-    onTurnActivity,
+    onTurnStarted,
+    onTurnEnded,
     onAgentClosed,
     onAgentArchived,
     launchFor,
     clearLaunch,
-    markSending,
+    beginSend,
     readTimeline,
+    turnSequence,
+    hasTurnStartedSince,
     observeForDelivery,
   };
 }

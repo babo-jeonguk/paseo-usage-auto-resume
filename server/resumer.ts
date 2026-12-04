@@ -183,7 +183,7 @@ export function createResumer(options: {
   async function onTurnEnded(event: TurnEnded, api: ResumerApi): Promise<void> {
     try {
       const { outcome } = event;
-      observer.onTurnActivity(event.agent.id, event.agent.provider);
+      observer.onTurnEnded(event.agent.id, event.agent.provider);
       // A subagent is the parent's to resume, so its turn end is not inspected: with no row, or a
       // claim left sending, nothing is read or planned. A legacy row is still settled below.
       const subagent = isSubagent(event.agent);
@@ -231,7 +231,7 @@ export function createResumer(options: {
   }
 
   function onTurnStarted(agentId: string, api: ResumerApi, eventProvider?: string): Promise<void> {
-    observer.onTurnActivity(agentId, eventProvider);
+    observer.onTurnStarted(agentId, eventProvider);
     return onTurn(api, agentId, "started", undefined, undefined, eventProvider).catch((error) => {
       if (isConnectionClosed(error)) return log(`turn start of ${agentId} stopped: the daemon connection closed`);
       throw error;
@@ -523,6 +523,7 @@ export function createResumer(options: {
       source: UsageSource,
       title: string | null,
       resumeOnStartup: boolean,
+      sinceTurnSeq: number,
     ): Promise<Delivery | PaseoAgent> => {
       // A subagent is the parent's to resume: a reservation made before this check ends here, ahead
       // of the background switch and every other check, like an agent that is gone.
@@ -535,8 +536,8 @@ export function createResumer(options: {
       // Checks that cancel ahead of the message gate need neither the timeline nor the queue.
       const observation = agent
         ? agent.archivedAt || agent.provider !== job.provider
-          ? { agent, lastUserMessageAt: agent.lastUserMessageAt ?? null, queue: "empty" as const, recovering: false }
-          : await observer.observeForDelivery(api, agent, { resumeOnStartup })
+          ? { agent, lastUserMessageAt: agent.lastUserMessageAt ?? null, queue: "empty" as const, recovering: false, turnActive: false }
+          : await observer.observeForDelivery(api, agent, { resumeOnStartup, sinceTurnSeq })
         : null;
       const gate = agentGate(job, observation, mode, source);
       if (gate) return gated(gate, title);
@@ -552,9 +553,10 @@ export function createResumer(options: {
     const resumeOnStartup = config.resumeOnStartup === true;
     const source = cliFor(config, job.provider);
     if (!source) return cancel(canceled("unsupported_cli", `${job.provider} no longer runs Claude, Codex, Antigravity, or OpenCode`));
+    const preTurnSeq = observer.turnSequence();
     const preAgent = await loadAgent(api, job.agentId);
     const title = preAgent && titleOf(preAgent);
-    const agent = await checkAgent(preAgent, settings, source, title, resumeOnStartup);
+    const agent = await checkAgent(preAgent, settings, source, title, resumeOnStartup, preTurnSeq);
     if ("result" in agent) return agent;
     const session = observer.launchFor(job.agentId, job.provider, job.launch);
     const check = await inspect(api, agent, source, at, session);
@@ -581,14 +583,17 @@ export function createResumer(options: {
     // requests and replaces a running turn, so the agent and the switches are read once more just
     // before the claim. The agent is read first, then the provider settings and the workspace's
     // background flag, and Labs last, so a switch turned off during any of them is seen.
+    const latestTurnSeq = observer.turnSequence();
     const latestAgent = await loadAgent(api, job.agentId);
     const latestTitle = (latestAgent && titleOf(latestAgent)) ?? title;
     const currentSettings = await checkProvider(latestTitle);
     if ("result" in currentSettings) return currentSettings;
-    const rechecked = await checkAgent(latestAgent, currentSettings, source, latestTitle, resumeOnStartup);
+    const rechecked = await checkAgent(latestAgent, currentSettings, source, latestTitle, resumeOnStartup, latestTurnSeq);
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
+    // A turn may start during Labs, after the last agent snapshot: hold rather than steer into it.
+    if (observer.hasTurnStartedSince(job.agentId, job.provider, latestTurnSeq)) return { result: "busy" };
     // Claim before sending so a crash mid-send, or a tick and Resume now at once, never delivers
     // a second continue. The current row decides: the job may have been turned off while the
     // agent was being checked, which only stops the tick.
@@ -608,9 +613,9 @@ export function createResumer(options: {
     // Read once claimed, so a prompt saved while the agent was being checked is the one sent. A
     // failure here must not leave the claim behind, so it falls back to the built-in prompt.
     const custom = (await readResumeSettings())?.continuePrompt ?? null;
+    // Paseo reopens a closed agent by sending, and the open hook must not arm startup recovery.
+    const endSend = observer.beginSend(job.agentId, job.provider);
     try {
-      // Paseo reopens a closed agent by sending, and the open hook must not arm startup recovery.
-      observer.markSending(job.agentId, job.provider, true);
       // A turn that starts after the last check is steered, not replaced, where the provider can.
       await api.agents.ref(job.agentId).send(continuePrompt({ custom, note, kind: job.kind }), { activeTurnBehavior: "steer" });
     } catch (error) {
@@ -622,7 +627,7 @@ export function createResumer(options: {
       await record(job, { outcome: "send_failed", title: latestTitle, trigger });
       return { result: "send_failed" };
     } finally {
-      observer.markSending(job.agentId, job.provider, false);
+      endSend();
     }
     // The sent row stays until the agent's next turn ends, which clears it without a report. The
     // note went with the continue, so the user's text is not kept any longer.
