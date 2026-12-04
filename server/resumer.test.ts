@@ -4594,3 +4594,134 @@ test("startup scan lastError path synthesizes baseline from timeline so delivery
   assert.deepEqual(await resumer.resumeNow(api, "err1", await pinOf(store, "err1")), { result: "sent" });
   assert.deepEqual(sent, [{ agentId: "err1", text: CONTINUE_PROMPT }]);
 });
+
+test("request timeout fallback is scoped to queue reads and does not bypass workspace checks or drop send claims", async () => {
+  const timeoutError = (label: string) => Object.assign(new Error(`No response to ${label} after 30000ms`), {
+    name: "DaemonConnectionError",
+    code: "DAEMON_REQUEST_TIMEOUT",
+  });
+
+  // Case 1: legacy pending job (no stored background flag) in a workspace whose refresh times out
+  // while resumeBackground is off must NOT fall back to non-background and send.
+  await writeFile(join(dir, "jobs.json"), JSON.stringify({
+    version: 1,
+    jobs: [{
+      id: "legacy-bg", agentId: "bg1", provider: "codex", resetAt: null,
+      dueAt: "2026-10-06T02:30:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
+      attempts: 0, state: "pending", enabled: true,
+    }],
+  }));
+  const wsOpts: FakeOptions = {
+    backgroundWorkspaces: ["wks-bg"],
+    workspaceError: timeoutError("workspace.refresh"),
+  };
+  const wsFake = await setup({ bg1: { provider: "codex", workspaceId: "wks-bg" } }, wsOpts);
+  await assert.rejects(
+    () => wsFake.resumer.resumeNow(wsFake.api, "bg1", { id: "legacy-bg", dueAt: "2026-10-06T02:30:00.000Z" }),
+    /No response to workspace\.refresh/,
+  );
+  assert.deepEqual(wsFake.sent, [], "workspace timeout must never send into a background workspace");
+  assert.equal((await store.list()).find((j) => j.agentId === "bg1")?.state, "pending");
+
+  // Case 2: send() acknowledgement timeout must preserve the sending claim instead of deleting it
+  // and recording a definite send_failed.
+  await writeFile(join(dir, "jobs.json"), JSON.stringify({ version: 1, jobs: [] }));
+  const sendOpts: FakeOptions = {};
+  const sendFake = await setup({ s1: { provider: "codex" } }, sendOpts);
+  await sendFake.resumer.onTurnEnded(turnEnded("s1", "codex", failed(CODEX_LIMIT)), sendFake.api);
+  sendOpts.sendError = timeoutError("agent.send");
+  const sendPin = await pinOf(store, "s1");
+  await assert.rejects(
+    () => sendFake.resumer.resumeNow(sendFake.api, "s1", sendPin),
+    /No response to agent\.send/,
+  );
+  assert.equal((await store.list()).find((j) => j.agentId === "s1")?.state, "sending", "claim stays intact for restart recovery");
+  assert.deepEqual((await recorded()).filter((line) => line.includes("send_failed")), []);
+});
+
+test("startup scan retires obsolete old-provider pending and sent rows before scheduling the current provider's missed stop", async () => {
+  await writeFile(join(dir, "jobs.json"), JSON.stringify({
+    version: 1,
+    jobs: [
+      {
+        id: "old-sent", agentId: "sc1", provider: "claude", resetAt: "2026-10-06T06:00:00.000Z",
+        dueAt: "2026-10-06T06:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
+        attempts: 3, retries: 2, state: "sent", enabled: true,
+      },
+      {
+        id: "old-pending", agentId: "sc2", provider: "claude", resetAt: "2026-10-06T06:00:00.000Z",
+        dueAt: "2026-10-06T06:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
+        attempts: 2, retries: 1, state: "pending", enabled: true,
+      },
+    ],
+  }));
+
+  await setup({
+    sc1: { provider: "codex", status: "error", lastError: CODEX_LIMIT, title: "Switched from sent" },
+    sc2: { provider: "codex", status: "error", lastError: CODEX_LIMIT, title: "Switched from pending" },
+  });
+
+  const jobs = await store.list();
+  const sc1 = jobs.find((j) => j.agentId === "sc1");
+  const sc2 = jobs.find((j) => j.agentId === "sc2");
+  assert.equal(sc1?.provider, "codex");
+  assert.equal(sc1?.state, "pending");
+  assert.equal(sc1?.attempts, 0, "does not inherit old provider's sent attempts");
+  assert.equal(sc2?.provider, "codex");
+  assert.equal(sc2?.state, "pending");
+  assert.equal(sc2?.attempts, 0, "does not inherit old provider's pending attempts");
+  assert.deepEqual(await recorded(), ["sc2 canceled/provider_changed"]);
+});
+
+test("a delayed old-provider stop never uses or discards the new provider's remembered session launch", async () => {
+  let releaseBeforeSchedule: (() => void) | null = null;
+  let pausedBeforeSchedule!: () => void;
+  const paused = new Promise<void>((resolve) => { pausedBeforeSchedule = resolve; });
+  let pauseNextSettings = false;
+  const seenTokens: Array<{ source: string; claudeSetupToken?: string }> = [];
+
+  const { api, agents, resumer } = await setup({
+    launch1: { provider: "codex" },
+  }, {
+    readSettings: async () => {
+      if (pauseNextSettings) {
+        pauseNextSettings = false;
+        pausedBeforeSchedule();
+        await new Promise<void>((resolve) => { releaseBeforeSchedule = resolve; });
+      }
+      return DEFAULT_PROVIDER_SETTINGS;
+    },
+    readSubscription: async (_api, _agent, source, _at, _launch, _mode, tokens) => {
+      seenTokens.push({ source, claudeSetupToken: tokens?.CLAUDE_CODE_OAUTH_TOKEN });
+      if (source === "codex") return { auth: "api", status: "unknown" };
+      return { auth: "subscription", status: "ready", identity: "claude-acct" };
+    },
+  });
+
+  // Pause the codex turn-end after loadAgent() (still codex) and right before schedule() runs.
+  pauseNextSettings = true;
+  const inflightCodex = resumer.onTurnEnded(turnEnded("launch1", "codex", failed(CODEX_LIMIT)), api);
+  await paused;
+
+  // Switch agent to claude and open its session with a claude setup token.
+  agents.set("launch1", { provider: "claude" });
+  resumer.rememberSession({
+    agentId: "launch1",
+    provider: "claude",
+    purpose: "interactive",
+    reason: "create",
+    env: { CLAUDE_CODE_OAUTH_TOKEN: "claude-secret-token" },
+  });
+
+  // Release the delayed codex stop (resolves as API billing): must neither read nor delete claude's launch.
+  releaseBeforeSchedule!();
+  await inflightCodex;
+  assert.deepEqual(seenTokens, [{ source: "codex", claudeSetupToken: undefined }]);
+
+  // Next claude stop must still receive claude's remembered session token.
+  await resumer.onTurnEnded(turnEnded("launch1", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  assert.deepEqual(seenTokens, [
+    { source: "codex", claudeSetupToken: undefined },
+    { source: "claude", claudeSetupToken: "claude-secret-token" },
+  ]);
+});
