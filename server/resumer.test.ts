@@ -4889,3 +4889,93 @@ test("an in-flight API-billing stop after a provider switch retires the old prov
   assert.equal((await store.list()).find((j) => j.agentId === "apiSwitch"), undefined);
   assert.deepEqual(await recorded(), ["apiSwitch canceled/provider_changed"]);
 });
+
+test("an in-flight subscription stop after a provider switch retires the old provider's pending and sent rows", async () => {
+  let pauseNext = false;
+  let releaseCheck: (() => void) | null = null;
+  let pausedResolve!: () => void;
+  let paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
+
+  const { api, agents, resumer } = await setup({
+    subPending: { provider: "codex" },
+    subSent: { provider: "codex" },
+  }, {
+    readSubscription: async () => {
+      if (pauseNext) {
+        pauseNext = false;
+        pausedResolve();
+        await new Promise<void>((resolve) => { releaseCheck = resolve; });
+      }
+      return { auth: "subscription", status: "ready", identity: "codex-acct" };
+    },
+  });
+
+  // Case 1: pending codex row retired as provider_changed when switched to claude during inspect().
+  await resumer.onTurnEnded(turnEnded("subPending", "codex", failed(CODEX_LIMIT)), api);
+  pauseNext = true;
+  const inflightPending = resumer.onTurnEnded(turnEnded("subPending", "codex", failed(CODEX_LIMIT)), api);
+  await paused;
+  agents.set("subPending", { provider: "claude" });
+  releaseCheck!();
+  await inflightPending;
+  assert.equal((await store.list()).find((j) => j.agentId === "subPending"), undefined);
+  assert.deepEqual(await recorded(), ["subPending canceled/provider_changed"]);
+
+  // Case 2: sent codex row cleared quietly when switched to claude during inspect().
+  await resumer.onTurnEnded(turnEnded("subSent", "codex", failed(CODEX_LIMIT)), api);
+  clock = new Date("2026-10-06T05:02:00.000Z");
+  await resumer.tick();
+  assert.equal((await store.list()).find((j) => j.agentId === "subSent")?.state, "sent");
+
+  paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
+  pauseNext = true;
+  const inflightSent = resumer.onTurnEnded(turnEnded("subSent", "codex", failed(CODEX_LIMIT)), api);
+  await paused;
+  agents.set("subSent", { provider: "claude" });
+  releaseCheck!();
+  await inflightSent;
+  assert.equal((await store.list()).find((j) => j.agentId === "subSent"), undefined);
+  assert.deepEqual(await recorded(), ["subPending canceled/provider_changed", "subSent continued"]);
+});
+
+test("a refresh timeout during API-billing retirement preserves the live launch so the next delivery still excludes API billing", async () => {
+  const timeoutError = Object.assign(new Error("No response to agent.refresh after 30000ms"), {
+    name: "DaemonConnectionError",
+    code: "DAEMON_REQUEST_TIMEOUT",
+  });
+  const opts: FakeOptions = {};
+  // Uses the real default subscription reader for Antigravity (no CLI spawn, inspects GEMINI_API_KEY).
+  const { api, resumer, sent } = await setup({
+    agyApi: { provider: "antigravity" },
+  }, opts);
+
+  // Create a pending reservation before any API key is present in the session launch.
+  await resumer.onTurnEnded(turnEnded("agyApi", "antigravity", failed(ANTIGRAVITY_LIMIT)), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "agyApi")?.state, "pending");
+
+  // Reopen the session with GEMINI_API_KEY (only in live launch, not in the saved job).
+  resumer.rememberSession({
+    agentId: "agyApi",
+    provider: "antigravity",
+    purpose: "interactive",
+    reason: "resume",
+    env: { GEMINI_API_KEY: "live-only-api-key" },
+  });
+
+  // Trigger a limit stop whose post-inspect refresh times out (1st refresh is onTurn, 2nd is schedule).
+  let refreshesInTurn = 0;
+  opts.duringAgentRefresh = async () => {
+    refreshesInTurn += 1;
+    if (refreshesInTurn === 2) throw timeoutError;
+  };
+  await resumer.onTurnEnded(turnEnded("agyApi", "antigravity", failed(ANTIGRAVITY_LIMIT)), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "agyApi")?.state, "pending", "timed-out stop left reservation pending");
+
+  // Next Resume now must still observe the live launch's GEMINI_API_KEY and cancel as api_route.
+  opts.duringAgentRefresh = undefined;
+  assert.deepEqual(
+    await resumer.resumeNow(api, "agyApi", await pinOf(store, "agyApi")),
+    { result: "canceled", reason: "api_route" },
+  );
+  assert.deepEqual(sent, [], "never sends into an API-billed session after a refresh timeout");
+});
