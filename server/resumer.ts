@@ -1,7 +1,7 @@
 import type { AgentTimelineItem, PaseoAgent, PaseoApi } from "./paseo-types";
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
-import { ACCOUNT_CHANGED, agentGate, API_ROUTE, canceled, turnAction, turnEventOf, type Cancellation, type Gate, type Outcome, type TurnEvent } from "./decisions";
+import { ACCOUNT_CHANGED, agentGate, API_ROUTE, canceled, isLater, turnAction, turnEventOf, type Cancellation, type Gate, type Outcome, type TurnEvent } from "./decisions";
 import { claimed, isSameJob, noted, pinned, postponed, replan, replanOverload, rescheduled, sent, switched, verified, type Pin, type Plan } from "./reservation";
 import { detectOverloadStop } from "./overload";
 import { detectLimitStop } from "./limit";
@@ -180,6 +180,7 @@ export function createResumer(options: {
     const endTurn = observer.beginTurnEnd(event.agent.id, event.agent.provider);
     try {
       const { outcome } = event;
+      const observedAt = now();
       const subagent = isSubagent(event.agent);
       // Read the reservation before the timeline read so a replacement written meanwhile is never
       // mistaken for the row this turn-end saw, and so `timeline.agent` is causally after it.
@@ -187,7 +188,6 @@ export function createResumer(options: {
       // A subagent is the parent's to resume, so its turn end is not inspected: with no row, or a
       // claim left sending, nothing is read or planned. A legacy row is still settled below.
       if (subagent && (!seenRow || seenRow.state === "sending")) return;
-      const observedAt = now();
       let stop = null;
       let overloaded = false;
       let timeline: TimelineTail | null = null;
@@ -251,7 +251,12 @@ export function createResumer(options: {
   ): Promise<void> {
     // A legacy subagent's turn end acts on the row it saw before reading the timeline, so a
     // replacement stored meanwhile is not taken for it.
-    const row = options ? options.seenRow : (await store.list()).find((job) => job.agentId === agentId) ?? null;
+    let row = options ? options.seenRow : (await store.list()).find((job) => job.agentId === agentId) ?? null;
+    if (options && row?.state === "sending") {
+      // A send that finished while the timeline was being read keeps the same id as `sent`.
+      const current = (await store.list()).find((job) => job.agentId === agentId) ?? null;
+      if (current?.id === row.id) row = current;
+    }
     // An agent that cannot be read only loses the message check; a finished turn still clears. A
     // closed connection says nothing about the agent, so the turn event stops instead.
     const refreshed = row?.state === "pending" || row?.state === "sent" || event === "limit" || event === "overload"
@@ -366,6 +371,12 @@ export function createResumer(options: {
     let written = null as ResumeJob | null;
     await store.update(agent.id, (current) => {
       if (isScan && waits(current)) return undefined;
+      // A delayed turn stop must not replan a replacement pending reservation written after it
+      // started, unless this stop itself is for a newer user message than that replacement.
+      if (!isScan && current?.state === "pending" && current.id !== options.seenRowId
+        && !isLater(stop.baseline, current.baseline)) {
+        return undefined;
+      }
       const next = options.overload ? replanOverload(current, stop, random) : replan(current, stop, { replaceOldProvider: isScan });
       if (!next) return undefined;
       // A plan only ends the row it found.
