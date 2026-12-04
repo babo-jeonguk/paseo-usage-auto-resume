@@ -138,14 +138,18 @@ export function createResumer(options: {
   let ticking = false;
   /**
    * Each agent's latest session: the context a reservation saves, and beside it the automation
-   * token values, which stay in this map and are never saved or logged.
+   * token values, which stay in this map and are never saved or logged. The provider the session
+   * was opened for is kept so a delayed old-provider stop never reads or discards it.
    */
-  const launches = new Map<string, { context: LaunchContext; tokens: LaunchTokens }>();
+  const launches = new Map<string, { provider?: string; context: LaunchContext; tokens: LaunchTokens }>();
   const readSubscription = options.readSubscription ?? createSubscriptionReader();
-  /** The session the agent opened in this process, else the context its reservation saved. */
-  const launchOf = (agentId: string, saved: LaunchContext | undefined) => {
+  /** The session the agent opened in this process for that provider, else the context its reservation saved. */
+  const launchOf = (agentId: string, provider: string, saved: LaunchContext | undefined) => {
     const remembered = launches.get(agentId);
-    return remembered ? { launch: remembered.context, tokens: remembered.tokens } : { launch: saved, tokens: undefined };
+    if (remembered && (!remembered.provider || remembered.provider === provider)) {
+      return { launch: remembered.context, tokens: remembered.tokens, remembered };
+    }
+    return { launch: saved, tokens: undefined, remembered: undefined };
   };
   const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens }: ReturnType<typeof launchOf>, mode?: "identity" | "usage") => {
     try { return await readSubscription(api, agent, source, at, launch, mode, tokens); }
@@ -175,11 +179,11 @@ export function createResumer(options: {
   // Only the fields read here, so the request type can grow across Paseo versions.
   function rememberSession(
     request: Pick<PluginSessionOpenRequest, "agentId" | "purpose" | "env">
-      & { reason?: PluginSessionOpenRequest["reason"]; labels?: PluginSessionOpenRequest["labels"] | null },
+      & { provider?: PluginSessionOpenRequest["provider"]; reason?: PluginSessionOpenRequest["reason"]; labels?: PluginSessionOpenRequest["labels"] | null },
   ): void {
     // A subagent's session belongs to its parent; nothing here is resumed on its own.
     if (request.purpose === "interactive" && !isSubagent(request)) {
-      launches.set(request.agentId, { context: captureLaunch(request), tokens: captureTokens(request) });
+      launches.set(request.agentId, { provider: request.provider, context: captureLaunch(request), tokens: captureTokens(request) });
       observer.noteSessionOpened(request);
     }
   }
@@ -316,8 +320,7 @@ export function createResumer(options: {
     if (options.onlyIfNone && waits(previous)) return;
     // The stop belongs to the provider it was seen on: a saved session is reused only while that
     // provider is still the agent's, and a session captured meanwhile is never deleted by its stop.
-    const remembered = launches.get(agent.id);
-    const session = launchOf(agent.id, previous?.provider === agent.provider ? previous?.launch : undefined);
+    const session = launchOf(agent.id, agent.provider, previous?.provider === agent.provider ? previous?.launch : undefined);
     const { launch } = session;
     const at = now();
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
@@ -325,7 +328,7 @@ export function createResumer(options: {
     if (check.auth === "api") {
       // Only a reservation still waiting for this provider is canceled; a continue already sent
       // for it was reported, and another provider's row is not this stop's.
-      if (launches.get(agent.id) === remembered) launches.delete(agent.id);
+      if (session.remembered && launches.get(agent.id) === session.remembered) launches.delete(agent.id);
       await retire(agent.id, (current) => current.state === "pending" && current.provider === agent.provider,
         { ...API_ROUTE, title: titleOf(agent) }, { clearSent: (current) => current.provider === agent.provider });
       return;
@@ -435,7 +438,25 @@ export function createResumer(options: {
         timelineUserMessageAt = timeline.lastUserMessageAt;
         stop = detectLimitStop({ kind: "completed" }, timeline.items, observedAt);
       }
-      if (stop) await schedule(api, agent, source, stop.resetAt, observedAt, { onlyIfNone: true }, timelineUserMessageAt);
+      if (stop) {
+        const existing = (await store.list()).find((job) => job.agentId === agent.id);
+        if (existing && existing.provider !== agent.provider && (existing.state === "pending" || existing.state === "sent")) {
+          // The agent may have switched again during the reads above, so confirm it before touching
+          // the old-provider row; a failed read leaves both it and the stop alone.
+          const latest = await loadAgent(api, agent.id).catch((error) => {
+            throwIfConnectionClosed(error);
+            return null;
+          });
+          if (!latest || latest.archivedAt || latest.provider !== agent.provider) continue;
+          // A provider changed while the plugin was not running leaves old-provider rows behind: they
+          // would block the current provider's missed stop, so they are retired before it is planned.
+          await retire(agent.id,
+            (current) => current.id === existing.id && current.state === "pending" && current.provider !== agent.provider,
+            { ...canceled("provider_changed", `provider changed to ${agent.provider}`), title: titleOf(latest) },
+            { clearSent: (current) => current.id === existing.id && current.provider !== agent.provider });
+        }
+        await schedule(api, agent, source, stop.resetAt, observedAt, { onlyIfNone: true }, timelineUserMessageAt);
+      }
     }
   }
 
@@ -571,7 +592,7 @@ export function createResumer(options: {
     const title = preAgent && titleOf(preAgent);
     const agent = await checkAgent(preAgent, settings, source, title, resumeOnStartup);
     if ("result" in agent) return agent;
-    const session = launchOf(job.agentId, job.launch);
+    const session = launchOf(job.agentId, job.provider, job.launch);
     const check = await inspect(api, agent, source, at, session);
     if (check.auth === "api") return cancel({ ...API_ROUTE, title });
     if (job.identity && check.identity && job.identity !== check.identity) {

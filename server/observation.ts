@@ -80,9 +80,8 @@ interface QueueReader {
   list?: () => Promise<QueueListResultLike>;
 }
 
-export function createHostObserver(options: { now?: () => Date; recoveryGraceMs?: number } = {}): HostObserver {
+export function createHostObserver(options: { now?: () => Date } = {}): HostObserver {
   const now = options.now ?? (() => new Date());
-  const recoveryGraceMs = options.recoveryGraceMs ?? DEFAULT_RECOVERY_GRACE_MS;
   /** When an external interactive resume opened each agent, until its turn starts, it closes, or time runs out. */
   const recovery = new Map<string, number>();
   /** Agents whose continue this plugin is sending right now, whose reopen must not arm grace. */
@@ -138,7 +137,11 @@ export function createHostObserver(options: { now?: () => Date; recoveryGraceMs?
     try {
       return classifyQueue(await handle.queue.list());
     } catch (error) {
-      throwIfConnectionClosed(error);
+      // One request timing out leaves the connection open: it fails this queue read closed like any
+      // other transient error, instead of stopping the operation like a closed connection.
+      const requestTimedOut = error instanceof Error && error.name === "DaemonConnectionError"
+        && (error as { code?: unknown }).code === "DAEMON_REQUEST_TIMEOUT";
+      if (!requestTimedOut) throwIfConnectionClosed(error);
       if (UNSUPPORTED_HOST.test(String(error))) {
         unsupportedHosts.add(api);
         return "empty";
@@ -152,7 +155,7 @@ export function createHostObserver(options: { now?: () => Date; recoveryGraceMs?
     if (!resumeOnStartup) return false;
     const resumedAt = recovery.get(agentId);
     if (resumedAt === undefined) return false;
-    if (now().getTime() - resumedAt < recoveryGraceMs) return true;
+    if (now().getTime() - resumedAt < DEFAULT_RECOVERY_GRACE_MS) return true;
     recovery.delete(agentId);
     return false;
   }
