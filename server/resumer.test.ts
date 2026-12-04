@@ -4851,3 +4851,41 @@ test("an external recovery session opening during the final Labs read holds an o
   assert.deepEqual(await resumer.resumeNow(api, "oRec", pin), { result: "busy" });
   assert.deepEqual(sent, [], "never sends an overload retry while startup recovery is opening");
 });
+
+test("an in-flight API-billing stop after a provider switch retires the old provider's pending row as provider_changed", async () => {
+  let pauseNext = false;
+  let releaseCheck: (() => void) | null = null;
+  let pausedResolve!: () => void;
+  const paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
+  let nextAuth: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "codex-acct" };
+
+  const { api, agents, resumer } = await setup({
+    apiSwitch: { provider: "codex" },
+  }, {
+    readSubscription: async () => {
+      if (pauseNext) {
+        pauseNext = false;
+        pausedResolve();
+        await new Promise<void>((resolve) => { releaseCheck = resolve; });
+      }
+      return nextAuth;
+    },
+  });
+
+  // Establish a pending codex reservation first.
+  await resumer.onTurnEnded(turnEnded("apiSwitch", "codex", failed(CODEX_LIMIT)), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "apiSwitch")?.provider, "codex");
+
+  // A second codex stop starts account inspection; while paused, the agent switches to claude,
+  // and the codex inspection resolves as API billing.
+  pauseNext = true;
+  nextAuth = { auth: "api", status: "unknown" };
+  const inflight = resumer.onTurnEnded(turnEnded("apiSwitch", "codex", failed(CODEX_LIMIT)), api);
+  await paused;
+  agents.set("apiSwitch", { provider: "claude" });
+  releaseCheck!();
+  await inflight;
+
+  assert.equal((await store.list()).find((j) => j.agentId === "apiSwitch"), undefined);
+  assert.deepEqual(await recorded(), ["apiSwitch canceled/provider_changed"]);
+});
