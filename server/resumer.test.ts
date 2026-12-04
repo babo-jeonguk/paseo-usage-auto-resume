@@ -4539,9 +4539,13 @@ async function withTrackedCleanup(
     throw error;
   } finally {
     release();
-    const settling = tracked.map(({ promise, label }) => withDeadline(promise, `${label} cleanup`));
-    if (bodyFailed) await Promise.allSettled(settling);
-    else await Promise.all(settling);
+    const results = await Promise.allSettled(
+      tracked.map(({ promise, label }) => withDeadline(promise, `${label} cleanup`)),
+    );
+    if (!bodyFailed) {
+      const rejected = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+      if (rejected) throw rejected.reason;
+    }
   }
 }
 
@@ -5547,4 +5551,97 @@ test("turn-end cleanup uses a newer lastUserMessageAt from the timeline snapshot
   await resumer.onTurnEnded(turnEnded("tlMsgDone", "claude", { kind: "completed" }, []), api);
   assert.deepEqual((await store.list()).filter((j) => j.agentId === "tlMsgFail" || j.agentId === "tlMsgDone"), []);
   assert.deepEqual(await recorded(), ["tlMsgFail canceled/new_message", "tlMsgDone canceled/new_message"]);
+});
+
+test("a delayed limit stop never rewrites a replacement reservation created after switching away and back", async () => {
+  let pauseNext = false;
+  let releaseCheck = null as (() => void) | null;
+  let pausedResolve!: () => void;
+  const paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
+
+  const { api, agents, resumer } = await setup({
+    swLim: { provider: "codex" },
+  }, {
+    readSubscription: async () => {
+      if (pauseNext) {
+        pauseNext = false;
+        pausedResolve();
+        await new Promise<void>((resolve) => { releaseCheck = resolve; });
+      }
+      return { auth: "subscription", status: "ready", identity: "codex-acct" };
+    },
+  });
+
+  // Delayed Codex limit stop with reset in 4 hours (07:00) pauses in inspect().
+  pauseNext = true;
+  let replacement: Awaited<ReturnType<typeof store.list>>[number] | undefined;
+  await withTrackedCleanup(() => releaseCheck?.(), async (track, trackBg) => {
+    trackBg(
+      resumer.onTurnEnded(turnEnded("swLim", "codex", failed("You've hit your usage limit. Upgrade to Pro or try again in 4 hours.")), api),
+      "swLim delayed stop",
+    );
+    await withDeadline(paused, "swLim pause");
+    // Switch to Claude and back to Codex, then a new Codex stop creates a replacement with reset in 2 hours (05:00).
+    agents.set("swLim", { provider: "claude" });
+    agents.set("swLim", { provider: "codex" });
+    await track(resumer.onTurnEnded(turnEnded("swLim", "codex", failed(CODEX_LIMIT)), api), "swLim replacement stop");
+    replacement = (await store.list()).find((j) => j.agentId === "swLim");
+    assert.equal(replacement?.resetAt, "2026-10-06T05:00:00.000Z");
+  });
+
+  assert.deepEqual((await store.list()).find((j) => j.agentId === "swLim"), replacement, "delayed stop must not rewrite replacement reset");
+});
+
+test("a completed turn clears its sent record even if the row transitioned from sending to sent during timeline read", async () => {
+  let transitioned = false;
+  const { api, resumer } = await setup({
+    sendTrans: { provider: "codex" },
+  }, {
+    duringTimelineRead: async (agentId) => {
+      if (agentId !== "sendTrans" || transitioned) return;
+      transitioned = true;
+      await store.update("sendTrans", (current) => (current ? { ...current, state: "sent" } : undefined));
+    },
+  });
+
+  // Seed a row in state "sending" (same id will become "sent" during onTurnEnded's timeline read).
+  await store.update("sendTrans", () => ({
+    id: "sent-same-id", agentId: "sendTrans", provider: "codex", resetAt: "2026-10-06T05:00:00.000Z",
+    dueAt: "2026-10-06T05:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
+    attempts: 0, retries: 0, state: "sending", enabled: true,
+  }));
+
+  await resumer.onTurnEnded(turnEnded("sendTrans", "codex", { kind: "completed" }, []), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "sendTrans"), undefined, "sent record must be cleared by completed turn");
+
+  // Next limit stop starts fresh at attempts: 0.
+  await resumer.onTurnEnded(turnEnded("sendTrans", "codex", failed(CODEX_LIMIT)), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "sendTrans")?.attempts, 0);
+});
+
+test("onTurnEnded samples observedAt before awaiting the store read so a stated reset is not pushed to the next day", async () => {
+  const realStore = store;
+  let bumpClockOnList = false;
+  store = {
+    list: async () => {
+      if (bumpClockOnList) {
+        bumpClockOnList = false;
+        // Advance 2 seconds across 15:00 Asia/Seoul (06:00:00Z).
+        clock = new Date("2026-10-06T06:00:01.000Z");
+      }
+      return realStore.list();
+    },
+    update: (agentId, change) => realStore.update(agentId, change),
+  };
+
+  const { api, resumer } = await setup({
+    obsClock: { provider: "claude" },
+  });
+
+  clock = new Date("2026-10-06T05:59:59.000Z");
+  bumpClockOnList = true;
+  await resumer.onTurnEnded(turnEnded("obsClock", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  const job = (await realStore.list()).find((j) => j.agentId === "obsClock");
+  assert.equal(job?.resetAt, "2026-10-06T06:00:00.000Z", "stated reset must stay on the same day");
+  assert.equal(job?.dueAt, "2026-10-06T06:02:00.000Z");
 });
