@@ -180,14 +180,13 @@ export function createResumer(options: {
     const endTurn = observer.beginTurnEnd(event.agent.id, event.agent.provider);
     try {
       const { outcome } = event;
+      const subagent = isSubagent(event.agent);
+      // Read the reservation before the timeline read so a replacement written meanwhile is never
+      // mistaken for the row this turn-end saw, and so `timeline.agent` is causally after it.
+      const seenRow = (await store.list()).find((job) => job.agentId === event.agent.id) ?? null;
       // A subagent is the parent's to resume, so its turn end is not inspected: with no row, or a
       // claim left sending, nothing is read or planned. A legacy row is still settled below.
-      const subagent = isSubagent(event.agent);
-      let seenRow: ResumeJob | null = null;
-      if (subagent) {
-        seenRow = (await store.list()).find((job) => job.agentId === event.agent.id) ?? null;
-        if (!seenRow || seenRow.state === "sending") return;
-      }
+      if (subagent && (!seenRow || seenRow.state === "sending")) return;
       const observedAt = now();
       let stop = null;
       let overloaded = false;
@@ -200,7 +199,7 @@ export function createResumer(options: {
       }
       const kind = turnEventOf(outcome.kind, !!stop, overloaded);
       await onTurn(api, event.agent.id, kind, stop || overloaded ? { resetAt: stop?.resetAt ?? null, observedAt } : undefined,
-        subagent ? { subagent, seenRow } : undefined, event.agent.provider, timeline ?? undefined);
+        { subagent, seenRow }, event.agent.provider, timeline ?? undefined);
     } catch (error) {
       // A daemon stopping mid-turn decides nothing here; the same turn may be seen after a restart.
       if (isConnectionClosed(error)) return log("turn end stopped: the daemon connection closed");
@@ -261,15 +260,11 @@ export function createResumer(options: {
         return null;
       })
       : null;
-    // A timeline snapshot captured before a refresh failure can only prove the agent left this
-    // event's provider (for a row belonging to that provider); never let an old-provider
-    // snapshot erase a new provider's row.
-    const timelineFallback = !refreshed && timeline?.agent
-      && (!eventProvider || timeline.agent.provider !== eventProvider)
-      && (!row || row.provider === eventProvider)
-      ? timeline.agent
-      : null;
-    const agent = refreshed ?? timelineFallback;
+    // A timeline snapshot can only prove the agent left this event's provider; never let a stale
+    // snapshot for the event's own provider erase a row that already belongs to another provider.
+    const staleTimelineAgent = !!row && !!eventProvider && row.provider !== eventProvider
+      && timeline?.agent?.provider === eventProvider;
+    const agent = refreshed ?? (staleTimelineAgent ? null : timeline?.agent ?? null);
     // A timeline read confirms what the snapshot may not have written yet; without one the
     // snapshot itself decides.
     const lastUserMessageAt = timeline === undefined
