@@ -276,7 +276,7 @@ export function createResumer(options: {
     if (!action.schedules || !agent || !stop) return;
     const settings = await readSettings();
     const source = settings && (await resumableSource(api, agent.provider, settings));
-    if (source) await schedule(api, agent, source, stop.resetAt, stop.observedAt, { origin: "turn", overload: event === "overload" }, timelineUserMessageAt);
+    if (source) await schedule(api, agent, source, stop.resetAt, stop.observedAt, { origin: "turn", overload: event === "overload", seenRowId: row?.id ?? null }, timelineUserMessageAt);
   }
 
   async function schedule(
@@ -285,7 +285,7 @@ export function createResumer(options: {
     source: UsageSource,
     stated: Date | null,
     observedAt: Date,
-    options: { origin: "turn" | "scan"; overload?: boolean },
+    options: { origin: "turn" | "scan"; overload?: boolean; seenRowId?: string | null },
     timelineUserMessageAt?: string | null,
   ): Promise<void> {
     const isScan = options.origin === "scan";
@@ -319,7 +319,7 @@ export function createResumer(options: {
       }
       if (isScan && !canWrite) return;
     }
-    // One live read for both auth paths, before any retire, write or clearLaunch. A failed refresh
+    // One live read for both auth paths, before any retire or write. A failed refresh
     // says nothing about the agent, so a remembered launch and any row are left for the next look.
     const latest = await loadAgent(api, agent.id).catch((error) => {
       throwIfConnectionClosed(error);
@@ -330,21 +330,21 @@ export function createResumer(options: {
     // A confirmed provider switch ends the old provider's reservation on a turn stop; a scan
     // leaves stored rows to their own time or sweep, as the table documents.
     if (latest.provider !== agent.provider) {
-      if (!isScan) {
-        await retire(agent.id, (current) => current.state === "pending" && sameProvider(current),
+      if (!isScan && options.seenRowId) {
+        const seen = (current: ResumeJob) => current.id === options.seenRowId && sameProvider(current);
+        await retire(agent.id, (current) => current.state === "pending" && seen(current),
           { ...canceled("provider_changed", `provider changed to ${latest.provider}`), title: titleOf(latest) },
-          { clearSent: sameProvider });
-        if (check.auth === "api") observer.clearLaunch(agent.id, session.token);
+          { clearSent: seen });
       }
       return;
     }
     if (check.auth === "api") {
       // Only a reservation still waiting for this provider is canceled; a continue already sent
-      // for it was reported, and another provider's row is not this stop's. The launch is dropped
-      // only once the retire has finished, so a refresh timeout never discards live evidence.
-      await retire(agent.id, (current) => current.state === "pending" && sameProvider(current),
-        { ...API_ROUTE, title: titleOf(latest) }, { clearSent: sameProvider });
-      observer.clearLaunch(agent.id, session.token);
+      // for it was reported, and another provider's row is not this stop's.
+      if (!isScan) {
+        await retire(agent.id, (current) => current.state === "pending" && sameProvider(current),
+          { ...API_ROUTE, title: titleOf(latest) }, { clearSent: sameProvider });
+      }
       return;
     }
     if (!canWrite) return;
@@ -555,13 +555,14 @@ export function createResumer(options: {
       // Checks that cancel ahead of the message gate need neither the timeline nor the queue.
       const observation = agent
         ? agent.archivedAt || agent.provider !== job.provider
-          ? { agent, lastUserMessageAt: agent.lastUserMessageAt ?? null, queue: "empty" as const, recovering: false, turnActive: false }
+          ? { agent, lastUserMessageAt: agent.lastUserMessageAt ?? null, queue: "empty" as const, recovering: false, turnActive: false, timelineUnavailable: false }
           : await observer.observeForDelivery(api, agent, { resumeOnStartup, sinceTurnSeq })
         : null;
       const gate = agentGate(job, observation, mode, source);
-      if (gate) return gated(gate, title);
+      const effectiveTitle = (observation?.agent && titleOf(observation.agent)) ?? title;
+      if (gate) return gated(gate, effectiveTitle);
       // agentGate returned null, which it only does for an agent it found.
-      return agent!;
+      return observation!.agent;
     };
 
     const labs = await labsGate(null);
@@ -572,10 +573,10 @@ export function createResumer(options: {
     const resumeOnStartup = config.resumeOnStartup === true;
     const source = cliFor(config, job.provider);
     if (!source) return cancel(canceled("unsupported_cli", `${job.provider} no longer runs Claude, Codex, Antigravity, or OpenCode`));
-    const preTurnSeq = observer.turnSequence();
+    const attemptTurnSeq = observer.turnSequence();
     const preAgent = await loadAgent(api, job.agentId);
     const title = preAgent && titleOf(preAgent);
-    const agent = await checkAgent(preAgent, settings, source, title, resumeOnStartup, preTurnSeq);
+    const agent = await checkAgent(preAgent, settings, source, title, resumeOnStartup, attemptTurnSeq);
     if ("result" in agent) return agent;
     const session = observer.launchFor(job.agentId, job.provider, job.launch);
     const check = await inspect(api, agent, source, at, session);
@@ -602,18 +603,17 @@ export function createResumer(options: {
     // requests and replaces a running turn, so the agent and the switches are read once more just
     // before the claim. The agent is read first, then the provider settings and the workspace's
     // background flag, and Labs last, so a switch turned off during any of them is seen.
-    const latestTurnSeq = observer.turnSequence();
     const latestAgent = await loadAgent(api, job.agentId);
     const latestTitle = (latestAgent && titleOf(latestAgent)) ?? title;
     const currentSettings = await checkProvider(latestTitle);
     if ("result" in currentSettings) return currentSettings;
-    const rechecked = await checkAgent(latestAgent, currentSettings, source, latestTitle, resumeOnStartup, latestTurnSeq);
+    const rechecked = await checkAgent(latestAgent, currentSettings, source, latestTitle, resumeOnStartup, attemptTurnSeq);
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
     // A recovery session may open or a turn may start during Labs, after the last snapshot: hold
     // rather than steer into it.
-    if (observer.isHoldingDelivery(rechecked, { resumeOnStartup, sinceTurnSeq: latestTurnSeq })) return { result: "busy" };
+    if (observer.isHoldingDelivery(rechecked, { resumeOnStartup, sinceTurnSeq: attemptTurnSeq })) return { result: "busy" };
     // Claim before sending so a crash mid-send, or a tick and Resume now at once, never delivers
     // a second continue. The current row decides: the job may have been turned off while the
     // agent was being checked, which only stops the tick.

@@ -4478,7 +4478,7 @@ test("queue request timeout waits without aborting tick or rejecting Resume now"
 });
 
 test("an in-flight old-provider stop never overwrites, schedules on, or retires the new provider's reservation", async () => {
-  let releaseClaudeCheck: (() => void) | null = null;
+  let releaseClaudeCheck = null as (() => void) | null;
   let claudePaused!: () => void;
   let paused = new Promise<void>((resolve) => { claudePaused = resolve; });
   let claudeResult: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "claude-acct" };
@@ -4500,7 +4500,7 @@ test("an in-flight old-provider stop never overwrites, schedules on, or retires 
   });
 
   const runPausedClaude = async (agentId: string, whilePaused: () => Promise<void>) => {
-    releaseClaudeCheck = null;
+    releaseClaudeCheck = null as (() => void) | null;
     paused = new Promise<void>((resolve) => { claudePaused = resolve; });
     const inflight = resumer.onTurnEnded(turnEnded(agentId, "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
     try {
@@ -4687,7 +4687,7 @@ test("startup scan retires obsolete old-provider pending and sent rows before sc
 });
 
 test("a delayed old-provider stop never uses or discards the new provider's remembered session launch", async () => {
-  let releaseBeforeSchedule: (() => void) | null = null;
+  let releaseBeforeSchedule = null as (() => void) | null;
   let pausedBeforeSchedule!: () => void;
   const paused = new Promise<void>((resolve) => { pausedBeforeSchedule = resolve; });
   let pauseNextSettings = false;
@@ -4869,7 +4869,7 @@ test("an external recovery session opening during the final Labs read holds an o
 
 test("an in-flight API-billing stop after a provider switch retires the old provider's pending row as provider_changed", async () => {
   let pauseNext = false;
-  let releaseCheck: (() => void) | null = null;
+  let releaseCheck = null as (() => void) | null;
   let pausedResolve!: () => void;
   const paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
   let nextAuth: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "codex-acct" };
@@ -4911,7 +4911,7 @@ test("an in-flight API-billing stop after a provider switch retires the old prov
 
 test("an in-flight subscription stop after a provider switch retires the old provider's pending and sent rows", async () => {
   let pauseNext = false;
-  let releaseCheck: (() => void) | null = null;
+  let releaseCheck = null as (() => void) | null;
   let pausedResolve!: () => void;
   let paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
 
@@ -4950,7 +4950,7 @@ test("an in-flight subscription stop after a provider switch retires the old pro
   await resumer.tick();
   assert.equal((await store.list()).find((j) => j.agentId === "subSent")?.state, "sent");
 
-  releaseCheck = null;
+  releaseCheck = null as (() => void) | null;
   paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
   pauseNext = true;
   const inflightSent = resumer.onTurnEnded(turnEnded("subSent", "codex", failed(CODEX_LIMIT)), api);
@@ -5019,7 +5019,7 @@ test("a refresh timeout during API-billing retirement preserves the live launch 
 
 test("a delayed stop that sees a provider switch never retires a replacement reservation written after it started", async () => {
   let pauseNext = false;
-  let releaseCheck: (() => void) | null = null;
+  let releaseCheck = null as (() => void) | null;
   let pausedResolve!: () => void;
   const paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
 
@@ -5170,11 +5170,11 @@ test("an unreadable timeline during delivery holds the reservation instead of tr
 });
 
 test("a recovery turn that starts and finishes during usage inspection still holds Resume now", async () => {
-  let releaseTurnEndTimeline: (() => void) | null = null;
+  let releaseTurnEndTimeline = null as (() => void) | null;
   let pauseTurnEndTimeline = false;
   let turnEndStarted!: () => void;
   const turnEndPaused = new Promise<void>((resolve) => { turnEndStarted = resolve; });
-  let inflightTurnEnd: Promise<void> | null = null;
+  let inflightTurnEnd = null as Promise<void> | null;
   let triggerDuringUsage = false;
 
   const opts: FakeOptions = {

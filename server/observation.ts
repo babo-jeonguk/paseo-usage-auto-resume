@@ -29,12 +29,16 @@ export interface AgentObservation {
   recovering: boolean;
   /** A turn started after the observation's snapshot was loaded, so the snapshot's idle is stale. */
   turnActive: boolean;
+  /** The timeline could not be read, so the snapshot's message baseline may be stale. */
+  timelineUnavailable: boolean;
 }
 
 /** The agent's timeline tail, oldest first, and the latest user message it holds. */
 export interface TimelineTail {
   items: AgentTimelineItem[];
   lastUserMessageAt: string | null;
+  agent: PaseoAgent | null;
+  ok: boolean;
 }
 
 /** A session open as the host reports it, reduced to what recovery grace and launch capture need. */
@@ -55,7 +59,6 @@ interface ObservedSession {
 export interface SessionLaunch {
   launch: LaunchContext | undefined;
   tokens: LaunchTokens | undefined;
-  token?: unknown;
 }
 
 /** Reads a host agent's timeline and queue, and remembers sessions, recovery and our own sends. */
@@ -66,7 +69,6 @@ export interface HostObserver {
   onAgentClosed(agentId: string, provider?: string): void;
   onAgentArchived(agentId: string): void;
   launchFor(agentId: string, provider: string, saved: LaunchContext | undefined): SessionLaunch;
-  clearLaunch(agentId: string, token: unknown): void;
   beginSend(agentId: string, provider: string): () => void;
   readTimeline(api: ResumerApi, agentId: string): Promise<TimelineTail>;
   /**
@@ -129,11 +131,15 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
   /** The last turn-start sequence per agent and provider, kept apart from sessions so a stale start cannot create one. */
   const turnStarts = new Map<string, Map<string, number>>();
   let turnStartSeq = 0;
-  /** Hosts that answered `queue.list()` as a version that does not have it. */
-  const unsupportedHosts = new WeakSet<ResumerApi>();
 
   // Provider-tagged sessions strictly isolate across providers; an untagged legacy request stays compatible.
   const matchesProvider = (recorded?: string, incoming?: string) => !recorded || !incoming || recorded === incoming;
+
+  /** Clears startup-recovery grace for the session, when it is for this provider. */
+  function clearRecovery(agentId: string, provider?: string): void {
+    const session = sessions.get(agentId);
+    if (session && matchesProvider(session.provider, provider)) session.recoveryOpenedAt = undefined;
+  }
 
   function onSessionOpened(request: SessionOpenLike): void {
     if (request.purpose !== "interactive" || isSubagent(request)) return;
@@ -147,8 +153,7 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
   }
 
   function onTurnStarted(agentId: string, provider?: string): void {
-    const session = sessions.get(agentId);
-    if (session && matchesProvider(session.provider, provider)) session.recoveryOpenedAt = undefined;
+    clearRecovery(agentId, provider);
     turnStartSeq += 1;
     let byProvider = turnStarts.get(agentId);
     if (!byProvider) {
@@ -159,13 +164,11 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
   }
 
   function onTurnEnded(agentId: string, provider?: string): void {
-    const session = sessions.get(agentId);
-    if (session && matchesProvider(session.provider, provider)) session.recoveryOpenedAt = undefined;
+    clearRecovery(agentId, provider);
   }
 
   function onAgentClosed(agentId: string, provider?: string): void {
-    const session = sessions.get(agentId);
-    if (session && matchesProvider(session.provider, provider)) session.recoveryOpenedAt = undefined;
+    clearRecovery(agentId, provider);
   }
 
   function onAgentArchived(agentId: string): void {
@@ -176,13 +179,9 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
   function launchFor(agentId: string, provider: string, saved: LaunchContext | undefined): SessionLaunch {
     const session = sessions.get(agentId);
     if (session?.launch && matchesProvider(session.provider, provider)) {
-      return { launch: session.launch.context, tokens: session.launch.tokens, token: session };
+      return { launch: session.launch.context, tokens: session.launch.tokens };
     }
     return { launch: saved, tokens: undefined };
-  }
-
-  function clearLaunch(agentId: string, token: unknown): void {
-    if (token !== undefined && sessions.get(agentId) === token) sessions.get(agentId)!.launch = undefined;
   }
 
   function beginSend(agentId: string, provider: string): () => void {
@@ -193,8 +192,7 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
       sending.set(agentId, activeSends);
     }
     activeSends.add(marker);
-    const session = sessions.get(agentId);
-    if (session && matchesProvider(session.provider, provider)) session.recoveryOpenedAt = undefined;
+    clearRecovery(agentId, provider);
     let ended = false;
     return () => {
       // Each send owns only its marker, so an overlapping send's reopen is still suppressed.
@@ -226,7 +224,7 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
   }
 
   async function readTimeline(api: ResumerApi, agentId: string): Promise<TimelineTail> {
-    const empty: TimelineTail = { items: [], lastUserMessageAt: null };
+    const empty: TimelineTail = { items: [], lastUserMessageAt: null, agent: null, ok: false };
     let page;
     try {
       page = await api.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: TAIL_TIMELINE_ITEMS });
@@ -244,11 +242,15 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
     for (const entry of entries) {
       if (entry.item.type === "user_message") lastUserMessageAt = laterTimestamp(lastUserMessageAt, entry.timestamp);
     }
-    return { items: entries.map((entry) => entry.item), lastUserMessageAt };
+    return {
+      items: entries.map((entry) => entry.item),
+      lastUserMessageAt,
+      agent: (page as { agent?: PaseoAgent | null }).agent ?? null,
+      ok: true,
+    };
   }
 
   async function readQueue(api: ResumerApi, agentId: string): Promise<QueueState> {
-    if (unsupportedHosts.has(api)) return "empty";
     const handle = api.agents.ref(agentId) as unknown as { queue?: QueueReader };
     if (!handle.queue?.list) return "empty";
     try {
@@ -259,10 +261,7 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
       const requestTimedOut = error instanceof Error && error.name === "DaemonConnectionError"
         && (error as { code?: unknown }).code === "DAEMON_REQUEST_TIMEOUT";
       if (!requestTimedOut) throwIfConnectionClosed(error);
-      if (UNSUPPORTED_HOST.test(String(error))) {
-        unsupportedHosts.add(api);
-        return "empty";
-      }
+      if (UNSUPPORTED_HOST.test(String(error))) return "empty";
       console.error(`[usage-auto-resume] could not read the queue of ${agentId}`, String(error));
       return "pending";
     }
@@ -285,13 +284,17 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
     // Read before either await: a turn starting during them bumps past this and must hold delivery.
     const since = settings.sinceTurnSeq ?? turnStartSeq;
     const tail = await readTimeline(api, agent.id);
-    const queue = await readQueue(api, agent.id);
+    // The timeline read may carry a fresher snapshot than the one the caller loaded.
+    const current = tail.agent ?? agent;
+    // An archived agent, or one whose provider switched, needs no queue read: the gate cancels it.
+    const queue = current.archivedAt || current.provider !== agent.provider ? "empty" : await readQueue(api, agent.id);
     return {
-      agent,
-      lastUserMessageAt: laterTimestamp(agent.lastUserMessageAt, tail.lastUserMessageAt),
+      agent: current,
+      lastUserMessageAt: laterTimestamp(current.lastUserMessageAt, tail.lastUserMessageAt),
       queue,
-      recovering: recoveringFor(agent, settings.resumeOnStartup),
-      turnActive: hasTurnStartedSince(agent.id, agent.provider, since),
+      recovering: recoveringFor(current, settings.resumeOnStartup),
+      turnActive: hasTurnStartedSince(current.id, current.provider, since),
+      timelineUnavailable: !tail.ok,
     };
   }
 
@@ -302,7 +305,6 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
     onAgentClosed,
     onAgentArchived,
     launchFor,
-    clearLaunch,
     beginSend,
     readTimeline,
     turnSequence,

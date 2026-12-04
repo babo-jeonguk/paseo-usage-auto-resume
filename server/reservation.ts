@@ -1,6 +1,7 @@
 import type { Waiting } from "../shared/rpc";
 import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS, overloadDue, type OverloadStep } from "../shared/schedule";
 import { ACCOUNT_CHANGED, canceled, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
+import { laterTimestamp } from "./observation";
 import type { ResumeJob } from "./store";
 
 // How a reservation's row changes. Each transition states which fields it keeps, sets or drops,
@@ -122,7 +123,7 @@ export function replan(current: ResumeJob | null, stop: Stop, options: { replace
     provider: stop.provider,
     resetAt: plan.kind === "reset" ? plan.resetAt.toISOString() : null,
     dueAt: keepTime ? kept!.dueAt : planned,
-    baseline: stop.baseline,
+    baseline: previous ? laterTimestamp(previous.baseline, stop.baseline) : stop.baseline,
     attempts,
     retries,
     state: "pending",
@@ -205,7 +206,7 @@ export function replanOverload(current: ResumeJob | null, stop: Omit<Stop, "plan
       id: stop.id, agentId: stop.agentId, provider: stop.provider,
       kind: "overload", overloadStep, attempts, retries: previous?.retries ?? 0,
       dueAt: overloadDue(stop.at, overloadStep, random), resetAt: null,
-      baseline: stop.baseline, identity: stop.identity, model: stop.model, launch: stop.launch,
+      baseline: previous ? laterTimestamp(previous.baseline, stop.baseline) : stop.baseline, identity: stop.identity, model: stop.model, launch: stop.launch,
       state: "pending", enabled: true, background: stop.background || undefined,
     },
   };
