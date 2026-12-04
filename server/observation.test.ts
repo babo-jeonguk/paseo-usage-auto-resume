@@ -161,18 +161,38 @@ test("observeForDelivery falls back on hosts without queue support, caches unsup
   assert.equal((await observer.observeForDelivery(unsupported.api, agent(), { resumeOnStartup: false })).queue, "empty");
   assert.equal(unsupported.queueCalls(), 1, "unsupported host is remembered per API");
 
-  // Transient error on a 0.19+ host fails closed as pending.
-  const transient = fakeApi({ queueError: new Error("SQLITE_BUSY") });
+  // Transient error on a 0.19+ host (including DaemonRpcError with requestType=agent.queue.sync.request)
+  // fails closed as pending and never caches the host as unsupported.
+  const transient = fakeApi({
+    queueError: Object.assign(new Error("SQLITE_BUSY requestType=agent.queue.sync.request code=INTERNAL"), { name: "DaemonRpcError" }),
+  });
   assert.equal((await observer.observeForDelivery(transient.api, agent(), { resumeOnStartup: false })).queue, "pending");
+  assert.equal((await observer.observeForDelivery(transient.api, agent(), { resumeOnStartup: false })).queue, "pending");
+  assert.equal(transient.queueCalls(), 2, "transient RPC error with agent.queue requestType does not cache unsupported host");
+
+  // Single-request timeout on a 0.19+ host fails closed as pending rather than closing the connection.
+  const timedOut = fakeApi({
+    queueError: Object.assign(new Error("No response to agent.queue.sync.request after 30000ms"), {
+      name: "DaemonConnectionError",
+      code: "DAEMON_REQUEST_TIMEOUT",
+    }),
+  });
+  assert.equal((await observer.observeForDelivery(timedOut.api, agent(), { resumeOnStartup: false })).queue, "pending");
+  assert.equal((await observer.observeForDelivery(timedOut.api, agent(), { resumeOnStartup: false })).queue, "pending");
+  assert.equal(timedOut.queueCalls(), 2, "request timeout does not cache unsupported host");
 
   // Connection closed propagates.
   const closed = fakeApi({ queueError: new Error("Transport not connected") });
   await assert.rejects(() => observer.observeForDelivery(closed.api, agent(), { resumeOnStartup: false }), /Transport not connected/);
+  const lost = fakeApi({
+    queueError: Object.assign(new Error("Connection lost"), { name: "DaemonConnectionError", code: "DAEMON_CONNECTION_LOST" }),
+  });
+  await assert.rejects(() => observer.observeForDelivery(lost.api, agent(), { resumeOnStartup: false }), /Connection lost/);
 });
 
 test("external interactive session resume arms startup-recovery grace only when resumeOnStartup is on, and clears on activity or timeout", async () => {
   let clock = new Date(T1);
-  const observer = createHostObserver({ now: () => clock, recoveryGraceMs: 45_000 });
+  const observer = createHostObserver({ now: () => clock });
   const { api } = fakeApi();
 
   // Non-resume or history opens do not arm recovery grace.

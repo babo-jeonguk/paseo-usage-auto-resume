@@ -112,13 +112,15 @@ test("turn events after a provider switch never schedule on or clear the new pro
   assert.deepEqual(turnAction(codexPending, turn(null, { eventProvider: "claude" }), "finished"), { schedules: false });
   assert.deepEqual(turnAction(codexSent, turn(null, { eventProvider: "claude" }), "finished"), { schedules: false });
 
-  // New codex turn while an old claude reservation is still stored: retires old claude row and schedules codex when limited.
-  const newProviderStart = turnAction(claudePending, turn(codexLive, { eventProvider: "codex" }), "started");
+  // New codex turn while an old claude reservation is still stored: retires old claude row as provider_changed
+  // even when a newer user message is also present, and schedules codex when limited.
+  const newProviderStart = turnAction(claudePending, turn(codexLive, { eventProvider: "codex", lastUserMessageAt: LATER }), "started");
   assert.equal(reason(newProviderStart), "provider_changed");
   assert.equal(newProviderStart.schedules, false);
-  const newProviderLimit = turnAction(claudePending, turn(codexLive, { eventProvider: "codex" }), "limit");
+  const newProviderLimit = turnAction(claudePending, turn(codexLive, { eventProvider: "codex", lastUserMessageAt: LATER }), "limit");
   assert.equal(reason(newProviderLimit), "provider_changed");
   assert.equal(newProviderLimit.schedules, true);
+  assert.deepEqual(turnAction(claudeSent, turn(codexLive, { eventProvider: "codex" }), "started"), { clearSent: true, schedules: false });
   assert.deepEqual(turnAction(claudeSent, turn(codexLive, { eventProvider: "codex" }), "limit"), { clearSent: true, schedules: true });
 });
 

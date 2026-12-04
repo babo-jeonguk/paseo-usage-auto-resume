@@ -68,7 +68,15 @@ test("a pending reservation older than the stop's message, written after the eve
 test("a plan that changes any field is written, and one that changes none is not", () => {
   const stored = written(replan(null, reset));
   assert.equal(replan(stored, reset), null);
-  assert.ok(replan(stored, { ...reset, provider: "codex-sub" })?.write, "even only the provider");
+  assert.ok(replan(stored, { ...reset, background: true })?.write, "even only the background flag");
+});
+
+test("a stop for one provider never replans, replaces, or counts attempts against another provider's row", () => {
+  for (const state of ["pending", "sent", "sending"] as const) {
+    const codexRow = job({ provider: "codex", state, attempts: 2, retries: 1, identity: "codex-acct" });
+    assert.equal(replan(codexRow, { ...reset, provider: "claude", baseline: LATER, identity: "claude-acct" }), null, `replan ${state}`);
+    assert.equal(replanOverload(codexRow, { id: "r2", agentId: "a1", provider: "claude", at: AT, baseline: LATER }, () => 0.5), null, `replanOverload ${state}`);
+  }
 });
 
 test("after a sent continue, or one being sent, a stop counts once, takes the new account, and gives up at the limits", () => {

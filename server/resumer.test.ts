@@ -80,8 +80,6 @@ interface FakeOptions {
   queues?: Record<string, { held?: boolean; items: Array<{ id?: string; sender?: { kind: string }; held?: boolean; state?: string; providerSwitch?: unknown }> }>;
   /** Thrown by `queue.list()`. Mutable after setup. */
   queueError?: Error;
-  /** Runs while an agent's queue is being read. */
-  duringQueueRead?: (agentId: string) => Promise<void>;
   /** Paseo's `resumeOnStartup` daemon config flag. */
   resumeOnStartup?: boolean;
   /** How reading an agent's timeline fails: an error page, or a rejected request. */
@@ -175,10 +173,9 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
             };
           },
         },
-        ...(options.queues || options.queueError || options.duringQueueRead ? {
+        ...(options.queues || options.queueError ? {
           queue: {
             list: async () => {
-              await options.duringQueueRead?.(agentId);
               if (options.queueError) throw options.queueError;
               const entry = options.queues?.[agentId];
               return { held: entry?.held ?? false, items: entry?.items ?? [] };
@@ -4442,4 +4439,152 @@ test("stale turn-end after a provider switch neither schedules on the new provid
   await resumer.onTurnStarted("sw4", api, "codex");
   assert.equal((await store.list()).find((j) => j.agentId === "sw4"), undefined);
   assert.deepEqual(await recorded(), ["sw3 canceled/provider_changed", "sw4 canceled/provider_changed"]);
+});
+
+test("queue request timeout waits without aborting tick or rejecting Resume now", async () => {
+  const timeoutError = Object.assign(new Error("No response to agent.queue.sync.request after 30000ms"), {
+    name: "DaemonConnectionError",
+    code: "DAEMON_REQUEST_TIMEOUT",
+  });
+  const opts: FakeOptions = { queueError: timeoutError };
+  const { api, resumer, sent } = await setup({ qt1: { provider: "claude" } }, opts);
+  await resumer.onTurnEnded(turnEnded("qt1", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+
+  clock = new Date("2026-10-06T06:02:00.000Z");
+  await resumer.tick();
+  assert.deepEqual(sent, []);
+  assert.equal((await store.list()).length, 1);
+  assert.deepEqual(await resumer.resumeNow(api, "qt1", await pinOf(store, "qt1")), { result: "busy" });
+
+  // Once queue reads recover, delivery observes the queue (the timeout did not cache the host as unsupported).
+  opts.queueError = undefined;
+  opts.queues = { qt1: { held: false, items: [{ sender: { kind: "user" }, held: false }] } };
+  await resumer.tick();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await recorded(), ["qt1 canceled/new_message"]);
+});
+
+test("an in-flight old-provider stop never overwrites, schedules on, or retires the new provider's reservation", async () => {
+  let releaseClaudeCheck: (() => void) | null = null;
+  let claudePaused!: () => void;
+  const paused = new Promise<void>((resolve) => { claudePaused = resolve; });
+  let claudeResult: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "claude-acct" };
+
+  const { api, agents, resumer } = await setup({
+    race1: { provider: "claude" },
+    race2: { provider: "claude" },
+    raceApiPending: { provider: "claude" },
+    raceApiSent: { provider: "claude" },
+  }, {
+    readSubscription: async (_api, _agent, source) => {
+      if (source === "claude") {
+        claudePaused();
+        await new Promise<void>((resolve) => { releaseClaudeCheck = resolve; });
+        return claudeResult;
+      }
+      return { auth: "subscription", status: "ready", identity: "codex-acct" };
+    },
+  });
+
+  // Case 1: claude stop pauses in inspect(); meanwhile agent switches to codex and stores a codex reservation.
+  const inflight1 = resumer.onTurnEnded(turnEnded("race1", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  await paused;
+  agents.set("race1", { provider: "codex" });
+  await resumer.onTurnEnded(turnEnded("race1", "codex", failed(CODEX_LIMIT)), api);
+  const codexJob = (await store.list()).find((j) => j.agentId === "race1");
+  assert.equal(codexJob?.provider, "codex");
+  releaseClaudeCheck!();
+  await inflight1;
+  assert.deepEqual((await store.list()).find((j) => j.agentId === "race1"), codexJob, "codex reservation survives late claude stop");
+
+  // Case 2: claude stop pauses in inspect(); meanwhile agent switches to codex with no codex reservation.
+  const paused2 = new Promise<void>((resolve) => { claudePaused = resolve; });
+  const inflight2 = resumer.onTurnEnded(turnEnded("race2", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  await paused2;
+  agents.set("race2", { provider: "codex" });
+  releaseClaudeCheck!();
+  await inflight2;
+  assert.equal((await store.list()).find((j) => j.agentId === "race2"), undefined, "no claude reservation written after switch");
+
+  // Case 3: claude stop resolves to API billing after switch while codex holds a pending reservation.
+  claudeResult = { auth: "api", status: "unknown" };
+  const paused3 = new Promise<void>((resolve) => { claudePaused = resolve; });
+  const inflight3 = resumer.onTurnEnded(turnEnded("raceApiPending", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  await paused3;
+  agents.set("raceApiPending", { provider: "codex" });
+  await resumer.onTurnEnded(turnEnded("raceApiPending", "codex", failed(CODEX_LIMIT)), api);
+  const codexPending = (await store.list()).find((j) => j.agentId === "raceApiPending");
+  assert.equal(codexPending?.provider, "codex");
+  releaseClaudeCheck!();
+  await inflight3;
+  assert.deepEqual((await store.list()).find((j) => j.agentId === "raceApiPending"), codexPending, "API route on old provider never cancels new provider's pending row");
+
+  // Case 4: claude stop resolves to API billing after switch while codex holds a sent row.
+  const paused4 = new Promise<void>((resolve) => { claudePaused = resolve; });
+  const inflight4 = resumer.onTurnEnded(turnEnded("raceApiSent", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  await paused4;
+  agents.set("raceApiSent", { provider: "codex" });
+  await resumer.onTurnEnded(turnEnded("raceApiSent", "codex", failed(CODEX_LIMIT)), api);
+  clock = new Date("2026-10-06T06:02:00.000Z");
+  await resumer.tick();
+  const codexSent = (await store.list()).find((j) => j.agentId === "raceApiSent");
+  assert.equal(codexSent?.provider, "codex");
+  assert.equal(codexSent?.state, "sent");
+  releaseClaudeCheck!();
+  await inflight4;
+  assert.deepEqual((await store.list()).find((j) => j.agentId === "raceApiSent"), codexSent, "API route on old provider never clears new provider's sent row");
+  assert.deepEqual((await recorded()).filter((line) => line.includes("api_route")), []);
+});
+
+test("turn start or finish on a new provider clears the old provider's sent row", async () => {
+  const { api, agents, resumer } = await setup({
+    sentStart: { provider: "claude" },
+    sentEnd: { provider: "claude" },
+  });
+
+  // Create sent claude rows for both agents.
+  for (const id of ["sentStart", "sentEnd"]) {
+    await resumer.onTurnEnded(turnEnded(id, "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  }
+  clock = new Date("2026-10-06T06:02:00.000Z");
+  await resumer.tick();
+  assert.equal((await store.list()).find((j) => j.agentId === "sentStart")?.state, "sent");
+  assert.equal((await store.list()).find((j) => j.agentId === "sentEnd")?.state, "sent");
+
+  // Switch sentStart to codex and start a codex turn: old claude sent row must be cleared so
+  // a later codex stop starts fresh at attempts: 0.
+  agents.set("sentStart", { provider: "codex" });
+  await resumer.onTurnStarted("sentStart", api, "codex");
+  assert.equal((await store.list()).find((j) => j.agentId === "sentStart"), undefined);
+  await resumer.onTurnEnded(turnEnded("sentStart", "codex", failed(CODEX_LIMIT)), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "sentStart")?.attempts, 0);
+
+  // Switch sentEnd to codex and finish a codex turn: old claude sent row must be cleared too.
+  agents.set("sentEnd", { provider: "codex" });
+  await resumer.onTurnEnded(turnEnded("sentEnd", "codex", { kind: "completed" }, []), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "sentEnd"), undefined);
+});
+
+test("startup scan lastError path synthesizes baseline from timeline so delivery does not self-cancel", async () => {
+  const { api, resumer, sent } = await setup({
+    err1: {
+      provider: "codex",
+      status: "error",
+      lastError: CODEX_LIMIT,
+      lastUserMessageAt: "2026-10-06T02:00:00.000Z",
+    },
+  }, {
+    timelineEntries: {
+      err1: [
+        { seqStart: 1, timestamp: "2026-10-06T02:00:00.000Z", item: { type: "user_message", text: "earlier" } },
+        { seqStart: 2, timestamp: "2026-10-06T02:05:00.000Z", item: { type: "user_message", text: "prompt that hit limit" } },
+      ],
+    },
+  });
+
+  const job = (await store.list()).find((j) => j.agentId === "err1");
+  assert.equal(job?.baseline, "2026-10-06T02:05:00.000Z");
+
+  assert.deepEqual(await resumer.resumeNow(api, "err1", await pinOf(store, "err1")), { result: "sent" });
+  assert.deepEqual(sent, [{ agentId: "err1", text: CONTINUE_PROMPT }]);
 });
