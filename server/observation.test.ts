@@ -24,6 +24,7 @@ const agent = (fields: Partial<PaseoAgent> = {}): PaseoAgent => ({
 interface FakeHostOptions {
   timelineEntries?: Array<{ item: AgentTimelineItem; seqStart: number; timestamp?: string }>;
   timelineAgent?: PaseoAgent;
+  onTimelineRead?: () => void;
   timelineError?: Error;
   timelinePageError?: string;
   queue?: QueueListResultLike;
@@ -41,6 +42,7 @@ function fakeApi(options: FakeHostOptions = {}) {
         timeline: {
           refetch: async () => {
             timelineCalls += 1;
+            options.onTimelineRead?.();
             if (options.timelineError) throw options.timelineError;
             if (options.timelinePageError) return { error: options.timelinePageError, entries: [] };
             return {
@@ -166,20 +168,29 @@ test("observeForDelivery synthesizes timeline timestamps, adopts fresher timelin
   assert.equal(switchedObs.agent.attentionReason, "permission");
   assert.equal(switched.queueCalls(), 0, "provider switch on timeline page skips queue read");
 
+  // Subagent link on timeline page also skips queue read.
+  const subagentPage = fakeApi({
+    timelineAgent: agent({ provider: "claude", labels: { "paseo.parent-agent-id": "parent-1" } }),
+    queue: { held: false, items: [{ sender: { kind: "user" } }] },
+  });
+  const subagentObs = await observer.observeForDelivery(subagentPage.api, agent({ provider: "claude" }), { resumeOnStartup: false });
+  assert.equal(subagentObs.agent.labels?.["paseo.parent-agent-id"], "parent-1");
+  assert.equal(subagentPage.queueCalls(), 0, "subagent on timeline page skips queue read");
+
   // Unreadable timeline during delivery marks timelineUnavailable so delivery holds instead of sending on a stale snapshot.
   const unreadable = fakeApi({ timelinePageError: "SQLITE_BUSY" });
   const unreadableObs = await observer.observeForDelivery(unreadable.api, agent(), { resumeOnStartup: false });
   assert.equal(unreadableObs.timelineUnavailable, true);
 });
 
-test("observeForDelivery falls back on hosts without queue support without caching across reconnects, and fails closed on transient errors", async () => {
+test("observeForDelivery falls back on hosts without queue support, holds on known-host reconnects, and fails closed on transient errors", async () => {
   const observer = createHostObserver();
 
   // Older SDK without `.queue`
   const noQueue = fakeApi({ omitQueue: true });
   assert.equal((await observer.observeForDelivery(noQueue.api, agent(), { resumeOnStartup: false })).queue, "empty");
 
-  // Unsupported-host error degrades to empty but is NOT permanently cached across reconnects on the same API instance.
+  // Unsupported-host error degrades to empty when never seen capable, and is NOT permanently cached across reconnects.
   const reconnectingOpts: FakeHostOptions = {
     queueError: new Error("Update the host to view or manage an agent's message queue."),
   };
@@ -189,6 +200,14 @@ test("observeForDelivery falls back on hosts without queue support without cachi
   reconnectingOpts.queue = { held: false, items: [{ sender: { kind: "user" } }] };
   assert.equal((await observer.observeForDelivery(reconnecting.api, agent(), { resumeOnStartup: false })).queue, "user_message");
   assert.equal(reconnecting.queueCalls(), 2, "reconnect recovery re-enables queue checks on the same API instance");
+
+  // Once an API instance has proven queue-capable, a subsequent reconnect upgrade error fails closed as pending.
+  reconnectingOpts.queueError = new Error("Update the host to view or manage an agent's message queue.");
+  assert.equal(
+    (await observer.observeForDelivery(reconnecting.api, agent(), { resumeOnStartup: false })).queue,
+    "pending",
+    "known queue-capable host hitting reconnect negotiation holds delivery on the current attempt",
+  );
 
   // Transient error on a 0.19+ host (including DaemonRpcError with requestType=agent.queue.sync.request)
   // fails closed as pending and never caches the host as unsupported.
@@ -247,6 +266,14 @@ test("external interactive session resume arms provider-scoped startup-recovery 
   endSecond();
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "claude" }), { resumeOnStartup: true })).recovering, false);
 
+  // Plugin's own timeline precheck reopening a closed agent does not arm external recovery grace.
+  const reopenOnTimeline = fakeApi({
+    onTimelineRead: () => {
+      observer.onSessionOpened({ agentId: "a1", provider: "claude", purpose: "interactive", reason: "resume", env: {} });
+    },
+  });
+  assert.equal((await observer.observeForDelivery(reopenOnTimeline.api, agent({ provider: "claude", status: "closed" }), { resumeOnStartup: true })).recovering, false);
+
   // External interactive resume arms grace for its provider while resumeOnStartup is enabled.
   observer.onSessionOpened({
     agentId: "a1",
@@ -259,19 +286,35 @@ test("external interactive session resume arms provider-scoped startup-recovery 
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: true })).recovering, true);
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "claude" }), { resumeOnStartup: true })).recovering, false);
 
+  // An internal timeline read while external grace is already armed preserves that external grace.
+  const reopenWhileArmed = fakeApi({
+    onTimelineRead: () => {
+      observer.onSessionOpened({ agentId: "a1", provider: "codex", purpose: "interactive", reason: "resume", env: { CODEX_ACCESS_TOKEN: "codex-tok" } });
+    },
+  });
+  assert.equal((await observer.observeForDelivery(reopenWhileArmed.api, agent({ provider: "codex" }), { resumeOnStartup: true })).recovering, true);
+
   // Stale events from another provider never clear the active provider's grace or read its launch.
   observer.onTurnStarted("a1", "claude");
-  observer.onTurnEnded("a1", "claude");
+  const endStaleTurn = observer.beginTurnEnd("a1", "claude");
+  assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: true })).turnActive, false);
+  endStaleTurn();
   observer.onAgentClosed("a1", "claude");
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: true })).recovering, true);
   assert.equal(observer.launchFor("a1", "claude", undefined).tokens, undefined);
   const codexLaunch = observer.launchFor("a1", "codex", undefined);
   assert.equal(codexLaunch.tokens?.CODEX_ACCESS_TOKEN, "codex-tok");
 
-  // Same-provider turn activity clears grace while preserving remembered launch.
+  // Same-provider turn activity clears grace while preserving remembered launch; in-flight turn-end holds delivery until settled.
   observer.onTurnStarted("a1", "codex");
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: true })).recovering, false);
   assert.equal(observer.launchFor("a1", "codex", undefined).tokens?.CODEX_ACCESS_TOKEN, "codex-tok");
+  const endLiveTurn = observer.beginTurnEnd("a1", "codex");
+  const postStartSeq = observer.turnSequence();
+  assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: true, sinceTurnSeq: postStartSeq })).turnActive, true);
+  assert.equal(observer.isHoldingDelivery(agent({ provider: "codex" }), { resumeOnStartup: false, sinceTurnSeq: postStartSeq }), true);
+  endLiveTurn();
+  assert.equal(observer.isHoldingDelivery(agent({ provider: "codex" }), { resumeOnStartup: false, sinceTurnSeq: postStartSeq }), false);
 
   // A matching turn starting while observeForDelivery awaits queue.list() reports turnActive: true
   // even after it clears recovery grace, whereas a stale old-provider turn start does not.
