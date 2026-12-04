@@ -4943,7 +4943,9 @@ test("a refresh timeout during API-billing retirement preserves the live launch 
     name: "DaemonConnectionError",
     code: "DAEMON_REQUEST_TIMEOUT",
   });
-  const opts: FakeOptions = {};
+  const opts: FakeOptions = {
+    readSubscription: createSubscriptionReader({ run: async () => { throw new Error("must not spawn agy"); } }),
+  };
   // Uses the real default subscription reader for Antigravity (no CLI spawn, inspects GEMINI_API_KEY).
   const { api, resumer, sent } = await setup({
     agyApi: { provider: "antigravity" },

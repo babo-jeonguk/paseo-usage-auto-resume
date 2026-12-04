@@ -276,7 +276,7 @@ export function createResumer(options: {
     if (!action.schedules || !agent || !stop) return;
     const settings = await readSettings();
     const source = settings && (await resumableSource(api, agent.provider, settings));
-    if (source) await schedule(api, agent, source, stop.resetAt, stop.observedAt, { onlyIfNone: false, overload: event === "overload" }, timelineUserMessageAt);
+    if (source) await schedule(api, agent, source, stop.resetAt, stop.observedAt, { origin: "turn", overload: event === "overload" }, timelineUserMessageAt);
   }
 
   async function schedule(
@@ -285,9 +285,10 @@ export function createResumer(options: {
     source: UsageSource,
     stated: Date | null,
     observedAt: Date,
-    options: { onlyIfNone: boolean; overload?: boolean; replaceOldProvider?: boolean },
+    options: { origin: "turn" | "scan"; overload?: boolean },
     timelineUserMessageAt?: string | null,
   ): Promise<void> {
+    const isScan = options.origin === "scan";
     // Only a parent agent's stops are resumed; a subagent's reservation is never planned.
     if (isSubagent(agent)) return;
     if (options.overload && !(await overloadRetry())) return;
@@ -295,8 +296,8 @@ export function createResumer(options: {
     // A missed stop is planned unless a reservation is still waiting or being sent. An obsolete
     // old-provider pending row does not wait when it is about to be replaced; a sent one never does.
     const waits = (row: ResumeJob | null | undefined) =>
-      !!row && (row.state === "sending" || (row.state === "pending" && (!options.replaceOldProvider || row.provider === agent.provider)));
-    if (options.onlyIfNone && waits(previous)) return;
+      !!row && (row.state === "sending" || (row.state === "pending" && (!isScan || row.provider === agent.provider)));
+    if (isScan && waits(previous)) return;
     // The stop belongs to the provider it was seen on: a saved session is reused only while that
     // provider is still the agent's, and a session captured meanwhile is never deleted by its stop.
     const session = observer.launchFor(agent.id, agent.provider, previous?.provider === agent.provider ? previous?.launch : undefined);
@@ -304,48 +305,61 @@ export function createResumer(options: {
     const at = now();
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
     const check = await inspect(api, agent, source, at, session, stated || options.overload ? "identity" : "usage");
-    if (check.auth === "api") {
-      // Only a reservation still waiting for this provider is canceled; a continue already sent
-      // for it was reported, and another provider's row is not this stop's.
-      observer.clearLaunch(agent.id, session.token);
-      // The stop belongs to the provider it was seen on: if the agent switched during the check,
-      // its old provider's row ended by the switch, not by API billing.
-      const latest = await loadAgent(api, agent.id).catch((error) => {
-        throwIfConnectionClosed(error);
-        return null;
-      });
-      const outcome = latest && latest.provider !== agent.provider
-        ? canceled("provider_changed", `provider changed to ${latest.provider}`)
-        : API_ROUTE;
-      await retire(agent.id, (current) => current.state === "pending" && current.provider === agent.provider,
-        { ...outcome, title: titleOf(latest ?? agent) }, { clearSent: (current) => current.provider === agent.provider });
+    // Subscription-only policy reads happen before any mutation, so a refused write leaves the
+    // stored session and any row exactly as they were.
+    let background = false;
+    let canWrite = false;
+    if (check.auth !== "api") {
+      const settings = await readSettings();
+      if (settings && isProviderOn(agent.provider, settings)) {
+        // A background agent is resumed only when the user turns that on.
+        background = await isBackground(api, agent);
+        canWrite = !(background && !settings.resumeBackground);
+        if (canWrite && options.overload) canWrite = (await overloadRetry()) === true;
+      }
+      if (isScan && !canWrite) return;
+    }
+    // One live read for both auth paths, before any retire, write or clearLaunch. A failed refresh
+    // says nothing about the agent, so a remembered launch and any row are left for the next look.
+    const latest = await loadAgent(api, agent.id).catch((error) => {
+      throwIfConnectionClosed(error);
+      return null;
+    });
+    if (!latest || latest.archivedAt) return;
+    const sameProvider = (current: ResumeJob) => current.provider === agent.provider;
+    // A confirmed provider switch ends the old provider's reservation on a turn stop; a scan
+    // leaves stored rows to their own time or sweep, as the table documents.
+    if (latest.provider !== agent.provider) {
+      if (!isScan) {
+        await retire(agent.id, (current) => current.state === "pending" && sameProvider(current),
+          { ...canceled("provider_changed", `provider changed to ${latest.provider}`), title: titleOf(latest) },
+          { clearSent: sameProvider });
+        if (check.auth === "api") observer.clearLaunch(agent.id, session.token);
+      }
       return;
     }
+    if (check.auth === "api") {
+      // Only a reservation still waiting for this provider is canceled; a continue already sent
+      // for it was reported, and another provider's row is not this stop's. The launch is dropped
+      // only once the retire has finished, so a refresh timeout never discards live evidence.
+      await retire(agent.id, (current) => current.state === "pending" && sameProvider(current),
+        { ...API_ROUTE, title: titleOf(latest) }, { clearSent: sameProvider });
+      observer.clearLaunch(agent.id, session.token);
+      return;
+    }
+    if (!canWrite) return;
     const plan: Plan = stated ? { kind: "reset", resetAt: stated } : planFor(check, at);
-    const settings = await readSettings();
-    if (!settings || !isProviderOn(agent.provider, settings)) return;
-    // A background agent is resumed only when the user turns that on.
-    const background = await isBackground(api, agent);
-    if (background && !settings.resumeBackground) return;
-    if (options.overload && !(await overloadRetry())) return;
     const stop = {
       id: randomUUID(),
       agentId: agent.id, provider: agent.provider, plan, at: options.overload ? observedAt : at, baseline: laterTimestamp(agent.lastUserMessageAt, timelineUserMessageAt),
       identity: check.identity, model: subscriptionModel(agent), launch, background,
     };
-    // The stop is written only if the agent still runs the provider it was seen on: an await
-    // above may have let it switch or archive, and an old provider's stop must not write then.
-    const latest = await loadAgent(api, agent.id).catch((error) => {
-      throwIfConnectionClosed(error);
-      return null;
-    });
-    if (!latest || latest.archivedAt || latest.provider !== agent.provider) return;
     // Assigned inside the callback, which TypeScript does not follow.
     let ended = null as { row: ResumeJob; outcome: Outcome } | null;
     let written = null as ResumeJob | null;
     await store.update(agent.id, (current) => {
-      if (options.onlyIfNone && waits(current)) return undefined;
-      const next = options.overload ? replanOverload(current, stop, random) : replan(current, stop, { replaceOldProvider: options.replaceOldProvider });
+      if (isScan && waits(current)) return undefined;
+      const next = options.overload ? replanOverload(current, stop, random) : replan(current, stop, { replaceOldProvider: isScan });
       if (!next) return undefined;
       // A plan only ends the row it found.
       if (next.end && current) {
@@ -426,7 +440,7 @@ export function createResumer(options: {
         timelineUserMessageAt = timeline.lastUserMessageAt;
         stop = detectLimitStop({ kind: "completed" }, timeline.items, observedAt);
       }
-      if (stop) await schedule(api, agent, source, stop.resetAt, observedAt, { onlyIfNone: true, replaceOldProvider: true }, timelineUserMessageAt);
+      if (stop) await schedule(api, agent, source, stop.resetAt, observedAt, { origin: "scan" }, timelineUserMessageAt);
     }
   }
 
