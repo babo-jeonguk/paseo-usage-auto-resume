@@ -1,5 +1,5 @@
 import type { AgentTimelineItem, PaseoAgent, PaseoApi } from "./paseo-types";
-import type { PluginHookEvents, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
+import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, canceled, turnAction, turnEventOf, type Cancellation, type Gate, type Outcome, type TurnEvent } from "./decisions";
 import { claimed, isSameJob, noted, pinned, postponed, replan, replanOverload, rescheduled, sent, switched, verified, type Pin, type Plan } from "./reservation";
@@ -17,7 +17,7 @@ import { continuePrompt, DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
-import { createHostObserver, laterTimestamp, type SessionLaunch, type TimelineTail } from "./observation";
+import { createHostObserver, laterTimestamp, type SessionLaunch, type SessionOpenLike, type TimelineTail } from "./observation";
 
 /** Kept for callers that compare against the built-in prompt; sends go through `continuePrompt`. */
 export const CONTINUE_PROMPT = DEFAULT_CONTINUE_PROMPT;
@@ -162,11 +162,7 @@ export function createResumer(options: {
    */
   const verifiedLaunch = (check: SubscriptionCheck, launch: LaunchContext | undefined) => check.identity ? launch : undefined;
 
-  // Only the fields read here, so the request type can grow across Paseo versions.
-  function rememberSession(
-    request: Pick<PluginSessionOpenRequest, "agentId" | "purpose" | "env">
-      & { provider?: PluginSessionOpenRequest["provider"]; reason?: PluginSessionOpenRequest["reason"]; labels?: PluginSessionOpenRequest["labels"] | null },
-  ): void {
+  function rememberSession(request: SessionOpenLike): void {
     observer.onSessionOpened(request);
   }
 
@@ -312,8 +308,17 @@ export function createResumer(options: {
       // Only a reservation still waiting for this provider is canceled; a continue already sent
       // for it was reported, and another provider's row is not this stop's.
       observer.clearLaunch(agent.id, session.token);
+      // The stop belongs to the provider it was seen on: if the agent switched during the check,
+      // its old provider's row ended by the switch, not by API billing.
+      const latest = await loadAgent(api, agent.id).catch((error) => {
+        throwIfConnectionClosed(error);
+        return null;
+      });
+      const outcome = latest && latest.provider !== agent.provider
+        ? canceled("provider_changed", `provider changed to ${latest.provider}`)
+        : API_ROUTE;
       await retire(agent.id, (current) => current.state === "pending" && current.provider === agent.provider,
-        { ...API_ROUTE, title: titleOf(agent) }, { clearSent: (current) => current.provider === agent.provider });
+        { ...outcome, title: titleOf(latest ?? agent) }, { clearSent: (current) => current.provider === agent.provider });
       return;
     }
     const plan: Plan = stated ? { kind: "reset", resetAt: stated } : planFor(check, at);
