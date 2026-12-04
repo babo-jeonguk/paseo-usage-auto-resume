@@ -74,7 +74,14 @@ export interface HostObserver {
    * during either await is still reported as active.
    */
   turnSequence(): number;
-  hasTurnStartedSince(agentId: string, provider: string, since: number): boolean;
+  /**
+   * Whether a pre-claim delivery must hold: a startup-recovery session opened, or a turn started
+   * after the caller's sequence snapshot, both of which leave the earlier snapshot stale.
+   */
+  isHoldingDelivery(
+    agent: Pick<PaseoAgent, "id" | "provider">,
+    options: { resumeOnStartup: boolean; sinceTurnSeq: number },
+  ): boolean;
   observeForDelivery(
     api: ResumerApi,
     agent: PaseoAgent,
@@ -211,6 +218,13 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
     return (byProvider.get(provider) ?? -Infinity) > since || (byProvider.get("") ?? -Infinity) > since;
   }
 
+  function isHoldingDelivery(
+    agent: Pick<PaseoAgent, "id" | "provider">,
+    options: { resumeOnStartup: boolean; sinceTurnSeq: number },
+  ): boolean {
+    return recoveringFor(agent, options.resumeOnStartup) || hasTurnStartedSince(agent.id, agent.provider, options.sinceTurnSeq);
+  }
+
   async function readTimeline(api: ResumerApi, agentId: string): Promise<TimelineTail> {
     const empty: TimelineTail = { items: [], lastUserMessageAt: null };
     let page;
@@ -292,7 +306,7 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
     beginSend,
     readTimeline,
     turnSequence,
-    hasTurnStartedSince,
+    isHoldingDelivery,
     observeForDelivery,
   };
 }

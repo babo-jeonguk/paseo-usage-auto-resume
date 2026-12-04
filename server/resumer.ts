@@ -592,8 +592,9 @@ export function createResumer(options: {
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
-    // A turn may start during Labs, after the last agent snapshot: hold rather than steer into it.
-    if (observer.hasTurnStartedSince(job.agentId, job.provider, latestTurnSeq)) return { result: "busy" };
+    // A recovery session may open or a turn may start during Labs, after the last snapshot: hold
+    // rather than steer into it.
+    if (observer.isHoldingDelivery(rechecked, { resumeOnStartup, sinceTurnSeq: latestTurnSeq })) return { result: "busy" };
     // Claim before sending so a crash mid-send, or a tick and Resume now at once, never delivers
     // a second continue. The current row decides: the job may have been turned off while the
     // agent was being checked, which only stops the tick.
