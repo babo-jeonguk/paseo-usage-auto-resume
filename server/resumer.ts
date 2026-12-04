@@ -177,9 +177,9 @@ export function createResumer(options: {
   }
 
   async function onTurnEnded(event: TurnEnded, api: ResumerApi): Promise<void> {
+    const endTurn = observer.beginTurnEnd(event.agent.id, event.agent.provider);
     try {
       const { outcome } = event;
-      observer.onTurnEnded(event.agent.id, event.agent.provider);
       // A subagent is the parent's to resume, so its turn end is not inspected: with no row, or a
       // claim left sending, nothing is read or planned. A legacy row is still settled below.
       const subagent = isSubagent(event.agent);
@@ -194,17 +194,19 @@ export function createResumer(options: {
       let timeline: TimelineTail | null = null;
       if (outcome.kind !== "canceled") {
         // The event carries an empty timeline, so the agent's own tail is read instead.
-        timeline = await observer.readTimeline(api, event.agent.id);
+        timeline = await observer.readTimeline(api, event.agent.id, event.agent.provider);
         stop = detectLimitStop(outcome, timeline.items, observedAt);
         if (!stop) overloaded = await isOverloadStop(api, event, timeline.items);
       }
       const kind = turnEventOf(outcome.kind, !!stop, overloaded);
       await onTurn(api, event.agent.id, kind, stop || overloaded ? { resetAt: stop?.resetAt ?? null, observedAt } : undefined,
-        subagent ? { subagent, seenRow } : undefined, event.agent.provider, timeline ? timeline.lastUserMessageAt : undefined);
+        subagent ? { subagent, seenRow } : undefined, event.agent.provider, timeline ?? undefined);
     } catch (error) {
       // A daemon stopping mid-turn decides nothing here; the same turn may be seen after a restart.
       if (isConnectionClosed(error)) return log("turn end stopped: the daemon connection closed");
       throw error;
+    } finally {
+      endTurn();
     }
   }
 
@@ -246,24 +248,25 @@ export function createResumer(options: {
     stop?: { resetAt: Date | null; observedAt: Date },
     options?: { subagent: boolean; seenRow: ResumeJob | null },
     eventProvider?: string,
-    timelineUserMessageAt?: string | null,
+    timeline?: TimelineTail,
   ): Promise<void> {
     // A legacy subagent's turn end acts on the row it saw before reading the timeline, so a
     // replacement stored meanwhile is not taken for it.
     const row = options ? options.seenRow : (await store.list()).find((job) => job.agentId === agentId) ?? null;
     // An agent that cannot be read only loses the message check; a finished turn still clears. A
     // closed connection says nothing about the agent, so the turn event stops instead.
-    const agent = row?.state === "pending" || row?.state === "sent" || event === "limit" || event === "overload"
+    const refreshed = row?.state === "pending" || row?.state === "sent" || event === "limit" || event === "overload"
       ? await loadAgent(api, agentId).catch((error) => {
         throwIfConnectionClosed(error);
         return null;
       })
       : null;
+    const agent = refreshed ?? timeline?.agent ?? null;
     // A timeline read confirms what the snapshot may not have written yet; without one the
     // snapshot itself decides.
-    const lastUserMessageAt = timelineUserMessageAt === undefined
+    const lastUserMessageAt = timeline === undefined
       ? undefined
-      : laterTimestamp(agent?.lastUserMessageAt, timelineUserMessageAt);
+      : laterTimestamp(agent?.lastUserMessageAt, timeline.lastUserMessageAt);
     const action = turnAction(row, { agent, lastUserMessageAt, eventProvider }, event);
     // A reservation that replaced the one read is not this event's.
     const stillSeen = (current: ResumeJob | null, state: ResumeJob["state"]) => !!current && !!row && current.id === row.id && current.state === state;
@@ -273,10 +276,11 @@ export function createResumer(options: {
     // A subagent is planned by its parent: a legacy row above is settled, but nothing new is made.
     // The hook knows this even when the refreshed snapshot omits the labels.
     if (options?.subagent || (agent && isSubagent(agent))) return;
-    if (!action.schedules || !agent || !stop) return;
+    if (!action.schedules || !refreshed || !stop) return;
     const settings = await readSettings();
-    const source = settings && (await resumableSource(api, agent.provider, settings));
-    if (source) await schedule(api, agent, source, stop.resetAt, stop.observedAt, { origin: "turn", overload: event === "overload", seenRowId: row?.id ?? null }, timelineUserMessageAt);
+    const source = settings && (await resumableSource(api, refreshed.provider, settings));
+    if (source) await schedule(api, refreshed, source, stop.resetAt, stop.observedAt,
+      { origin: "turn", overload: event === "overload", seenRowId: row?.id ?? null }, timeline?.lastUserMessageAt);
   }
 
   async function schedule(
@@ -434,9 +438,9 @@ export function createResumer(options: {
         // The snapshot's lastUserMessageAt may lag the stop's prompt, so the baseline comes from
         // the timeline whenever this path schedules; delivery reads the same timeline and would
         // otherwise take the stale prompt for a newer message and cancel its own reservation.
-        if (stop) timelineUserMessageAt = (await observer.readTimeline(api, agent.id)).lastUserMessageAt;
+        if (stop) timelineUserMessageAt = (await observer.readTimeline(api, agent.id, agent.provider)).lastUserMessageAt;
       } else if (source === "claude" || source === "antigravity") {
-        const timeline = await observer.readTimeline(api, agent.id);
+        const timeline = await observer.readTimeline(api, agent.id, agent.provider);
         timelineUserMessageAt = timeline.lastUserMessageAt;
         stop = detectLimitStop({ kind: "completed" }, timeline.items, observedAt);
       }
@@ -560,6 +564,7 @@ export function createResumer(options: {
         : null;
       const gate = agentGate(job, observation, mode, source);
       const effectiveTitle = (observation?.agent && titleOf(observation.agent)) ?? title;
+      if (observation && isSubagent(observation.agent)) return cancel({ ...subagentCanceled(), title: effectiveTitle });
       if (gate) return gated(gate, effectiveTitle);
       // agentGate returned null, which it only does for an agent it found.
       return observation!.agent;

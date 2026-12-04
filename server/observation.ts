@@ -65,12 +65,12 @@ export interface SessionLaunch {
 export interface HostObserver {
   onSessionOpened(request: SessionOpenLike): void;
   onTurnStarted(agentId: string, provider?: string): void;
-  onTurnEnded(agentId: string, provider?: string): void;
+  beginTurnEnd(agentId: string, provider?: string): () => void;
   onAgentClosed(agentId: string, provider?: string): void;
   onAgentArchived(agentId: string): void;
   launchFor(agentId: string, provider: string, saved: LaunchContext | undefined): SessionLaunch;
   beginSend(agentId: string, provider: string): () => void;
-  readTimeline(api: ResumerApi, agentId: string): Promise<TimelineTail>;
+  readTimeline(api: ResumerApi, agentId: string, provider?: string): Promise<TimelineTail>;
   /**
    * A turn-start sequence read before the caller's `sinceTurnSeq` snapshot, so a turn starting
    * during either await is still reported as active.
@@ -126,8 +126,12 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
   const now = options.now ?? (() => new Date());
   /** Each agent's current session: its provider, remembered launch and startup-recovery grace. */
   const sessions = new Map<string, ObservedSession>();
-  /** Providers each agent's own continues are being sent for right now, whose reopen must not arm grace. */
-  const sending = new Map<string, Set<{ provider: string }>>();
+  /** Providers each agent's own opens are being made for right now, whose reopen must not arm grace. */
+  const internalOpens = new Map<string, Set<{ provider?: string }>>();
+  /** Providers whose turn end is being settled right now, so a delivery must hold. */
+  const settlingTurns = new Map<string, Set<{ provider?: string }>>();
+  /** Hosts seen answering a queue read, so a later negotiation error on them is treated as transient. */
+  const queueCapableHosts = new WeakSet<ResumerApi>();
   /** The last turn-start sequence per agent and provider, kept apart from sessions so a stale start cannot create one. */
   const turnStarts = new Map<string, Map<string, number>>();
   let turnStartSeq = 0;
@@ -143,12 +147,18 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
 
   function onSessionOpened(request: SessionOpenLike): void {
     if (request.purpose !== "interactive" || isSubagent(request)) return;
-    const activeSends = sending.get(request.agentId);
-    const suppressed = !!activeSends && [...activeSends].some((marker) => matchesProvider(marker.provider, request.provider));
+    const activeOpens = internalOpens.get(request.agentId);
+    const suppressed = !!activeOpens && [...activeOpens].some((marker) => matchesProvider(marker.provider, request.provider));
+    // An internal readTimeline must not clear an already-armed external recovery grace; beginSend
+    // clears it beforehand, so a send still suppresses a fresh grace as before.
+    const existing = sessions.get(request.agentId);
+    const preservedRecovery = suppressed && existing && matchesProvider(existing.provider, request.provider)
+      ? existing.recoveryOpenedAt
+      : undefined;
     sessions.set(request.agentId, {
       provider: request.provider,
       launch: { context: captureLaunch(request), tokens: captureTokens(request) },
-      recoveryOpenedAt: request.reason === "resume" && !suppressed ? now().getTime() : undefined,
+      recoveryOpenedAt: suppressed ? preservedRecovery : request.reason === "resume" ? now().getTime() : undefined,
     });
   }
 
@@ -163,8 +173,32 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
     byProvider.set(provider ?? "", turnStartSeq);
   }
 
-  function onTurnEnded(agentId: string, provider?: string): void {
+  function beginTurnEnd(agentId: string, provider?: string): () => void {
     clearRecovery(agentId, provider);
+    const marker = { provider };
+    let markers = settlingTurns.get(agentId);
+    if (!markers) {
+      markers = new Set();
+      settlingTurns.set(agentId, markers);
+    }
+    markers.add(marker);
+    let ended = false;
+    return () => {
+      // Each settlement owns only its marker, so an overlapping turn end is still settling.
+      if (ended) return;
+      ended = true;
+      const current = settlingTurns.get(agentId);
+      if (!current) return;
+      current.delete(marker);
+      if (current.size === 0) settlingTurns.delete(agentId);
+    };
+  }
+
+  /** Whether the agent's turn end for the provider is being settled right now. */
+  function isSettlingTurn(agentId: string, provider: string): boolean {
+    const markers = settlingTurns.get(agentId);
+    if (!markers) return false;
+    return [...markers].some((marker) => matchesProvider(marker.provider, provider));
   }
 
   function onAgentClosed(agentId: string, provider?: string): void {
@@ -173,6 +207,7 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
 
   function onAgentArchived(agentId: string): void {
     sessions.delete(agentId);
+    settlingTurns.delete(agentId);
     turnStarts.delete(agentId);
   }
 
@@ -184,25 +219,29 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
     return { launch: saved, tokens: undefined };
   }
 
-  function beginSend(agentId: string, provider: string): () => void {
+  function beginInternalOpen(agentId: string, provider?: string): () => void {
     const marker = { provider };
-    let activeSends = sending.get(agentId);
-    if (!activeSends) {
-      activeSends = new Set();
-      sending.set(agentId, activeSends);
+    let markers = internalOpens.get(agentId);
+    if (!markers) {
+      markers = new Set();
+      internalOpens.set(agentId, markers);
     }
-    activeSends.add(marker);
-    clearRecovery(agentId, provider);
+    markers.add(marker);
     let ended = false;
     return () => {
-      // Each send owns only its marker, so an overlapping send's reopen is still suppressed.
+      // Each open owns only its marker, so an overlapping open's reopen is still suppressed.
       if (ended) return;
       ended = true;
-      const markers = sending.get(agentId);
-      if (!markers) return;
-      markers.delete(marker);
-      if (markers.size === 0) sending.delete(agentId);
+      const current = internalOpens.get(agentId);
+      if (!current) return;
+      current.delete(marker);
+      if (current.size === 0) internalOpens.delete(agentId);
     };
+  }
+
+  function beginSend(agentId: string, provider: string): () => void {
+    clearRecovery(agentId, provider);
+    return beginInternalOpen(agentId, provider);
   }
 
   /** The current turn-start sequence, read before an agent snapshot so a later start is visible. */
@@ -220,18 +259,24 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
     agent: Pick<PaseoAgent, "id" | "provider">,
     options: { resumeOnStartup: boolean; sinceTurnSeq: number },
   ): boolean {
-    return recoveringFor(agent, options.resumeOnStartup) || hasTurnStartedSince(agent.id, agent.provider, options.sinceTurnSeq);
+    return recoveringFor(agent, options.resumeOnStartup)
+      || hasTurnStartedSince(agent.id, agent.provider, options.sinceTurnSeq)
+      || isSettlingTurn(agent.id, agent.provider);
   }
 
-  async function readTimeline(api: ResumerApi, agentId: string): Promise<TimelineTail> {
+  async function readTimeline(api: ResumerApi, agentId: string, provider?: string): Promise<TimelineTail> {
     const empty: TimelineTail = { items: [], lastUserMessageAt: null, agent: null, ok: false };
     let page;
+    // Our own read must never arm external recovery grace for the session it reopens.
+    const endOpen = beginInternalOpen(agentId, provider);
     try {
       page = await api.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: TAIL_TIMELINE_ITEMS });
     } catch (error) {
       throwIfConnectionClosed(error);
       console.error(`[usage-auto-resume] could not read the timeline of ${agentId}`, String(error));
       return empty;
+    } finally {
+      endOpen();
     }
     if (page.error) {
       console.error(`[usage-auto-resume] could not read the timeline of ${agentId}`, page.error);
@@ -245,7 +290,7 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
     return {
       items: entries.map((entry) => entry.item),
       lastUserMessageAt,
-      agent: (page as { agent?: PaseoAgent | null }).agent ?? null,
+      agent: page.agent ?? null,
       ok: true,
     };
   }
@@ -254,14 +299,19 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
     const handle = api.agents.ref(agentId) as unknown as { queue?: QueueReader };
     if (!handle.queue?.list) return "empty";
     try {
-      return classifyQueue(await handle.queue.list());
+      const result = await handle.queue.list();
+      queueCapableHosts.add(api);
+      return classifyQueue(result);
     } catch (error) {
       // One request timing out leaves the connection open: it fails this queue read closed like any
       // other transient error, instead of stopping the operation like a closed connection.
       const requestTimedOut = error instanceof Error && error.name === "DaemonConnectionError"
         && (error as { code?: unknown }).code === "DAEMON_REQUEST_TIMEOUT";
       if (!requestTimedOut) throwIfConnectionClosed(error);
-      if (UNSUPPORTED_HOST.test(String(error))) return "empty";
+      const unsupported = UNSUPPORTED_HOST.test(String(error));
+      // A known 0.19+ host answering with a negotiation error is reconnecting, not unsupported.
+      if (unsupported && !queueCapableHosts.has(api)) return "empty";
+      if (!unsupported) queueCapableHosts.add(api);
       console.error(`[usage-auto-resume] could not read the queue of ${agentId}`, String(error));
       return "pending";
     }
@@ -283,17 +333,19 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
   ): Promise<AgentObservation> {
     // Read before either await: a turn starting during them bumps past this and must hold delivery.
     const since = settings.sinceTurnSeq ?? turnStartSeq;
-    const tail = await readTimeline(api, agent.id);
+    const tail = await readTimeline(api, agent.id, agent.provider);
     // The timeline read may carry a fresher snapshot than the one the caller loaded.
     const current = tail.agent ?? agent;
-    // An archived agent, or one whose provider switched, needs no queue read: the gate cancels it.
-    const queue = current.archivedAt || current.provider !== agent.provider ? "empty" : await readQueue(api, agent.id);
+    // An archived agent, one whose provider switched, or a subagent needs no queue read: the gate cancels it.
+    const queue = current.archivedAt || current.provider !== agent.provider || isSubagent(current)
+      ? "empty"
+      : await readQueue(api, agent.id);
     return {
       agent: current,
       lastUserMessageAt: laterTimestamp(current.lastUserMessageAt, tail.lastUserMessageAt),
       queue,
       recovering: recoveringFor(current, settings.resumeOnStartup),
-      turnActive: hasTurnStartedSince(current.id, current.provider, since),
+      turnActive: hasTurnStartedSince(current.id, current.provider, since) || isSettlingTurn(current.id, current.provider),
       timelineUnavailable: !tail.ok,
     };
   }
@@ -301,7 +353,7 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
   return {
     onSessionOpened,
     onTurnStarted,
-    onTurnEnded,
+    beginTurnEnd,
     onAgentClosed,
     onAgentArchived,
     launchFor,
