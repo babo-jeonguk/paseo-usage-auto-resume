@@ -5423,17 +5423,18 @@ test("stale turn-end capturing an old timeline snapshot never erases a new provi
     staleSent: { provider: "codex" },
   }, opts);
 
-  // Create a pending codex row and a sent codex row (after switching away from claude).
-  await resumer.onTurnEnded(turnEnded("stalePend", "codex", failed(CODEX_LIMIT)), api);
-  const codexPending = (await store.list()).find((j) => j.agentId === "stalePend");
-  assert.equal(codexPending?.provider, "codex");
-
+  // Create a sent codex row first, then a pending codex row (after switching away from claude).
   await resumer.onTurnEnded(turnEnded("staleSent", "codex", failed(CODEX_LIMIT)), api);
   clock = new Date("2026-10-06T05:02:00.000Z");
   await resumer.tick();
   const codexSent = (await store.list()).find((j) => j.agentId === "staleSent");
   assert.equal(codexSent?.provider, "codex");
   assert.equal(codexSent?.state, "sent");
+
+  await resumer.onTurnEnded(turnEnded("stalePend", "codex", failed(CODEX_LIMIT)), api);
+  const codexPending = (await store.list()).find((j) => j.agentId === "stalePend");
+  assert.equal(codexPending?.provider, "codex");
+  assert.equal(codexPending?.state, "pending");
 
   // Simulate delayed claude turn-end whose timeline snapshot was captured before the switch (provider: claude)
   // and whose subsequent loadAgent() fails.

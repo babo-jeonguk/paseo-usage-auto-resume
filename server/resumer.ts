@@ -194,7 +194,7 @@ export function createResumer(options: {
       let timeline: TimelineTail | null = null;
       if (outcome.kind !== "canceled") {
         // The event carries an empty timeline, so the agent's own tail is read instead.
-        timeline = await observer.readTimeline(api, event.agent.id, event.agent.provider);
+        timeline = await observer.readTimeline(api, event.agent.id);
         stop = detectLimitStop(outcome, timeline.items, observedAt);
         if (!stop) overloaded = await isOverloadStop(api, event, timeline.items);
       }
@@ -261,7 +261,15 @@ export function createResumer(options: {
         return null;
       })
       : null;
-    const agent = refreshed ?? timeline?.agent ?? null;
+    // A timeline snapshot captured before a refresh failure can only prove the agent left this
+    // event's provider (for a row belonging to that provider); never let an old-provider
+    // snapshot erase a new provider's row.
+    const timelineFallback = !refreshed && timeline?.agent
+      && (!eventProvider || timeline.agent.provider !== eventProvider)
+      && (!row || row.provider === eventProvider)
+      ? timeline.agent
+      : null;
+    const agent = refreshed ?? timelineFallback;
     // A timeline read confirms what the snapshot may not have written yet; without one the
     // snapshot itself decides.
     const lastUserMessageAt = timeline === undefined
@@ -438,9 +446,9 @@ export function createResumer(options: {
         // The snapshot's lastUserMessageAt may lag the stop's prompt, so the baseline comes from
         // the timeline whenever this path schedules; delivery reads the same timeline and would
         // otherwise take the stale prompt for a newer message and cancel its own reservation.
-        if (stop) timelineUserMessageAt = (await observer.readTimeline(api, agent.id, agent.provider)).lastUserMessageAt;
+        if (stop) timelineUserMessageAt = (await observer.readTimeline(api, agent.id)).lastUserMessageAt;
       } else if (source === "claude" || source === "antigravity") {
-        const timeline = await observer.readTimeline(api, agent.id, agent.provider);
+        const timeline = await observer.readTimeline(api, agent.id);
         timelineUserMessageAt = timeline.lastUserMessageAt;
         stop = detectLimitStop({ kind: "completed" }, timeline.items, observedAt);
       }
