@@ -264,6 +264,15 @@ test("external interactive session resume arms provider-scoped startup-recovery 
   assert.equal(liveObs.recovering, false);
   assert.equal(liveObs.turnActive, true);
 
+  // isHoldingDelivery covers both active startup-recovery grace and any turn started since the sequence.
+  const seq = observer.turnSequence();
+  assert.equal(observer.isHoldingDelivery(agent({ provider: "codex" }), { resumeOnStartup: true, sinceTurnSeq: seq }), false);
+  observer.onSessionOpened({ agentId: "a1", provider: "codex", purpose: "interactive", reason: "resume", env: {} });
+  assert.equal(observer.isHoldingDelivery(agent({ provider: "codex" }), { resumeOnStartup: true, sinceTurnSeq: seq }), true);
+  assert.equal(observer.isHoldingDelivery(agent({ provider: "codex" }), { resumeOnStartup: false, sinceTurnSeq: seq }), false);
+  observer.onTurnStarted("a1", "codex");
+  assert.equal(observer.isHoldingDelivery(agent({ provider: "codex" }), { resumeOnStartup: false, sinceTurnSeq: seq }), true);
+
   // clearLaunch only clears the matched session token; opening a new provider supersedes both launch and grace.
   observer.onSessionOpened({ agentId: "a1", provider: "codex", purpose: "interactive", reason: "resume", env: { CODEX_ACCESS_TOKEN: "codex-tok-2" } });
   observer.clearLaunch("a1", codexLaunch.token);

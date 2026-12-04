@@ -4821,3 +4821,33 @@ test("a recovery turn starting during the final queue read holds delivery instea
   assert.deepEqual(await resumer.resumeNow(api, "qRec", pin), { result: "busy" });
   assert.deepEqual(sent, [], "never sends a second continue into a recovery turn that started mid-check");
 });
+
+test("an external recovery session opening during the final Labs read holds an overload retry", async () => {
+  let labsReads = 0;
+  let armed = false;
+  let onFinalLabs: (() => void) | null = null;
+  const { api, resumer, sent } = await setup({
+    oRec: { provider: "codex", status: "idle" },
+  }, {
+    resumeOnStartup: true,
+    readResumeSettings: async () => {
+      if (armed) {
+        labsReads += 1;
+        // 1st call is the initial labsGate; 2nd call is the final pre-claim labsGate.
+        if (labsReads === 2) onFinalLabs?.();
+      }
+      return labs;
+    },
+    readSubscription: async () => ({ auth: "subscription", status: "ready", identity: "codex-acct" }),
+  });
+
+  await resumer.onTurnEnded(turnEnded("oRec", "codex", failed(CAPACITY)), api);
+  armed = true;
+  onFinalLabs = () => {
+    resumer.rememberSession({ agentId: "oRec", provider: "codex", purpose: "interactive", reason: "resume", env: {} });
+  };
+
+  const pin = await pinOf(store, "oRec");
+  assert.deepEqual(await resumer.resumeNow(api, "oRec", pin), { result: "busy" });
+  assert.deepEqual(sent, [], "never sends an overload retry while startup recovery is opening");
+});
