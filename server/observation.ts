@@ -51,7 +51,7 @@ export interface HostObserver {
 
 const TAIL_TIMELINE_ITEMS = 20;
 const DEFAULT_RECOVERY_GRACE_MS = 45_000;
-const UNSUPPORTED_HOST = /Update the host|agent\.queue|not supported|unknown request/i;
+const UNSUPPORTED_HOST = /Update the host|not supported|unknown request/i;
 
 function parseTime(value: string | null | undefined): number {
   if (value == null) return NaN;

@@ -271,7 +271,7 @@ export function createResumer(options: {
     const row = options ? options.seenRow : (await store.list()).find((job) => job.agentId === agentId) ?? null;
     // An agent that cannot be read only loses the message check; a finished turn still clears. A
     // closed connection says nothing about the agent, so the turn event stops instead.
-    const agent = row?.state === "pending" || event === "limit" || event === "overload"
+    const agent = row?.state === "pending" || row?.state === "sent" || event === "limit" || event === "overload"
       ? await loadAgent(api, agentId).catch((error) => {
         throwIfConnectionClosed(error);
         return null;
@@ -314,16 +314,20 @@ export function createResumer(options: {
     // continue it counts as one more.
     const waits = (row: ResumeJob | null | undefined) => !!row && row.state !== "sent";
     if (options.onlyIfNone && waits(previous)) return;
-    const session = launchOf(agent.id, previous?.launch);
+    // The stop belongs to the provider it was seen on: a saved session is reused only while that
+    // provider is still the agent's, and a session captured meanwhile is never deleted by its stop.
+    const remembered = launches.get(agent.id);
+    const session = launchOf(agent.id, previous?.provider === agent.provider ? previous?.launch : undefined);
     const { launch } = session;
     const at = now();
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
     const check = await inspect(api, agent, source, at, session, stated || options.overload ? "identity" : "usage");
     if (check.auth === "api") {
-      // Only a reservation still waiting is canceled; a continue already sent was reported.
-      launches.delete(agent.id);
-      await retire(agent.id, (current) => current.state === "pending",
-        { ...API_ROUTE, title: titleOf(agent) }, { clearOthers: true });
+      // Only a reservation still waiting for this provider is canceled; a continue already sent
+      // for it was reported, and another provider's row is not this stop's.
+      if (launches.get(agent.id) === remembered) launches.delete(agent.id);
+      await retire(agent.id, (current) => current.state === "pending" && current.provider === agent.provider,
+        { ...API_ROUTE, title: titleOf(agent) }, { clearSent: (current) => current.provider === agent.provider });
       return;
     }
     const plan: Plan = stated ? { kind: "reset", resetAt: stated } : planFor(check, at);
@@ -338,6 +342,13 @@ export function createResumer(options: {
       agentId: agent.id, provider: agent.provider, plan, at: options.overload ? observedAt : at, baseline: laterTimestamp(agent.lastUserMessageAt, timelineUserMessageAt),
       identity: check.identity, model: subscriptionModel(agent), launch, background,
     };
+    // The stop is written only if the agent still runs the provider it was seen on: an await
+    // above may have let it switch or archive, and an old provider's stop must not write then.
+    const latest = await loadAgent(api, agent.id).catch((error) => {
+      throwIfConnectionClosed(error);
+      return null;
+    });
+    if (!latest || latest.archivedAt || latest.provider !== agent.provider) return;
     // Assigned inside the callback, which TypeScript does not follow.
     let ended = null as { row: ResumeJob; outcome: Outcome } | null;
     let written = null as ResumeJob | null;
@@ -415,6 +426,10 @@ export function createResumer(options: {
       let timelineUserMessageAt: string | null = null;
       if (agent.status === "error" && agent.lastError) {
         stop = detectLimitStop({ kind: "failed", error: { message: agent.lastError } }, [], observedAt);
+        // The snapshot's lastUserMessageAt may lag the stop's prompt, so the baseline comes from
+        // the timeline whenever this path schedules; delivery reads the same timeline and would
+        // otherwise take the stale prompt for a newer message and cancel its own reservation.
+        if (stop) timelineUserMessageAt = (await observer.readTimeline(api, agent.id)).lastUserMessageAt;
       } else if (source === "claude" || source === "antigravity") {
         const timeline = await observer.readTimeline(api, agent.id);
         timelineUserMessageAt = timeline.lastUserMessageAt;
@@ -436,17 +451,17 @@ export function createResumer(options: {
 
   /**
    * Removes the agent's job when `matches` accepts the current row, then logs and records why.
-   * With `clearOthers`, a sent record `matches` rejects is removed in the same update without a
-   * report; a continue still being sent keeps its claim.
+   * With `clearSent`, a sent record `matches` rejects and the predicate accepts is removed in the
+   * same update without a report; a continue still being sent keeps its claim.
    * Returns whether a matching job was removed; one that changed meanwhile is left alone, or only
    * cleared, and nothing is recorded.
    */
-  async function retire(agentId: string, matches: (current: ResumeJob) => boolean, outcome: Outcome, options: { clearOthers?: boolean } = {}): Promise<boolean> {
+  async function retire(agentId: string, matches: (current: ResumeJob) => boolean, outcome: Outcome, options: { clearSent?: (current: ResumeJob) => boolean } = {}): Promise<boolean> {
     // Assigned inside the callback, which TypeScript does not follow.
     let removed = null as ResumeJob | null;
     await store.update(agentId, (current) => {
       if (!current) return undefined;
-      if (!matches(current)) return options.clearOthers && current.state === "sent" ? null : undefined;
+      if (!matches(current)) return current.state === "sent" && options.clearSent?.(current) ? null : undefined;
       removed = current;
       return null;
     });
@@ -460,7 +475,7 @@ export function createResumer(options: {
   async function forget(agentId: string): Promise<void> {
     launches.delete(agentId);
     observer.clearRecovery(agentId);
-    await retire(agentId, (job) => job.state === "pending", canceled("archived", "agent was archived"), { clearOthers: true });
+    await retire(agentId, (job) => job.state === "pending", canceled("archived", "agent was archived"), { clearSent: () => true });
   }
 
   /** A closed agent's session is gone, and any startup recovery grace with it. */

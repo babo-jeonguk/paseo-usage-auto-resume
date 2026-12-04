@@ -455,7 +455,10 @@ test("startup scan goes on past a Claude agent whose timeline read is rejected",
       a1: { provider: "codex", status: "error", lastError: CODEX_LIMIT },
     }, { timelineFailure: "throw" });
     assert.deepEqual((await store.list()).map((job) => job.agentId), ["a1"]);
-    assert.deepEqual(logged.mock.calls.map((call) => call.arguments[0]), ["[usage-auto-resume] could not read the timeline of m1"]);
+    assert.deepEqual(logged.mock.calls.map((call) => call.arguments[0]), [
+      "[usage-auto-resume] could not read the timeline of m1",
+      "[usage-auto-resume] could not read the timeline of a1",
+    ]);
   } finally {
     logged.mock.restore();
   }
@@ -661,17 +664,20 @@ test("the agent is read again after the usage lookup, before anything is claimed
   ];
   for (const [result, change] of changes) {
     clock = START;
+    let armed = false;
     let agents: Map<string, Partial<PaseoAgent>> | undefined;
     const base = { provider: "codex", model: "gpt-a" } as Partial<PaseoAgent>;
     const ready: SubscriptionReader = async () => {
-      if (change) agents!.set("a1", { ...base, ...change });
-      else agents!.delete("a1");
+      if (armed) {
+        if (change) agents!.set("a1", { ...base, ...change });
+        else agents!.delete("a1");
+      }
       return { auth: "subscription", status: "ready", identity: "account-model" };
     };
     const fake = await setup({ a1: base }, { readSubscription: ready });
     agents = fake.agents;
     await fake.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), fake.api);
-    agents.set("a1", base);
+    armed = true;
     const outcome = await fake.resumer.resumeNow(fake.api, "a1", await pinOf(store, "a1", "2026-10-06T05:02:00.000Z"));
     assert.deepEqual(outcome, result === "busy" ? { result: "busy" } : { result: "canceled", reason: result }, result);
     assert.deepEqual(fake.sent, [], result);
@@ -1890,7 +1896,7 @@ test("startup scan finds an Antigravity limit that ended a turn as completed, bu
   const jobs = await store.list();
   assert.deepEqual(jobs.map((job) => job.agentId).sort(), ["g1", "g3"]);
   assert.equal(jobs.find((job) => job.agentId === "g1")?.dueAt, "2026-10-06T05:07:00.000Z");
-  assert.deepEqual([...new Set(timelineReads.map((read) => read.agentId))].sort(), ["g1", "g2"], "Codex idle timelines are not read");
+  assert.deepEqual([...new Set(timelineReads.map((read) => read.agentId))].sort(), ["g1", "g2", "g3"], "Codex idle timelines are not read");
 });
 
 test("an Antigravity reservation made before Paseo 0.17 split its model still continues, unless the model changed", async () => {

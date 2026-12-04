@@ -6,12 +6,14 @@
  * that sees it stops.
  *
  * The client throws `DaemonConnectionError` for a lost transport and a plain
- * `Error("Daemon client closed")` once its own runtime is closed.
+ * `Error("Daemon client closed")` once its own runtime is closed. A `DaemonConnectionError`
+ * with `code === "DAEMON_REQUEST_TIMEOUT"` is a single request timing out while the connection
+ * stays open, so it is an ordinary fallback, not a closed connection.
  */
 export function isConnectionClosed(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  return error.name === "DaemonConnectionError"
-    || error.message === "Daemon client closed"
+  if (error.name === "DaemonConnectionError") return (error as { code?: unknown }).code !== "DAEMON_REQUEST_TIMEOUT";
+  return error.message === "Daemon client closed"
     || error.message.startsWith("Transport not connected");
 }
 

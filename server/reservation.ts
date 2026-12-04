@@ -83,6 +83,7 @@ export type Replan = { write?: ResumeJob; end?: Outcome } | null;
  * - After a sent continue, or one being sent, the stop counts toward giving up.
  */
 export function replan(current: ResumeJob | null, stop: Stop): Replan {
+  if (current && current.provider !== stop.provider) return null;
   const { plan, at } = stop;
   const retry = plan.kind === "retry";
   const pending = current?.state === "pending" ? current : null;
@@ -178,6 +179,7 @@ export const sent = (current: ResumeJob): ResumeJob => ({ ...current, state: "se
 
 /** A final capacity failure: pending jobs win, otherwise reserve the next bounded stage, which neither advances nor restarts the limit retry sequence. */
 export function replanOverload(current: ResumeJob | null, stop: Omit<Stop, "plan">, random: () => number): Replan {
+  if (current && current.provider !== stop.provider) return null;
   const superseded = current?.state === "pending" && isLater(stop.baseline, current.baseline);
   if (current?.state === "pending" && !superseded) return null;
   const previous = superseded ? null : current;

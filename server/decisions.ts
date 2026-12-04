@@ -73,16 +73,22 @@ export function turnAction(row: ResumeJob | null, observed: TurnObservation, eve
   const eventProvider = observed.eventProvider;
   const staleEvent = Boolean(eventProvider && agent && agent.provider !== eventProvider);
   const schedules = !staleEvent && (event === "limit" || event === "overload");
-  if (row?.state === "pending") {
-    if (agent && agent.provider !== row.provider) return { cancel: canceled("provider_changed", `provider changed to ${agent.provider}`), schedules };
+  // A row for a provider the agent has left is retired, and a late event from the provider it
+  // left never plans on or touches the new one. Both pending and sent rows share these two checks.
+  const pending = row?.state === "pending";
+  const sent = row?.state === "sent";
+  if (row && (pending || sent)) {
+    if (agent && agent.provider !== row.provider) {
+      return pending ? { cancel: canceled("provider_changed", `provider changed to ${agent.provider}`), schedules } : { clearSent: true, schedules };
+    }
     if (eventProvider && row.provider !== eventProvider) return { schedules: false };
+  }
+  if (pending) {
     if (isLater(effectiveUserMessageAt, row.baseline)) return { cancel: NEW_MESSAGE, schedules };
     if (event === "finished") return { cancel: TURN_FINISHED };
     return { schedules: event === "overload" ? false : schedules };
   }
-  if (row?.state === "sent") {
-    if (agent && agent.provider !== row.provider) return { clearSent: true, schedules };
-    if (eventProvider && row.provider !== eventProvider) return { schedules: false };
+  if (sent) {
     if (event === "finished") return { clearSent: true };
   }
   // A continue still being sent keeps its claim, which guards against sending it twice.
