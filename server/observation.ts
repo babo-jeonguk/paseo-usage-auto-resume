@@ -2,6 +2,8 @@ import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import type { AgentTimelineItem, PaseoAgent } from "./paseo-types";
 import type { ResumerApi } from "./resumer";
 import { throwIfConnectionClosed } from "./connection";
+import { captureLaunch, captureTokens, type LaunchContext, type LaunchTokens } from "./subscription";
+import { isSubagent } from "./subagent";
 
 // How a host reads one agent: its timeline tail and, on Paseo 0.19+, its message queue. Nothing
 // here decides a reservation; the resumer asks and the pure decisions read the answer.
@@ -33,18 +35,36 @@ export interface TimelineTail {
   lastUserMessageAt: string | null;
 }
 
-/** A session open as the host reports it, reduced to what recovery grace needs. */
-export interface SessionOpenLike {
-  agentId: string;
-  purpose: PluginSessionOpenRequest["purpose"];
+/** A session open as the host reports it, reduced to what recovery grace and launch capture need. */
+export type SessionOpenLike = Pick<PluginSessionOpenRequest, "agentId" | "purpose" | "env"> & {
+  provider?: PluginSessionOpenRequest["provider"];
   reason?: PluginSessionOpenRequest["reason"];
+  labels?: PluginSessionOpenRequest["labels"] | null;
+};
+
+/** One agent's current session: the launch a reservation saves, and any startup-recovery grace. */
+interface ObservedSession {
+  provider?: string;
+  launch?: { context: LaunchContext; tokens: LaunchTokens };
+  recoveryOpenedAt?: number;
 }
 
-/** Reads a host agent's timeline and queue, and remembers recovery and our own sends. */
+/** The session a reservation may use for the provider being planned, and the entry that held it. */
+export interface SessionLaunch {
+  launch: LaunchContext | undefined;
+  tokens: LaunchTokens | undefined;
+  token?: unknown;
+}
+
+/** Reads a host agent's timeline and queue, and remembers sessions, recovery and our own sends. */
 export interface HostObserver {
-  noteSessionOpened(request: SessionOpenLike): void;
-  clearRecovery(agentId: string): void;
-  markSending(agentId: string, active: boolean): void;
+  onSessionOpened(request: SessionOpenLike): void;
+  onTurnActivity(agentId: string, provider?: string): void;
+  onAgentClosed(agentId: string, provider?: string): void;
+  onAgentArchived(agentId: string): void;
+  launchFor(agentId: string, provider: string, saved: LaunchContext | undefined): SessionLaunch;
+  clearLaunch(agentId: string, token: unknown): void;
+  markSending(agentId: string, provider: string, active: boolean): void;
   readTimeline(api: ResumerApi, agentId: string): Promise<TimelineTail>;
   observeForDelivery(api: ResumerApi, agent: PaseoAgent, options: { resumeOnStartup: boolean }): Promise<AgentObservation>;
 }
@@ -82,28 +102,58 @@ interface QueueReader {
 
 export function createHostObserver(options: { now?: () => Date } = {}): HostObserver {
   const now = options.now ?? (() => new Date());
-  /** When an external interactive resume opened each agent, until its turn starts, it closes, or time runs out. */
-  const recovery = new Map<string, number>();
-  /** Agents whose continue this plugin is sending right now, whose reopen must not arm grace. */
-  const sending = new Set<string>();
+  /** Each agent's current session: its provider, remembered launch and startup-recovery grace. */
+  const sessions = new Map<string, ObservedSession>();
+  /** The provider each agent's own continue is being sent for right now, whose reopen must not arm grace. */
+  const sending = new Map<string, string>();
   /** Hosts that answered `queue.list()` as a version that does not have it. */
   const unsupportedHosts = new WeakSet<ResumerApi>();
 
-  function noteSessionOpened(request: SessionOpenLike): void {
-    if (request.purpose !== "interactive" || request.reason !== "resume") return;
-    if (sending.has(request.agentId)) return;
-    recovery.set(request.agentId, now().getTime());
+  // Provider-tagged sessions strictly isolate across providers; an untagged legacy request stays compatible.
+  const matchesProvider = (recorded?: string, incoming?: string) => !recorded || !incoming || recorded === incoming;
+
+  function onSessionOpened(request: SessionOpenLike): void {
+    if (request.purpose !== "interactive" || isSubagent(request)) return;
+    const suppressed = sending.has(request.agentId) && matchesProvider(sending.get(request.agentId), request.provider);
+    sessions.set(request.agentId, {
+      provider: request.provider,
+      launch: { context: captureLaunch(request), tokens: captureTokens(request) },
+      recoveryOpenedAt: request.reason === "resume" && !suppressed ? now().getTime() : undefined,
+    });
   }
 
-  function clearRecovery(agentId: string): void {
-    recovery.delete(agentId);
+  function onTurnActivity(agentId: string, provider?: string): void {
+    const session = sessions.get(agentId);
+    if (session && matchesProvider(session.provider, provider)) session.recoveryOpenedAt = undefined;
   }
 
-  function markSending(agentId: string, active: boolean): void {
+  function onAgentClosed(agentId: string, provider?: string): void {
+    const session = sessions.get(agentId);
+    if (session && matchesProvider(session.provider, provider)) session.recoveryOpenedAt = undefined;
+  }
+
+  function onAgentArchived(agentId: string): void {
+    sessions.delete(agentId);
+  }
+
+  function launchFor(agentId: string, provider: string, saved: LaunchContext | undefined): SessionLaunch {
+    const session = sessions.get(agentId);
+    if (session?.launch && matchesProvider(session.provider, provider)) {
+      return { launch: session.launch.context, tokens: session.launch.tokens, token: session };
+    }
+    return { launch: saved, tokens: undefined };
+  }
+
+  function clearLaunch(agentId: string, token: unknown): void {
+    if (token !== undefined && sessions.get(agentId) === token) sessions.get(agentId)!.launch = undefined;
+  }
+
+  function markSending(agentId: string, provider: string, active: boolean): void {
     if (active) {
-      sending.add(agentId);
-      recovery.delete(agentId);
-    } else {
+      sending.set(agentId, provider);
+      const session = sessions.get(agentId);
+      if (session && matchesProvider(session.provider, provider)) session.recoveryOpenedAt = undefined;
+    } else if (sending.get(agentId) === provider) {
       sending.delete(agentId);
     }
   }
@@ -151,12 +201,12 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
     }
   }
 
-  function recoveringFor(agentId: string, resumeOnStartup: boolean): boolean {
+  function recoveringFor(agent: Pick<PaseoAgent, "id" | "provider">, resumeOnStartup: boolean): boolean {
     if (!resumeOnStartup) return false;
-    const resumedAt = recovery.get(agentId);
-    if (resumedAt === undefined) return false;
-    if (now().getTime() - resumedAt < DEFAULT_RECOVERY_GRACE_MS) return true;
-    recovery.delete(agentId);
+    const session = sessions.get(agent.id);
+    if (!session || session.recoveryOpenedAt === undefined || !matchesProvider(session.provider, agent.provider)) return false;
+    if (now().getTime() - session.recoveryOpenedAt < DEFAULT_RECOVERY_GRACE_MS) return true;
+    session.recoveryOpenedAt = undefined;
     return false;
   }
 
@@ -171,9 +221,19 @@ export function createHostObserver(options: { now?: () => Date } = {}): HostObse
       agent,
       lastUserMessageAt: laterTimestamp(agent.lastUserMessageAt, tail.lastUserMessageAt),
       queue,
-      recovering: recoveringFor(agent.id, settings.resumeOnStartup),
+      recovering: recoveringFor(agent, settings.resumeOnStartup),
     };
   }
 
-  return { noteSessionOpened, clearRecovery, markSending, readTimeline, observeForDelivery };
+  return {
+    onSessionOpened,
+    onTurnActivity,
+    onAgentClosed,
+    onAgentArchived,
+    launchFor,
+    clearLaunch,
+    markSending,
+    readTimeline,
+    observeForDelivery,
+  };
 }

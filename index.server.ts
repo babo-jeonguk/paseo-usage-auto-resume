@@ -75,7 +75,7 @@ export default function contribute(server: PluginServerContext) {
     server.addHook("agent.create.after", async (_event, { paseo }) => void resumer.attach(paseo)),
     server.addHook("agent.close.after", async (event, { paseo }) => {
       void resumer.attach(paseo);
-      resumer.onAgentClosed(event.agent.id);
+      resumer.onAgentClosed(event.agent.id, event.agent.provider);
     }),
   ];
   // Live updates: a subscription is told the revision after a store write, then refetches.

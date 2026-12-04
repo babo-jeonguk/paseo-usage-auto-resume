@@ -8,7 +8,7 @@ import { detectLimitStop } from "./limit";
 import type { HistoryRow, RescheduleResult, ResumeNowResult, ScheduledJob, SetNoteResult, Waiting } from "../shared/rpc";
 import type { HistoryStore } from "./history";
 import type { JobStore, ResumeJob } from "./store";
-import { captureLaunch, captureTokens, createSubscriptionReader, subscriptionModel, unknownCheck, type LaunchContext, type LaunchTokens, type SubscriptionCheck, type SubscriptionReader } from "./subscription";
+import { createSubscriptionReader, subscriptionModel, unknownCheck, type LaunchContext, type SubscriptionCheck, type SubscriptionReader } from "./subscription";
 import { RETRY_DELAYS_MS, rescheduleWindow } from "../shared/schedule";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
 import { cliFor, providerLabels } from "./providers";
@@ -17,7 +17,7 @@ import { continuePrompt, DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
-import { createHostObserver, laterTimestamp, type TimelineTail } from "./observation";
+import { createHostObserver, laterTimestamp, type SessionLaunch, type TimelineTail } from "./observation";
 
 /** Kept for callers that compare against the built-in prompt; sends go through `continuePrompt`. */
 export const CONTINUE_PROMPT = DEFAULT_CONTINUE_PROMPT;
@@ -136,22 +136,8 @@ export function createResumer(options: {
   const random = options.random ?? Math.random;
   let paseo: ResumerApi | null = null;
   let ticking = false;
-  /**
-   * Each agent's latest session: the context a reservation saves, and beside it the automation
-   * token values, which stay in this map and are never saved or logged. The provider the session
-   * was opened for is kept so a delayed old-provider stop never reads or discards it.
-   */
-  const launches = new Map<string, { provider?: string; context: LaunchContext; tokens: LaunchTokens }>();
   const readSubscription = options.readSubscription ?? createSubscriptionReader();
-  /** The session the agent opened in this process for that provider, else the context its reservation saved. */
-  const launchOf = (agentId: string, provider: string, saved: LaunchContext | undefined) => {
-    const remembered = launches.get(agentId);
-    if (remembered && (!remembered.provider || remembered.provider === provider)) {
-      return { launch: remembered.context, tokens: remembered.tokens, remembered };
-    }
-    return { launch: saved, tokens: undefined, remembered: undefined };
-  };
-  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens }: ReturnType<typeof launchOf>, mode?: "identity" | "usage") => {
+  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens }: SessionLaunch, mode?: "identity" | "usage") => {
     try { return await readSubscription(api, agent, source, at, launch, mode, tokens); }
     catch (error) {
       // An unreadable account is that check's fallback; a closed connection says nothing about it.
@@ -181,11 +167,7 @@ export function createResumer(options: {
     request: Pick<PluginSessionOpenRequest, "agentId" | "purpose" | "env">
       & { provider?: PluginSessionOpenRequest["provider"]; reason?: PluginSessionOpenRequest["reason"]; labels?: PluginSessionOpenRequest["labels"] | null },
   ): void {
-    // A subagent's session belongs to its parent; nothing here is resumed on its own.
-    if (request.purpose === "interactive" && !isSubagent(request)) {
-      launches.set(request.agentId, { provider: request.provider, context: captureLaunch(request), tokens: captureTokens(request) });
-      observer.noteSessionOpened(request);
-    }
+    observer.onSessionOpened(request);
   }
 
   async function loadAgent(api: ResumerApi, agentId: string): Promise<PaseoAgent | null> {
@@ -201,7 +183,7 @@ export function createResumer(options: {
   async function onTurnEnded(event: TurnEnded, api: ResumerApi): Promise<void> {
     try {
       const { outcome } = event;
-      observer.clearRecovery(event.agent.id);
+      observer.onTurnActivity(event.agent.id, event.agent.provider);
       // A subagent is the parent's to resume, so its turn end is not inspected: with no row, or a
       // claim left sending, nothing is read or planned. A legacy row is still settled below.
       const subagent = isSubagent(event.agent);
@@ -249,7 +231,7 @@ export function createResumer(options: {
   }
 
   function onTurnStarted(agentId: string, api: ResumerApi, eventProvider?: string): Promise<void> {
-    observer.clearRecovery(agentId);
+    observer.onTurnActivity(agentId, eventProvider);
     return onTurn(api, agentId, "started", undefined, undefined, eventProvider).catch((error) => {
       if (isConnectionClosed(error)) return log(`turn start of ${agentId} stopped: the daemon connection closed`);
       throw error;
@@ -307,20 +289,21 @@ export function createResumer(options: {
     source: UsageSource,
     stated: Date | null,
     observedAt: Date,
-    options: { onlyIfNone: boolean; overload?: boolean },
+    options: { onlyIfNone: boolean; overload?: boolean; replaceOldProvider?: boolean },
     timelineUserMessageAt?: string | null,
   ): Promise<void> {
     // Only a parent agent's stops are resumed; a subagent's reservation is never planned.
     if (isSubagent(agent)) return;
     if (options.overload && !(await overloadRetry())) return;
     const previous = (await store.list()).find((job) => job.agentId === agent.id);
-    // A missed stop is planned unless a reservation is still waiting or being sent; after a sent
-    // continue it counts as one more.
-    const waits = (row: ResumeJob | null | undefined) => !!row && row.state !== "sent";
+    // A missed stop is planned unless a reservation is still waiting or being sent. An obsolete
+    // old-provider pending row does not wait when it is about to be replaced; a sent one never does.
+    const waits = (row: ResumeJob | null | undefined) =>
+      !!row && (row.state === "sending" || (row.state === "pending" && (!options.replaceOldProvider || row.provider === agent.provider)));
     if (options.onlyIfNone && waits(previous)) return;
     // The stop belongs to the provider it was seen on: a saved session is reused only while that
     // provider is still the agent's, and a session captured meanwhile is never deleted by its stop.
-    const session = launchOf(agent.id, agent.provider, previous?.provider === agent.provider ? previous?.launch : undefined);
+    const session = observer.launchFor(agent.id, agent.provider, previous?.provider === agent.provider ? previous?.launch : undefined);
     const { launch } = session;
     const at = now();
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
@@ -328,7 +311,7 @@ export function createResumer(options: {
     if (check.auth === "api") {
       // Only a reservation still waiting for this provider is canceled; a continue already sent
       // for it was reported, and another provider's row is not this stop's.
-      if (session.remembered && launches.get(agent.id) === session.remembered) launches.delete(agent.id);
+      observer.clearLaunch(agent.id, session.token);
       await retire(agent.id, (current) => current.state === "pending" && current.provider === agent.provider,
         { ...API_ROUTE, title: titleOf(agent) }, { clearSent: (current) => current.provider === agent.provider });
       return;
@@ -357,7 +340,7 @@ export function createResumer(options: {
     let written = null as ResumeJob | null;
     await store.update(agent.id, (current) => {
       if (options.onlyIfNone && waits(current)) return undefined;
-      const next = options.overload ? replanOverload(current, stop, random) : replan(current, stop);
+      const next = options.overload ? replanOverload(current, stop, random) : replan(current, stop, { replaceOldProvider: options.replaceOldProvider });
       if (!next) return undefined;
       // A plan only ends the row it found.
       if (next.end && current) {
@@ -371,7 +354,7 @@ export function createResumer(options: {
       return job;
     });
     // Recorded outside the update so the job file is never held waiting on the history file.
-    if (ended) await record(ended.row, { ...ended.outcome, title: titleOf(agent) });
+    if (ended) await record(ended.row, { ...ended.outcome, title: titleOf(latest) });
     if (written) await retireIfSwitchedOff(written);
   }
 
@@ -438,25 +421,7 @@ export function createResumer(options: {
         timelineUserMessageAt = timeline.lastUserMessageAt;
         stop = detectLimitStop({ kind: "completed" }, timeline.items, observedAt);
       }
-      if (stop) {
-        const existing = (await store.list()).find((job) => job.agentId === agent.id);
-        if (existing && existing.provider !== agent.provider && (existing.state === "pending" || existing.state === "sent")) {
-          // The agent may have switched again during the reads above, so confirm it before touching
-          // the old-provider row; a failed read leaves both it and the stop alone.
-          const latest = await loadAgent(api, agent.id).catch((error) => {
-            throwIfConnectionClosed(error);
-            return null;
-          });
-          if (!latest || latest.archivedAt || latest.provider !== agent.provider) continue;
-          // A provider changed while the plugin was not running leaves old-provider rows behind: they
-          // would block the current provider's missed stop, so they are retired before it is planned.
-          await retire(agent.id,
-            (current) => current.id === existing.id && current.state === "pending" && current.provider !== agent.provider,
-            { ...canceled("provider_changed", `provider changed to ${agent.provider}`), title: titleOf(latest) },
-            { clearSent: (current) => current.id === existing.id && current.provider !== agent.provider });
-        }
-        await schedule(api, agent, source, stop.resetAt, observedAt, { onlyIfNone: true }, timelineUserMessageAt);
-      }
+      if (stop) await schedule(api, agent, source, stop.resetAt, observedAt, { onlyIfNone: true, replaceOldProvider: true }, timelineUserMessageAt);
     }
   }
 
@@ -494,14 +459,13 @@ export function createResumer(options: {
 
   /** An archived agent's reservation goes with it; a continue already sent is cleared quietly. */
   async function forget(agentId: string): Promise<void> {
-    launches.delete(agentId);
-    observer.clearRecovery(agentId);
+    observer.onAgentArchived(agentId);
     await retire(agentId, (job) => job.state === "pending", canceled("archived", "agent was archived"), { clearSent: () => true });
   }
 
   /** A closed agent's session is gone, and any startup recovery grace with it. */
-  function onAgentClosed(agentId: string): void {
-    observer.clearRecovery(agentId);
+  function onAgentClosed(agentId: string, provider?: string): void {
+    observer.onAgentClosed(agentId, provider);
   }
 
   /**
@@ -592,7 +556,7 @@ export function createResumer(options: {
     const title = preAgent && titleOf(preAgent);
     const agent = await checkAgent(preAgent, settings, source, title, resumeOnStartup);
     if ("result" in agent) return agent;
-    const session = launchOf(job.agentId, job.provider, job.launch);
+    const session = observer.launchFor(job.agentId, job.provider, job.launch);
     const check = await inspect(api, agent, source, at, session);
     if (check.auth === "api") return cancel({ ...API_ROUTE, title });
     if (job.identity && check.identity && job.identity !== check.identity) {
@@ -646,7 +610,7 @@ export function createResumer(options: {
     const custom = (await readResumeSettings())?.continuePrompt ?? null;
     try {
       // Paseo reopens a closed agent by sending, and the open hook must not arm startup recovery.
-      observer.markSending(job.agentId, true);
+      observer.markSending(job.agentId, job.provider, true);
       // A turn that starts after the last check is steered, not replaced, where the provider can.
       await api.agents.ref(job.agentId).send(continuePrompt({ custom, note, kind: job.kind }), { activeTurnBehavior: "steer" });
     } catch (error) {
@@ -658,7 +622,7 @@ export function createResumer(options: {
       await record(job, { outcome: "send_failed", title: latestTitle, trigger });
       return { result: "send_failed" };
     } finally {
-      observer.markSending(job.agentId, false);
+      observer.markSending(job.agentId, job.provider, false);
     }
     // The sent row stays until the agent's next turn ends, which clears it without a report. The
     // note went with the continue, so the user's text is not kept any longer.

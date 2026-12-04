@@ -1,6 +1,6 @@
 import type { Waiting } from "../shared/rpc";
 import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS, overloadDue, type OverloadStep } from "../shared/schedule";
-import { ACCOUNT_CHANGED, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
+import { ACCOUNT_CHANGED, canceled, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
 import type { ResumeJob } from "./store";
 
 // How a reservation's row changes. Each transition states which fields it keeps, sets or drops,
@@ -81,9 +81,20 @@ export type Replan = { write?: ResumeJob; end?: Outcome } | null;
  *   another account cancels it. Nothing is counted, since no continue was sent: a retry plan stays
  *   on its step of the retry sequence, and any other plan leaves the sequence.
  * - After a sent continue, or one being sent, the stop counts toward giving up.
+ * - With `replaceOldProvider`, a stop on a different provider replaces an obsolete old-provider row
+ *   atomically: a pending one ends with `provider_changed`, a sent one clears quietly, and the new
+ *   row is planned fresh. A continue still being sent keeps its claim.
  */
-export function replan(current: ResumeJob | null, stop: Stop): Replan {
-  if (current && current.provider !== stop.provider) return null;
+export function replan(current: ResumeJob | null, stop: Stop, options: { replaceOldProvider?: boolean } = {}): Replan {
+  if (current && current.provider !== stop.provider) {
+    if (!options.replaceOldProvider || current.state === "sending") return null;
+    const next = replan(null, stop);
+    if (!next?.write) return next;
+    return {
+      write: next.write,
+      end: current.state === "pending" ? canceled("provider_changed", `provider changed to ${stop.provider}`) : undefined,
+    };
+  }
   const { plan, at } = stop;
   const retry = plan.kind === "retry";
   const pending = current?.state === "pending" ? current : null;
