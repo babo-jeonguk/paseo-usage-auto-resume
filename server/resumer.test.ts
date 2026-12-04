@@ -76,6 +76,8 @@ interface FakeOptions {
   timelines?: Record<string, AgentTimelineItem[]>;
   /** Full timeline entries with optional timestamps (overrides `timelines` / `turnTimelines` for that agent). */
   timelineEntries?: Record<string, Array<{ item: AgentTimelineItem; seqStart?: number; timestamp?: string }>>;
+  /** Optional fresher agent snapshot returned on Paseo 0.19 `timeline.refetch()` pages. */
+  timelineAgents?: Record<string, Partial<PaseoAgent>>;
   /** Per-agent Paseo 0.19 host queue state (mutable after setup). */
   queues?: Record<string, { held?: boolean; items: Array<{ id?: string; sender?: { kind: string }; held?: boolean; state?: string; providerSwitch?: unknown }> }>;
   /** Thrown by `queue.list()`. Mutable after setup. */
@@ -167,11 +169,13 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
             if (options.timelineFailure === "throw") throw new Error("timeline unavailable");
             if (options.timelineFailure === "page") return { error: "timeline unavailable", entries: [] };
             const rich = options.timelineEntries?.[agentId];
+            const timelineAgent = options.timelineAgents?.[agentId];
             return {
               error: null,
               entries: rich
                 ? rich.map((entry, idx) => ({ item: entry.item, seqStart: entry.seqStart ?? idx, ...(entry.timestamp ? { timestamp: entry.timestamp } : {}) }))
                 : (turnTimelines.get(agentId) ?? options.timelines?.[agentId] ?? []).map((item, seqStart) => ({ item, seqStart })),
+              ...(timelineAgent ? { agent: snapshot(agentId, timelineAgent) } : {}),
             };
           },
         },
@@ -4476,7 +4480,7 @@ test("queue request timeout waits without aborting tick or rejecting Resume now"
 test("an in-flight old-provider stop never overwrites, schedules on, or retires the new provider's reservation", async () => {
   let releaseClaudeCheck: (() => void) | null = null;
   let claudePaused!: () => void;
-  const paused = new Promise<void>((resolve) => { claudePaused = resolve; });
+  let paused = new Promise<void>((resolve) => { claudePaused = resolve; });
   let claudeResult: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "claude-acct" };
 
   const { api, agents, resumer } = await setup({
@@ -4495,52 +4499,58 @@ test("an in-flight old-provider stop never overwrites, schedules on, or retires 
     },
   });
 
+  const runPausedClaude = async (agentId: string, whilePaused: () => Promise<void>) => {
+    releaseClaudeCheck = null;
+    paused = new Promise<void>((resolve) => { claudePaused = resolve; });
+    const inflight = resumer.onTurnEnded(turnEnded(agentId, "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+    try {
+      await paused;
+      await whilePaused();
+    } finally {
+      releaseClaudeCheck?.();
+      await inflight.catch(() => {});
+    }
+    await inflight;
+  };
+
   // Case 1: claude stop pauses in inspect(); meanwhile agent switches to codex and stores a codex reservation.
-  const inflight1 = resumer.onTurnEnded(turnEnded("race1", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
-  await paused;
-  agents.set("race1", { provider: "codex" });
-  await resumer.onTurnEnded(turnEnded("race1", "codex", failed(CODEX_LIMIT)), api);
-  const codexJob = (await store.list()).find((j) => j.agentId === "race1");
-  assert.equal(codexJob?.provider, "codex");
-  releaseClaudeCheck!();
-  await inflight1;
+  let codexJob: Awaited<ReturnType<typeof store.list>>[number] | undefined;
+  await runPausedClaude("race1", async () => {
+    agents.set("race1", { provider: "codex" });
+    await resumer.onTurnEnded(turnEnded("race1", "codex", failed(CODEX_LIMIT)), api);
+    codexJob = (await store.list()).find((j) => j.agentId === "race1");
+    assert.equal(codexJob?.provider, "codex");
+  });
   assert.deepEqual((await store.list()).find((j) => j.agentId === "race1"), codexJob, "codex reservation survives late claude stop");
 
   // Case 2: claude stop pauses in inspect(); meanwhile agent switches to codex with no codex reservation.
-  const paused2 = new Promise<void>((resolve) => { claudePaused = resolve; });
-  const inflight2 = resumer.onTurnEnded(turnEnded("race2", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
-  await paused2;
-  agents.set("race2", { provider: "codex" });
-  releaseClaudeCheck!();
-  await inflight2;
+  await runPausedClaude("race2", async () => {
+    agents.set("race2", { provider: "codex" });
+  });
   assert.equal((await store.list()).find((j) => j.agentId === "race2"), undefined, "no claude reservation written after switch");
 
   // Case 3: claude stop resolves to API billing after switch while codex holds a pending reservation.
   claudeResult = { auth: "api", status: "unknown" };
-  const paused3 = new Promise<void>((resolve) => { claudePaused = resolve; });
-  const inflight3 = resumer.onTurnEnded(turnEnded("raceApiPending", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
-  await paused3;
-  agents.set("raceApiPending", { provider: "codex" });
-  await resumer.onTurnEnded(turnEnded("raceApiPending", "codex", failed(CODEX_LIMIT)), api);
-  const codexPending = (await store.list()).find((j) => j.agentId === "raceApiPending");
-  assert.equal(codexPending?.provider, "codex");
-  releaseClaudeCheck!();
-  await inflight3;
+  let codexPending: Awaited<ReturnType<typeof store.list>>[number] | undefined;
+  await runPausedClaude("raceApiPending", async () => {
+    agents.set("raceApiPending", { provider: "codex" });
+    await resumer.onTurnEnded(turnEnded("raceApiPending", "codex", failed(CODEX_LIMIT)), api);
+    codexPending = (await store.list()).find((j) => j.agentId === "raceApiPending");
+    assert.equal(codexPending?.provider, "codex");
+  });
   assert.deepEqual((await store.list()).find((j) => j.agentId === "raceApiPending"), codexPending, "API route on old provider never cancels new provider's pending row");
 
   // Case 4: claude stop resolves to API billing after switch while codex holds a sent row.
-  const paused4 = new Promise<void>((resolve) => { claudePaused = resolve; });
-  const inflight4 = resumer.onTurnEnded(turnEnded("raceApiSent", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
-  await paused4;
-  agents.set("raceApiSent", { provider: "codex" });
-  await resumer.onTurnEnded(turnEnded("raceApiSent", "codex", failed(CODEX_LIMIT)), api);
-  clock = new Date("2026-10-06T06:02:00.000Z");
-  await resumer.tick();
-  const codexSent = (await store.list()).find((j) => j.agentId === "raceApiSent");
-  assert.equal(codexSent?.provider, "codex");
-  assert.equal(codexSent?.state, "sent");
-  releaseClaudeCheck!();
-  await inflight4;
+  let codexSent: Awaited<ReturnType<typeof store.list>>[number] | undefined;
+  await runPausedClaude("raceApiSent", async () => {
+    agents.set("raceApiSent", { provider: "codex" });
+    await resumer.onTurnEnded(turnEnded("raceApiSent", "codex", failed(CODEX_LIMIT)), api);
+    clock = new Date("2026-10-06T06:02:00.000Z");
+    await resumer.tick();
+    codexSent = (await store.list()).find((j) => j.agentId === "raceApiSent");
+    assert.equal(codexSent?.provider, "codex");
+    assert.equal(codexSent?.state, "sent");
+  });
   assert.deepEqual((await store.list()).find((j) => j.agentId === "raceApiSent"), codexSent, "API route on old provider never clears new provider's sent row");
   assert.deepEqual((await recorded()).filter((line) => line.includes("api_route")), []);
 });
@@ -4704,20 +4714,22 @@ test("a delayed old-provider stop never uses or discards the new provider's reme
   // Pause the codex turn-end after loadAgent() (still codex) and right before schedule() runs.
   pauseNextSettings = true;
   const inflightCodex = resumer.onTurnEnded(turnEnded("launch1", "codex", failed(CODEX_LIMIT)), api);
-  await paused;
+  try {
+    await paused;
 
-  // Switch agent to claude and open its session with a claude setup token.
-  agents.set("launch1", { provider: "claude" });
-  resumer.rememberSession({
-    agentId: "launch1",
-    provider: "claude",
-    purpose: "interactive",
-    reason: "create",
-    env: { CLAUDE_CODE_OAUTH_TOKEN: "claude-secret-token" },
-  });
-
-  // Release the delayed codex stop (resolves as API billing): must neither read nor delete claude's launch.
-  releaseBeforeSchedule!();
+    // Switch agent to claude and open its session with a claude setup token.
+    agents.set("launch1", { provider: "claude" });
+    resumer.rememberSession({
+      agentId: "launch1",
+      provider: "claude",
+      purpose: "interactive",
+      reason: "create",
+      env: { CLAUDE_CODE_OAUTH_TOKEN: "claude-secret-token" },
+    });
+  } finally {
+    releaseBeforeSchedule?.();
+    await inflightCodex.catch(() => {});
+  }
   await inflightCodex;
   assert.deepEqual(seenTokens, [{ source: "codex", claudeSetupToken: undefined }]);
 
@@ -4797,17 +4809,20 @@ test("startup scan never retires an old-provider row ahead of schedule when the 
 });
 
 test("a recovery turn starting during the final queue read holds delivery instead of sending a duplicate continue", async () => {
-  let queueReads = 0;
+  let inPostUsageCheck = false;
   let fireRecovery: (() => Promise<void>) | null = null;
   const { api, resumer, sent } = await setup({
     qRec: { provider: "codex", status: "idle" },
   }, {
     resumeOnStartup: true,
+    readSubscription: async (_api, _agent, _source, _at, _launch, mode) => {
+      if (mode !== "identity") inPostUsageCheck = true;
+      return { auth: "subscription", status: "ready", identity: "codex-acct" };
+    },
     onQueueList: async (agentId) => {
-      if (agentId !== "qRec") return;
-      queueReads += 1;
-      // Second queue.list() is the post-usage final check after loadAgent() already returned idle.
-      if (queueReads === 2) await fireRecovery?.();
+      if (agentId !== "qRec" || !inPostUsageCheck) return;
+      inPostUsageCheck = false;
+      await fireRecovery?.();
     },
   });
 
@@ -4823,26 +4838,26 @@ test("a recovery turn starting during the final queue read holds delivery instea
 });
 
 test("an external recovery session opening during the final Labs read holds an overload retry", async () => {
-  let labsReads = 0;
-  let armed = false;
+  let inPostUsageCheck = false;
   let onFinalLabs: (() => void) | null = null;
   const { api, resumer, sent } = await setup({
     oRec: { provider: "codex", status: "idle" },
   }, {
     resumeOnStartup: true,
     readResumeSettings: async () => {
-      if (armed) {
-        labsReads += 1;
-        // 1st call is the initial labsGate; 2nd call is the final pre-claim labsGate.
-        if (labsReads === 2) onFinalLabs?.();
+      if (inPostUsageCheck) {
+        inPostUsageCheck = false;
+        onFinalLabs?.();
       }
       return labs;
     },
-    readSubscription: async () => ({ auth: "subscription", status: "ready", identity: "codex-acct" }),
+    readSubscription: async (_api, _agent, _source, _at, _launch, mode) => {
+      if (mode !== "identity") inPostUsageCheck = true;
+      return { auth: "subscription", status: "ready", identity: "codex-acct" };
+    },
   });
 
   await resumer.onTurnEnded(turnEnded("oRec", "codex", failed(CAPACITY)), api);
-  armed = true;
   onFinalLabs = () => {
     resumer.rememberSession({ agentId: "oRec", provider: "codex", purpose: "interactive", reason: "resume", env: {} });
   };
@@ -4881,9 +4896,13 @@ test("an in-flight API-billing stop after a provider switch retires the old prov
   pauseNext = true;
   nextAuth = { auth: "api", status: "unknown" };
   const inflight = resumer.onTurnEnded(turnEnded("apiSwitch", "codex", failed(CODEX_LIMIT)), api);
-  await paused;
-  agents.set("apiSwitch", { provider: "claude" });
-  releaseCheck!();
+  try {
+    await paused;
+    agents.set("apiSwitch", { provider: "claude" });
+  } finally {
+    releaseCheck?.();
+    await inflight.catch(() => {});
+  }
   await inflight;
 
   assert.equal((await store.list()).find((j) => j.agentId === "apiSwitch"), undefined);
@@ -4914,9 +4933,13 @@ test("an in-flight subscription stop after a provider switch retires the old pro
   await resumer.onTurnEnded(turnEnded("subPending", "codex", failed(CODEX_LIMIT)), api);
   pauseNext = true;
   const inflightPending = resumer.onTurnEnded(turnEnded("subPending", "codex", failed(CODEX_LIMIT)), api);
-  await paused;
-  agents.set("subPending", { provider: "claude" });
-  releaseCheck!();
+  try {
+    await paused;
+    agents.set("subPending", { provider: "claude" });
+  } finally {
+    releaseCheck?.();
+    await inflightPending.catch(() => {});
+  }
   await inflightPending;
   assert.equal((await store.list()).find((j) => j.agentId === "subPending"), undefined);
   assert.deepEqual(await recorded(), ["subPending canceled/provider_changed"]);
@@ -4927,12 +4950,17 @@ test("an in-flight subscription stop after a provider switch retires the old pro
   await resumer.tick();
   assert.equal((await store.list()).find((j) => j.agentId === "subSent")?.state, "sent");
 
+  releaseCheck = null;
   paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
   pauseNext = true;
   const inflightSent = resumer.onTurnEnded(turnEnded("subSent", "codex", failed(CODEX_LIMIT)), api);
-  await paused;
-  agents.set("subSent", { provider: "claude" });
-  releaseCheck!();
+  try {
+    await paused;
+    agents.set("subSent", { provider: "claude" });
+  } finally {
+    releaseCheck?.();
+    await inflightSent.catch(() => {});
+  }
   await inflightSent;
   assert.equal((await store.list()).find((j) => j.agentId === "subSent"), undefined);
   assert.deepEqual(await recorded(), ["subPending canceled/provider_changed", "subSent continued"]);
@@ -4943,8 +4971,14 @@ test("a refresh timeout during API-billing retirement preserves the live launch 
     name: "DaemonConnectionError",
     code: "DAEMON_REQUEST_TIMEOUT",
   });
+  const realReader = createSubscriptionReader({ run: async () => { throw new Error("must not spawn agy"); } });
+  let afterInspect = false;
   const opts: FakeOptions = {
-    readSubscription: createSubscriptionReader({ run: async () => { throw new Error("must not spawn agy"); } }),
+    readSubscription: async (...args) => {
+      const result = await realReader(...args);
+      if (result.auth === "api") afterInspect = true;
+      return result;
+    },
   };
   // Uses the real default subscription reader for Antigravity (no CLI spawn, inspects GEMINI_API_KEY).
   const { api, resumer, sent } = await setup({
@@ -4964,11 +4998,12 @@ test("a refresh timeout during API-billing retirement preserves the live launch 
     env: { GEMINI_API_KEY: "live-only-api-key" },
   });
 
-  // Trigger a limit stop whose post-inspect refresh times out (1st refresh is onTurn, 2nd is schedule).
-  let refreshesInTurn = 0;
+  // Trigger a limit stop whose post-inspect refresh times out.
   opts.duringAgentRefresh = async () => {
-    refreshesInTurn += 1;
-    if (refreshesInTurn === 2) throw timeoutError;
+    if (afterInspect) {
+      afterInspect = false;
+      throw timeoutError;
+    }
   };
   await resumer.onTurnEnded(turnEnded("agyApi", "antigravity", failed(ANTIGRAVITY_LIMIT)), api);
   assert.equal((await store.list()).find((j) => j.agentId === "agyApi")?.state, "pending", "timed-out stop left reservation pending");
@@ -4980,4 +5015,257 @@ test("a refresh timeout during API-billing retirement preserves the live launch 
     { result: "canceled", reason: "api_route" },
   );
   assert.deepEqual(sent, [], "never sends into an API-billed session after a refresh timeout");
+});
+
+test("a delayed stop that sees a provider switch never retires a replacement reservation written after it started", async () => {
+  let pauseNext = false;
+  let releaseCheck: (() => void) | null = null;
+  let pausedResolve!: () => void;
+  const paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
+
+  const { api, agents, resumer } = await setup({
+    swRep: { provider: "codex", lastUserMessageAt: "2026-10-06T02:00:00.000Z" },
+  }, {
+    readSubscription: async () => {
+      if (pauseNext) {
+        pauseNext = false;
+        pausedResolve();
+        await new Promise<void>((resolve) => { releaseCheck = resolve; });
+      }
+      return { auth: "subscription", status: "ready", identity: "codex-acct" };
+    },
+  });
+
+  // Establish initial codex reservation r1.
+  await resumer.onTurnEnded(turnEnded("swRep", "codex", failed(CODEX_LIMIT)), api);
+  const r1 = (await store.list()).find((j) => j.agentId === "swRep");
+  assert.ok(r1);
+
+  // Stop 1 observes r1 and pauses in inspect().
+  pauseNext = true;
+  const inflight = resumer.onTurnEnded(turnEnded("swRep", "codex", failed(CODEX_LIMIT)), api);
+  let r2: Awaited<ReturnType<typeof store.list>>[number] | undefined;
+  try {
+    await paused;
+    // Meanwhile a new user message + codex stop replaces r1 with r2, then the agent switches to claude.
+    agents.set("swRep", { provider: "codex", lastUserMessageAt: "2026-10-06T02:10:00.000Z" });
+    await resumer.onTurnEnded(turnEnded("swRep", "codex", failed(CODEX_LIMIT)), api);
+    r2 = (await store.list()).find((j) => j.agentId === "swRep");
+    assert.ok(r2 && r2.id !== r1.id, "replacement reservation r2 was created");
+    agents.set("swRep", { provider: "claude", lastUserMessageAt: "2026-10-06T02:10:00.000Z" });
+  } finally {
+    releaseCheck?.();
+    await inflight.catch(() => {});
+  }
+  await inflight;
+
+  assert.deepEqual((await store.list()).find((j) => j.agentId === "swRep"), r2, "delayed stop targeting r1 must not retire replacement r2");
+  assert.deepEqual((await recorded()).filter((line) => line.includes("provider_changed")), []);
+});
+
+test("a live API-key session launch survives both an inconclusive store-read retirement and a successful retirement while open", async () => {
+  const realStore = store;
+  let simulateStoreReadFailure = false;
+  store = {
+    list: () => realStore.list(),
+    update: (agentId, change) => {
+      if (simulateStoreReadFailure) {
+        simulateStoreReadFailure = false;
+        return Promise.resolve(null);
+      }
+      return realStore.update(agentId, change);
+    },
+  };
+
+  const { api, resumer, sent } = await setup({
+    agyStore: { provider: "antigravity" },
+    agyOpen: { provider: "antigravity" },
+  }, {
+    readSubscription: createSubscriptionReader({ run: async () => { throw new Error("must not spawn agy"); } }),
+  });
+
+  // Case 1: transient store-read failure leaves pending row intact; live API-key launch must remain for next delivery.
+  await resumer.onTurnEnded(turnEnded("agyStore", "antigravity", failed(ANTIGRAVITY_LIMIT)), api);
+  resumer.rememberSession({
+    agentId: "agyStore",
+    provider: "antigravity",
+    purpose: "interactive",
+    reason: "resume",
+    env: { GEMINI_API_KEY: "live-api-key" },
+  });
+  simulateStoreReadFailure = true;
+  await resumer.onTurnEnded(turnEnded("agyStore", "antigravity", failed(ANTIGRAVITY_LIMIT)), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "agyStore")?.state, "pending");
+  assert.deepEqual(
+    await resumer.resumeNow(api, "agyStore", await pinOf(store, "agyStore")),
+    { result: "canceled", reason: "api_route" },
+  );
+  assert.deepEqual(sent, []);
+
+  // Case 2: after a successful API retirement, a second limit stop in the same open session still excludes API billing.
+  await resumer.onTurnEnded(turnEnded("agyOpen", "antigravity", failed(ANTIGRAVITY_LIMIT)), api);
+  resumer.rememberSession({
+    agentId: "agyOpen",
+    provider: "antigravity",
+    purpose: "interactive",
+    reason: "resume",
+    env: { GEMINI_API_KEY: "live-api-key-2" },
+  });
+  await resumer.onTurnEnded(turnEnded("agyOpen", "antigravity", failed(ANTIGRAVITY_LIMIT)), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "agyOpen"), undefined);
+  await resumer.onTurnEnded(turnEnded("agyOpen", "antigravity", failed(ANTIGRAVITY_LIMIT)), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "agyOpen"), undefined, "second stop in the same open API session must not schedule");
+});
+
+test("delivery adopts a fresher agent snapshot returned by Paseo 0.19 timeline refetch", async () => {
+  const opts: FakeOptions = {};
+  const { api, resumer, sent } = await setup({
+    tlSwitch: { provider: "claude" },
+    tlPerm: { provider: "claude" },
+  }, opts);
+
+  await resumer.onTurnEnded(turnEnded("tlSwitch", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  await resumer.onTurnEnded(turnEnded("tlPerm", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+
+  opts.timelineAgents = {
+    tlSwitch: { provider: "codex", title: "Switched in timeline" },
+    tlPerm: { provider: "claude", attentionReason: "permission", title: "Waiting on permission" },
+  };
+  assert.deepEqual(
+    await resumer.resumeNow(api, "tlSwitch", await pinOf(store, "tlSwitch")),
+    { result: "canceled", reason: "provider_changed" },
+  );
+  assert.deepEqual(
+    await resumer.resumeNow(api, "tlPerm", await pinOf(store, "tlPerm")),
+    { result: "canceled", reason: "permission" },
+  );
+  assert.deepEqual(sent, []);
+});
+
+test("an unreadable timeline during delivery holds the reservation instead of trusting a stale snapshot", async () => {
+  const opts: FakeOptions = {};
+  const { api, resumer, sent } = await setup({
+    tlFail: { provider: "codex" },
+  }, opts);
+
+  await resumer.onTurnEnded(turnEnded("tlFail", "codex", failed(CODEX_LIMIT)), api);
+  clock = new Date("2026-10-06T05:02:00.000Z");
+
+  const logged = mock.method(console, "error", () => {});
+  try {
+    for (const failure of ["page", "throw"] as const) {
+      opts.timelineFailure = failure;
+      await resumer.tick();
+      assert.deepEqual(sent, [], `tick must not send on unreadable timeline (${failure})`);
+      assert.equal((await store.list()).find((j) => j.agentId === "tlFail")?.state, "pending");
+      assert.deepEqual(await resumer.resumeNow(api, "tlFail", await pinOf(store, "tlFail")), { result: "busy" });
+    }
+  } finally {
+    logged.mock.restore();
+  }
+
+  opts.timelineFailure = undefined;
+  assert.deepEqual(await resumer.resumeNow(api, "tlFail", await pinOf(store, "tlFail")), { result: "sent" });
+  assert.deepEqual(sent, [{ agentId: "tlFail", text: CONTINUE_PROMPT }]);
+});
+
+test("a recovery turn that starts and finishes during usage inspection still holds Resume now", async () => {
+  let releaseTurnEndTimeline: (() => void) | null = null;
+  let pauseTurnEndTimeline = false;
+  let turnEndStarted!: () => void;
+  const turnEndPaused = new Promise<void>((resolve) => { turnEndStarted = resolve; });
+  let inflightTurnEnd: Promise<void> | null = null;
+  let triggerDuringUsage = false;
+
+  const opts: FakeOptions = {
+    resumeOnStartup: true,
+    usage: [{ providerId: "codex", displayName: `Codex (${CODEX_EMAIL})`, windows: [{ id: "5h", usedPct: 10 }] }],
+    duringTimelineRead: async (agentId) => {
+      if (agentId === "recMid" && pauseTurnEndTimeline) {
+        pauseTurnEndTimeline = false;
+        turnEndStarted();
+        await new Promise<void>((resolve) => { releaseTurnEndTimeline = resolve; });
+      }
+    },
+    duringListUsage: async () => {
+      if (!triggerDuringUsage) return;
+      triggerDuringUsage = false;
+      resumer.rememberSession({ agentId: "recMid", provider: "codex", purpose: "interactive", reason: "resume", env: {} });
+      await resumer.onTurnStarted("recMid", api, "codex");
+      pauseTurnEndTimeline = true;
+      inflightTurnEnd = resumer.onTurnEnded(turnEnded("recMid", "codex", { kind: "completed" }, []), api);
+      await turnEndPaused;
+    },
+  };
+  const { api, resumer, sent } = await setup({
+    recMid: { provider: "codex", status: "idle" },
+  }, opts);
+
+  await resumer.onTurnEnded(turnEnded("recMid", "codex", failed(CODEX_LIMIT)), api);
+  triggerDuringUsage = true;
+  try {
+    assert.deepEqual(await resumer.resumeNow(api, "recMid", await pinOf(store, "recMid")), { result: "busy" });
+    assert.deepEqual(sent, [], "never sends a duplicate continue when recovery ran during usage inspection");
+  } finally {
+    releaseTurnEndTimeline?.();
+    await inflightTurnEnd?.catch(() => {});
+  }
+});
+
+test("startup scan finding API billing leaves existing same-provider sent and concurrent pending rows untouched", async () => {
+  const realReader = createSubscriptionReader({ run: async () => { throw new Error("must not spawn agy"); } });
+  let onInspectPending: (() => Promise<void>) | null = null;
+
+  await writeFile(join(dir, "jobs.json"), JSON.stringify({
+    version: 1,
+    jobs: [{
+      id: "sent-agy", agentId: "scApiSent", provider: "antigravity", resetAt: "2026-10-06T05:00:00.000Z",
+      dueAt: "2026-10-06T05:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
+      attempts: 2, retries: 0, state: "sent", enabled: true,
+    }],
+  }));
+
+  const { api, resumer } = await setup({
+    scApiSent: { provider: "antigravity", status: "idle" },
+    scApiPend: { provider: "antigravity", status: "idle" },
+  }, {
+    timelines: {
+      scApiSent: [{ type: "assistant_message", text: ANTIGRAVITY_LIMIT }],
+      scApiPend: [{ type: "assistant_message", text: ANTIGRAVITY_LIMIT }],
+    },
+    readSubscription: async (rApi, agent, source, at, launch, mode, tokens) => {
+      const result = await realReader(rApi, agent, source, at, launch, mode, tokens);
+      if (agent.id === "scApiPend" && onInspectPending) {
+        const hook = onInspectPending;
+        onInspectPending = null;
+        await hook();
+      }
+      return result;
+    },
+  });
+
+  // Re-run scan with live GEMINI_API_KEY sessions for both agents.
+  await writeFile(join(dir, "jobs.json"), JSON.stringify({
+    version: 1,
+    jobs: [{
+      id: "sent-agy", agentId: "scApiSent", provider: "antigravity", resetAt: "2026-10-06T05:00:00.000Z",
+      dueAt: "2026-10-06T05:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
+      attempts: 2, retries: 0, state: "sent", enabled: true,
+    }],
+  }));
+  resumer.rememberSession({ agentId: "scApiSent", provider: "antigravity", purpose: "interactive", reason: "resume", env: { GEMINI_API_KEY: "k1" } });
+  resumer.rememberSession({ agentId: "scApiPend", provider: "antigravity", purpose: "interactive", reason: "resume", env: { GEMINI_API_KEY: "k2" } });
+  onInspectPending = async () => {
+    await store.update("scApiPend", () => ({
+      id: "concurrent-pend", agentId: "scApiPend", provider: "antigravity", resetAt: "2026-10-06T05:00:00.000Z",
+      dueAt: "2026-10-06T05:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
+      attempts: 0, retries: 0, state: "pending", enabled: true,
+    }));
+  };
+
+  await resumer.scan(api);
+  const jobs = await store.list();
+  assert.equal(jobs.find((j) => j.agentId === "scApiSent")?.id, "sent-agy", "scan API result leaves same-provider sent row intact");
+  assert.equal(jobs.find((j) => j.agentId === "scApiPend")?.id, "concurrent-pend", "scan API result leaves concurrently created pending row intact");
+  assert.deepEqual((await recorded()).filter((line) => line.includes("api_route")), []);
 });

@@ -62,7 +62,12 @@ test("a pending reservation older than the stop's message, written after the eve
   const next = written(result);
   assert.deepEqual([next.attempts, next.retries, next.note, next.enabled, next.userChosenTime, next.dueAt, next.baseline],
     [0, 0, undefined, true, undefined, "2026-10-06T05:02:00.000Z", LATER]);
-  assert.equal(ended(replan(pending, { ...reset, baseline: "2026-10-06T01:00:00.000Z" })), null, "an older snapshot is no new message");
+  const olderResult = replan(pending, { ...reset, baseline: "2026-10-06T01:00:00.000Z" });
+  assert.equal(ended(olderResult), null, "an older snapshot is no new message");
+  assert.equal(written(olderResult).baseline, BASELINE, "replanning never moves a known baseline backward");
+  assert.equal(replan(written(olderResult), { ...reset, baseline: "2026-10-06T01:00:00.000Z" }), null, "an older baseline alone causes no write");
+  assert.equal(written(replan(job({ state: "sent" }), { ...reset, baseline: "2026-10-06T01:00:00.000Z" })).baseline, BASELINE, "post-sent replan keeps known baseline");
+  assert.equal(written(replanOverload(job({ state: "sent" }), { ...reset, baseline: "2026-10-06T01:00:00.000Z" }, () => 0.5)).baseline, BASELINE, "post-sent overload keeps known baseline");
 });
 
 test("a plan that changes any field is written, and one that changes none is not", () => {

@@ -23,6 +23,7 @@ const agent = (fields: Partial<PaseoAgent> = {}): PaseoAgent => ({
 
 interface FakeHostOptions {
   timelineEntries?: Array<{ item: AgentTimelineItem; seqStart: number; timestamp?: string }>;
+  timelineAgent?: PaseoAgent;
   timelineError?: Error;
   timelinePageError?: string;
   queue?: QueueListResultLike;
@@ -42,7 +43,11 @@ function fakeApi(options: FakeHostOptions = {}) {
             timelineCalls += 1;
             if (options.timelineError) throw options.timelineError;
             if (options.timelinePageError) return { error: options.timelinePageError, entries: [] };
-            return { error: null, entries: options.timelineEntries ?? [] };
+            return {
+              error: null,
+              entries: options.timelineEntries ?? [],
+              ...(options.timelineAgent ? { agent: options.timelineAgent } : {}),
+            };
           },
         },
         ...(options.omitQueue ? {} : {
@@ -123,20 +128,21 @@ test("readTimeline sorts entries by seqStart, finds the latest user_message time
   const tail = await observer.readTimeline(api, "a1");
   assert.deepEqual(tail.items.map((item) => item.type), ["user_message", "user_message", "assistant_message"]);
   assert.equal(tail.lastUserMessageAt, T2);
+  assert.equal(tail.ok, true);
 
-  // Per-agent timeline page error falls back to empty tail.
+  // Per-agent timeline page error falls back to empty tail marked unavailable.
   const pageFail = fakeApi({ timelinePageError: "unavailable" });
-  assert.deepEqual(await observer.readTimeline(pageFail.api, "a1"), { items: [], lastUserMessageAt: null });
+  assert.deepEqual(await observer.readTimeline(pageFail.api, "a1"), { items: [], lastUserMessageAt: null, agent: null, ok: false });
 
-  // Per-agent thrown error falls back, but connection-closed propagates.
+  // Per-agent thrown error falls back marked unavailable, while connection-closed propagates.
   const thrown = fakeApi({ timelineError: new Error("agent missing") });
-  assert.deepEqual(await observer.readTimeline(thrown.api, "a1"), { items: [], lastUserMessageAt: null });
+  assert.deepEqual(await observer.readTimeline(thrown.api, "a1"), { items: [], lastUserMessageAt: null, agent: null, ok: false });
 
   const closed = fakeApi({ timelineError: new Error("Daemon client closed") });
   await assert.rejects(() => observer.readTimeline(closed.api, "a1"), /Daemon client closed/);
 });
 
-test("observeForDelivery synthesizes a newer timeline user_message timestamp over a stale agent snapshot", async () => {
+test("observeForDelivery synthesizes timeline timestamps, adopts fresher timeline agent snapshots, and flags unreadable timelines", async () => {
   const observer = createHostObserver();
   const { api } = fakeApi({
     timelineEntries: [
@@ -148,20 +154,41 @@ test("observeForDelivery synthesizes a newer timeline user_message timestamp ove
   assert.equal(obs.lastUserMessageAt, T2);
   assert.equal(obs.queue, "empty");
   assert.equal(obs.recovering, false);
+  assert.equal(obs.timelineUnavailable, false);
+
+  // Fresher agent snapshot returned by Paseo 0.19 timeline.refetch() supersedes the earlier snapshot.
+  const switched = fakeApi({
+    timelineAgent: agent({ provider: "codex", attentionReason: "permission" }),
+    queue: { held: false, items: [{ sender: { kind: "user" } }] },
+  });
+  const switchedObs = await observer.observeForDelivery(switched.api, agent({ provider: "claude" }), { resumeOnStartup: false });
+  assert.equal(switchedObs.agent.provider, "codex");
+  assert.equal(switchedObs.agent.attentionReason, "permission");
+  assert.equal(switched.queueCalls(), 0, "provider switch on timeline page skips queue read");
+
+  // Unreadable timeline during delivery marks timelineUnavailable so delivery holds instead of sending on a stale snapshot.
+  const unreadable = fakeApi({ timelinePageError: "SQLITE_BUSY" });
+  const unreadableObs = await observer.observeForDelivery(unreadable.api, agent(), { resumeOnStartup: false });
+  assert.equal(unreadableObs.timelineUnavailable, true);
 });
 
-test("observeForDelivery falls back on hosts without queue support, caches unsupported hosts, and fails closed on transient errors", async () => {
+test("observeForDelivery falls back on hosts without queue support without caching across reconnects, and fails closed on transient errors", async () => {
   const observer = createHostObserver();
 
   // Older SDK without `.queue`
   const noQueue = fakeApi({ omitQueue: true });
   assert.equal((await observer.observeForDelivery(noQueue.api, agent(), { resumeOnStartup: false })).queue, "empty");
 
-  // 0.19 SDK against 0.18 daemon: unsupported error caches per API and returns empty.
-  const unsupported = fakeApi({ queueError: new Error("Update the host to view or manage an agent's message queue.") });
-  assert.equal((await observer.observeForDelivery(unsupported.api, agent(), { resumeOnStartup: false })).queue, "empty");
-  assert.equal((await observer.observeForDelivery(unsupported.api, agent(), { resumeOnStartup: false })).queue, "empty");
-  assert.equal(unsupported.queueCalls(), 1, "unsupported host is remembered per API");
+  // Unsupported-host error degrades to empty but is NOT permanently cached across reconnects on the same API instance.
+  const reconnectingOpts: FakeHostOptions = {
+    queueError: new Error("Update the host to view or manage an agent's message queue."),
+  };
+  const reconnecting = fakeApi(reconnectingOpts);
+  assert.equal((await observer.observeForDelivery(reconnecting.api, agent(), { resumeOnStartup: false })).queue, "empty");
+  reconnectingOpts.queueError = undefined;
+  reconnectingOpts.queue = { held: false, items: [{ sender: { kind: "user" } }] };
+  assert.equal((await observer.observeForDelivery(reconnecting.api, agent(), { resumeOnStartup: false })).queue, "user_message");
+  assert.equal(reconnecting.queueCalls(), 2, "reconnect recovery re-enables queue checks on the same API instance");
 
   // Transient error on a 0.19+ host (including DaemonRpcError with requestType=agent.queue.sync.request)
   // fails closed as pending and never caches the host as unsupported.
@@ -273,9 +300,8 @@ test("external interactive session resume arms provider-scoped startup-recovery 
   observer.onTurnStarted("a1", "codex");
   assert.equal(observer.isHoldingDelivery(agent({ provider: "codex" }), { resumeOnStartup: false, sinceTurnSeq: seq }), true);
 
-  // clearLaunch only clears the matched session token; opening a new provider supersedes both launch and grace.
+  // Opening a new provider supersedes both launch and grace while an open session keeps its launch.
   observer.onSessionOpened({ agentId: "a1", provider: "codex", purpose: "interactive", reason: "resume", env: { CODEX_ACCESS_TOKEN: "codex-tok-2" } });
-  observer.clearLaunch("a1", codexLaunch.token);
   assert.equal(observer.launchFor("a1", "codex", undefined).tokens?.CODEX_ACCESS_TOKEN, "codex-tok-2");
   observer.onSessionOpened({ agentId: "a1", provider: "claude", purpose: "interactive", reason: "create", env: { CLAUDE_CODE_OAUTH_TOKEN: "claude-tok" } });
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: true })).recovering, false);
