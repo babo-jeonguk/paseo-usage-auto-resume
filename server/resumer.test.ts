@@ -80,6 +80,8 @@ interface FakeOptions {
   queues?: Record<string, { held?: boolean; items: Array<{ id?: string; sender?: { kind: string }; held?: boolean; state?: string; providerSwitch?: unknown }> }>;
   /** Thrown by `queue.list()`. Mutable after setup. */
   queueError?: Error;
+  /** Runs when `queue.list()` is called, simulating concurrent host hooks during the final check. */
+  onQueueList?: (agentId: string) => Promise<void> | void;
   /** Paseo's `resumeOnStartup` daemon config flag. */
   resumeOnStartup?: boolean;
   /** How reading an agent's timeline fails: an error page, or a rejected request. */
@@ -173,9 +175,10 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
             };
           },
         },
-        ...(options.queues || options.queueError ? {
+        ...(options.queues || options.queueError || options.onQueueList ? {
           queue: {
             list: async () => {
+              await options.onQueueList?.(agentId);
               if (options.queueError) throw options.queueError;
               const entry = options.queues?.[agentId];
               return { held: entry?.held ?? false, items: entry?.items ?? [] };
@@ -4791,4 +4794,30 @@ test("startup scan never retires an old-provider row ahead of schedule when the 
   const row = (await store.list()).find((j) => j.agentId === "scBack");
   assert.equal(row?.id, "claude-row", "claude reservation must survive when scan aborts before writing");
   assert.equal(row?.provider, "claude");
+});
+
+test("a recovery turn starting during the final queue read holds delivery instead of sending a duplicate continue", async () => {
+  let queueReads = 0;
+  let fireRecovery: (() => Promise<void>) | null = null;
+  const { api, resumer, sent } = await setup({
+    qRec: { provider: "codex", status: "idle" },
+  }, {
+    resumeOnStartup: true,
+    onQueueList: async (agentId) => {
+      if (agentId !== "qRec") return;
+      queueReads += 1;
+      // Second queue.list() is the post-usage final check after loadAgent() already returned idle.
+      if (queueReads === 2) await fireRecovery?.();
+    },
+  });
+
+  await resumer.onTurnEnded(turnEnded("qRec", "codex", failed(CODEX_LIMIT)), api);
+  fireRecovery = async () => {
+    resumer.rememberSession({ agentId: "qRec", provider: "codex", purpose: "interactive", reason: "resume", env: {} });
+    await resumer.onTurnStarted("qRec", api, "codex");
+  };
+
+  const pin = await pinOf(store, "qRec");
+  assert.deepEqual(await resumer.resumeNow(api, "qRec", pin), { result: "busy" });
+  assert.deepEqual(sent, [], "never sends a second continue into a recovery turn that started mid-check");
 });

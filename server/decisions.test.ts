@@ -20,7 +20,7 @@ const agent = (fields: Partial<PaseoAgent> = {}) => ({
 }) as PaseoAgent;
 const observed = (
   fields: Partial<PaseoAgent> = {},
-  extra: { lastUserMessageAt?: string | null; queue?: QueueState; recovering?: boolean } = {},
+  extra: { lastUserMessageAt?: string | null; queue?: QueueState; recovering?: boolean; turnActive?: boolean } = {},
 ): AgentObservation => {
   const snapshot = agent(fields);
   return {
@@ -28,6 +28,7 @@ const observed = (
     lastUserMessageAt: extra.lastUserMessageAt !== undefined ? extra.lastUserMessageAt : (snapshot.lastUserMessageAt ?? null),
     queue: extra.queue ?? "empty",
     recovering: extra.recovering ?? false,
+    turnActive: extra.turnActive ?? false,
   };
 };
 const turn = (snapshot: PaseoAgent | null, extra: Omit<TurnObservation, "agent"> = {}): TurnObservation => ({
@@ -146,6 +147,7 @@ test("due-time checks 3 to 8 run in the table's order", () => {
   assert.equal(gate(off, observed({ activeTurn: { turnId: "t", startedAt: null } })), "wait");
   assert.equal(gate(off, observed({}, { queue: "pending" })), "wait", "non-user/held queue waits even when reservation is off");
   assert.equal(gate(off, observed({}, { recovering: true })), "wait", "startup recovery grace waits even when reservation is off");
+  assert.equal(gate(off, observed({}, { turnActive: true })), "wait", "turn started during observation waits even when snapshot was idle");
   assert.equal(gate(off, observed()), "skip");
   assert.equal(gate(off, observed({ status: "error" })), "skip");
   assert.equal(gate(job(), observed()), null);

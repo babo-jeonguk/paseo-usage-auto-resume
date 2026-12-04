@@ -28,6 +28,7 @@ interface FakeHostOptions {
   queue?: QueueListResultLike;
   queueError?: Error;
   omitQueue?: boolean;
+  onQueueList?: () => Promise<void> | void;
 }
 
 function fakeApi(options: FakeHostOptions = {}) {
@@ -48,6 +49,7 @@ function fakeApi(options: FakeHostOptions = {}) {
           queue: {
             list: async () => {
               queueCalls += 1;
+              await options.onQueueList?.();
               if (options.queueError) throw options.queueError;
               return options.queue ?? { held: false, items: [] };
             },
@@ -209,10 +211,13 @@ test("external interactive session resume arms provider-scoped startup-recovery 
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "claude" }), { resumeOnStartup: true })).recovering, false);
   assert.equal(observer.launchFor("a1", "claude", undefined).tokens?.CLAUDE_CODE_OAUTH_TOKEN, undefined);
 
-  // Plugin's own send opening a closed agent does not arm recovery grace for that provider.
-  observer.markSending("a1", "claude", true);
+  // Plugin's own send opening a closed agent does not arm recovery grace for that provider,
+  // and overlapping sends own independent markers.
+  const endFirst = observer.beginSend("a1", "claude");
+  const endSecond = observer.beginSend("a1", "claude");
+  endFirst();
   observer.onSessionOpened({ agentId: "a1", provider: "claude", purpose: "interactive", reason: "resume", env: {} });
-  observer.markSending("a1", "claude", false);
+  endSecond();
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "claude" }), { resumeOnStartup: true })).recovering, false);
 
   // External interactive resume arms grace for its provider while resumeOnStartup is enabled.
@@ -228,7 +233,8 @@ test("external interactive session resume arms provider-scoped startup-recovery 
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "claude" }), { resumeOnStartup: true })).recovering, false);
 
   // Stale events from another provider never clear the active provider's grace or read its launch.
-  observer.onTurnActivity("a1", "claude");
+  observer.onTurnStarted("a1", "claude");
+  observer.onTurnEnded("a1", "claude");
   observer.onAgentClosed("a1", "claude");
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: true })).recovering, true);
   assert.equal(observer.launchFor("a1", "claude", undefined).tokens, undefined);
@@ -236,9 +242,27 @@ test("external interactive session resume arms provider-scoped startup-recovery 
   assert.equal(codexLaunch.tokens?.CODEX_ACCESS_TOKEN, "codex-tok");
 
   // Same-provider turn activity clears grace while preserving remembered launch.
-  observer.onTurnActivity("a1", "codex");
+  observer.onTurnStarted("a1", "codex");
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: true })).recovering, false);
   assert.equal(observer.launchFor("a1", "codex", undefined).tokens?.CODEX_ACCESS_TOKEN, "codex-tok");
+
+  // A matching turn starting while observeForDelivery awaits queue.list() reports turnActive: true
+  // even after it clears recovery grace, whereas a stale old-provider turn start does not.
+  const staleDuringQueue = fakeApi({
+    onQueueList: () => { observer.onTurnStarted("a1", "claude"); },
+  });
+  const staleObs = await observer.observeForDelivery(staleDuringQueue.api, agent({ provider: "codex" }), { resumeOnStartup: true });
+  assert.equal(staleObs.turnActive, false);
+
+  const recoveryDuringQueue = fakeApi({
+    onQueueList: () => {
+      observer.onSessionOpened({ agentId: "a1", provider: "codex", purpose: "interactive", reason: "resume", env: {} });
+      observer.onTurnStarted("a1", "codex");
+    },
+  });
+  const liveObs = await observer.observeForDelivery(recoveryDuringQueue.api, agent({ provider: "codex" }), { resumeOnStartup: true });
+  assert.equal(liveObs.recovering, false);
+  assert.equal(liveObs.turnActive, true);
 
   // clearLaunch only clears the matched session token; opening a new provider supersedes both launch and grace.
   observer.onSessionOpened({ agentId: "a1", provider: "codex", purpose: "interactive", reason: "resume", env: { CODEX_ACCESS_TOKEN: "codex-tok-2" } });
