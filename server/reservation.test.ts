@@ -79,6 +79,29 @@ test("a stop for one provider never replans, replaces, or counts attempts agains
   }
 });
 
+test("replan with replaceOldProvider atomically replaces an obsolete pending or sent row fresh, while leaving sending intact", () => {
+  const oldPending = job({
+    id: "old-1", provider: "claude", state: "pending", attempts: 3, retries: 2,
+    identity: "claude-acct", model: "claude-a", note: "old note", enabled: false, userChosenTime: true,
+  });
+  const replacedPending = replan(oldPending, { ...reset, provider: "codex", identity: "codex-acct", model: "gpt-a" }, { replaceOldProvider: true });
+  assert.equal(ended(replacedPending), "provider_changed");
+  const nextFromPending = written(replacedPending);
+  assert.deepEqual(
+    [nextFromPending.id, nextFromPending.provider, nextFromPending.attempts, nextFromPending.retries, nextFromPending.identity, nextFromPending.model, nextFromPending.note, nextFromPending.enabled, nextFromPending.userChosenTime],
+    ["r2", "codex", 0, 0, "codex-acct", "gpt-a", undefined, true, undefined],
+  );
+
+  const oldSent = job({ id: "old-2", provider: "claude", state: "sent", attempts: 4, retries: 2 });
+  const replacedSent = replan(oldSent, { ...reset, provider: "codex" }, { replaceOldProvider: true });
+  assert.equal(ended(replacedSent), null, "old sent row clears quietly");
+  const nextFromSent = written(replacedSent);
+  assert.deepEqual([nextFromSent.id, nextFromSent.provider, nextFromSent.attempts, nextFromSent.retries], ["r2", "codex", 0, 0]);
+
+  const oldSending = job({ id: "old-3", provider: "claude", state: "sending", attempts: 1 });
+  assert.equal(replan(oldSending, { ...reset, provider: "codex" }, { replaceOldProvider: true }), null, "active send keeps its claim");
+});
+
 test("after a sent continue, or one being sent, a stop counts once, takes the new account, and gives up at the limits", () => {
   for (const state of ["sent", "sending"] as const) {
     const previous = job({ state, attempts: 2, retries: 1, identity: "account-a", note: "sent already", enabled: false });

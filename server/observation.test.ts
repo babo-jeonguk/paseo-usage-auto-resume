@@ -190,35 +190,75 @@ test("observeForDelivery falls back on hosts without queue support, caches unsup
   await assert.rejects(() => observer.observeForDelivery(lost.api, agent(), { resumeOnStartup: false }), /Connection lost/);
 });
 
-test("external interactive session resume arms startup-recovery grace only when resumeOnStartup is on, and clears on activity or timeout", async () => {
+test("external interactive session resume arms provider-scoped startup-recovery grace and launch isolation", async () => {
   let clock = new Date(T1);
   const observer = createHostObserver({ now: () => clock });
   const { api } = fakeApi();
 
-  // Non-resume or history opens do not arm recovery grace.
-  observer.noteSessionOpened({ agentId: "a1", purpose: "interactive", reason: "create" });
-  observer.noteSessionOpened({ agentId: "a1", purpose: "history", reason: "resume" });
-  assert.equal((await observer.observeForDelivery(api, agent(), { resumeOnStartup: true })).recovering, false);
+  // Non-resume, history, or subagent opens do not arm recovery grace or capture launch.
+  observer.onSessionOpened({ agentId: "a1", provider: "claude", purpose: "interactive", reason: "create", env: {} });
+  observer.onSessionOpened({ agentId: "a1", provider: "claude", purpose: "history", reason: "resume", env: {} });
+  observer.onSessionOpened({
+    agentId: "a1",
+    provider: "claude",
+    purpose: "interactive",
+    reason: "resume",
+    env: { CLAUDE_CODE_OAUTH_TOKEN: "sub-tok" },
+    labels: { "paseo.parent-agent-id": "parent-1" },
+  });
+  assert.equal((await observer.observeForDelivery(api, agent({ provider: "claude" }), { resumeOnStartup: true })).recovering, false);
+  assert.equal(observer.launchFor("a1", "claude", undefined).tokens?.CLAUDE_CODE_OAUTH_TOKEN, undefined);
 
-  // Plugin's own send opening a closed agent does not arm recovery grace.
-  observer.markSending("a1", true);
-  observer.noteSessionOpened({ agentId: "a1", purpose: "interactive", reason: "resume" });
-  observer.markSending("a1", false);
-  assert.equal((await observer.observeForDelivery(api, agent(), { resumeOnStartup: true })).recovering, false);
+  // Plugin's own send opening a closed agent does not arm recovery grace for that provider.
+  observer.markSending("a1", "claude", true);
+  observer.onSessionOpened({ agentId: "a1", provider: "claude", purpose: "interactive", reason: "resume", env: {} });
+  observer.markSending("a1", "claude", false);
+  assert.equal((await observer.observeForDelivery(api, agent({ provider: "claude" }), { resumeOnStartup: true })).recovering, false);
 
-  // External interactive resume arms grace while resumeOnStartup is enabled.
-  observer.noteSessionOpened({ agentId: "a1", purpose: "interactive", reason: "resume" });
-  assert.equal((await observer.observeForDelivery(api, agent(), { resumeOnStartup: false })).recovering, false);
-  assert.equal((await observer.observeForDelivery(api, agent(), { resumeOnStartup: true })).recovering, true);
+  // External interactive resume arms grace for its provider while resumeOnStartup is enabled.
+  observer.onSessionOpened({
+    agentId: "a1",
+    provider: "codex",
+    purpose: "interactive",
+    reason: "resume",
+    env: { CODEX_ACCESS_TOKEN: "codex-tok" },
+  });
+  assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: false })).recovering, false);
+  assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: true })).recovering, true);
+  assert.equal((await observer.observeForDelivery(api, agent({ provider: "claude" }), { resumeOnStartup: true })).recovering, false);
 
-  // Clears immediately when a turn starts/ends or agent closes.
-  observer.clearRecovery("a1");
-  assert.equal((await observer.observeForDelivery(api, agent(), { resumeOnStartup: true })).recovering, false);
+  // Stale events from another provider never clear the active provider's grace or read its launch.
+  observer.onTurnActivity("a1", "claude");
+  observer.onAgentClosed("a1", "claude");
+  assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: true })).recovering, true);
+  assert.equal(observer.launchFor("a1", "claude", undefined).tokens, undefined);
+  const codexLaunch = observer.launchFor("a1", "codex", undefined);
+  assert.equal(codexLaunch.tokens?.CODEX_ACCESS_TOKEN, "codex-tok");
 
-  // Expires automatically after recoveryGraceMs.
-  observer.noteSessionOpened({ agentId: "a1", purpose: "interactive", reason: "resume" });
+  // Same-provider turn activity clears grace while preserving remembered launch.
+  observer.onTurnActivity("a1", "codex");
+  assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: true })).recovering, false);
+  assert.equal(observer.launchFor("a1", "codex", undefined).tokens?.CODEX_ACCESS_TOKEN, "codex-tok");
+
+  // clearLaunch only clears the matched session token; opening a new provider supersedes both launch and grace.
+  observer.onSessionOpened({ agentId: "a1", provider: "codex", purpose: "interactive", reason: "resume", env: { CODEX_ACCESS_TOKEN: "codex-tok-2" } });
+  observer.clearLaunch("a1", codexLaunch.token);
+  assert.equal(observer.launchFor("a1", "codex", undefined).tokens?.CODEX_ACCESS_TOKEN, "codex-tok-2");
+  observer.onSessionOpened({ agentId: "a1", provider: "claude", purpose: "interactive", reason: "create", env: { CLAUDE_CODE_OAUTH_TOKEN: "claude-tok" } });
+  assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: true })).recovering, false);
+  assert.equal(observer.launchFor("a1", "codex", undefined).tokens, undefined);
+  assert.equal(observer.launchFor("a1", "claude", undefined).tokens?.CLAUDE_CODE_OAUTH_TOKEN, "claude-tok");
+
+  // Archive drops both launch and grace.
+  observer.onSessionOpened({ agentId: "a1", provider: "claude", purpose: "interactive", reason: "resume", env: { CLAUDE_CODE_OAUTH_TOKEN: "claude-tok" } });
+  observer.onAgentArchived("a1");
+  assert.equal((await observer.observeForDelivery(api, agent({ provider: "claude" }), { resumeOnStartup: true })).recovering, false);
+  assert.equal(observer.launchFor("a1", "claude", undefined).tokens, undefined);
+
+  // Expires automatically after 45s.
+  observer.onSessionOpened({ agentId: "a1", provider: "claude", purpose: "interactive", reason: "resume", env: {} });
   clock = new Date(clock.getTime() + 44_999);
-  assert.equal((await observer.observeForDelivery(api, agent(), { resumeOnStartup: true })).recovering, true);
+  assert.equal((await observer.observeForDelivery(api, agent({ provider: "claude" }), { resumeOnStartup: true })).recovering, true);
   clock = new Date(clock.getTime() + 1);
-  assert.equal((await observer.observeForDelivery(api, agent(), { resumeOnStartup: true })).recovering, false);
+  assert.equal((await observer.observeForDelivery(api, agent({ provider: "claude" }), { resumeOnStartup: true })).recovering, false);
 });

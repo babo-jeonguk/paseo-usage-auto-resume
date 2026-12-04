@@ -4725,3 +4725,70 @@ test("a delayed old-provider stop never uses or discards the new provider's reme
     { source: "claude", claudeSetupToken: "claude-secret-token" },
   ]);
 });
+
+test("stale turn and close events from an old provider never clear the current provider's recovery grace", async () => {
+  const { api, resumer, sent } = await setup({
+    rg1: { provider: "codex", status: "idle" },
+  }, {
+    resumeOnStartup: true,
+  });
+
+  await resumer.onTurnEnded(turnEnded("rg1", "codex", failed(CODEX_LIMIT)), api);
+  clock = new Date("2026-10-06T05:02:00.000Z");
+
+  // External Paseo restart recovery opens codex session while snapshot still reads idle.
+  resumer.rememberSession({ agentId: "rg1", provider: "codex", purpose: "interactive", reason: "resume", env: {} });
+  const pin = await pinOf(store, "rg1");
+  assert.deepEqual(await resumer.resumeNow(api, "rg1", pin), { result: "busy" });
+
+  // Stale events from an old claude runtime must leave codex's recovery hold intact.
+  await resumer.onTurnStarted("rg1", api, "claude");
+  await resumer.onTurnEnded(turnEnded("rg1", "claude", { kind: "completed" }, []), api);
+  resumer.onAgentClosed("rg1", "claude");
+  assert.deepEqual(await resumer.resumeNow(api, "rg1", pin), { result: "busy" });
+  assert.deepEqual(sent, []);
+
+  // Once codex itself starts a turn (or closes), recovery grace clears and delivery can proceed.
+  resumer.onAgentClosed("rg1", "codex");
+  assert.deepEqual(await resumer.resumeNow(api, "rg1", pin), { result: "sent" });
+  assert.deepEqual(sent, [{ agentId: "rg1", text: CONTINUE_PROMPT }]);
+});
+
+test("startup scan never retires an old-provider row ahead of schedule when the agent switches back during inspection", async () => {
+  await writeFile(join(dir, "jobs.json"), JSON.stringify({
+    version: 1,
+    jobs: [{
+      id: "claude-row", agentId: "scBack", provider: "claude", resetAt: "2026-10-06T06:00:00.000Z",
+      dueAt: "2026-10-06T06:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
+      attempts: 0, retries: 0, state: "pending", enabled: true,
+    }],
+  }));
+
+  let agentsMap: Map<string, Partial<PaseoAgent>> | undefined;
+  const fake = await setup({
+    scBack: { provider: "codex", status: "error", lastError: CODEX_LIMIT },
+  }, {
+    readSubscription: async () => {
+      // While scan's schedule() inspects codex, the agent switches back to claude.
+      agentsMap?.set("scBack", { provider: "claude", status: "idle" });
+      return { auth: "subscription", status: "ready", identity: "codex-acct" };
+    },
+  });
+  agentsMap = fake.agents;
+
+  // Trigger a fresh scan after wiring agentsMap so readSubscription flips scBack mid-inspect.
+  await writeFile(join(dir, "jobs.json"), JSON.stringify({
+    version: 1,
+    jobs: [{
+      id: "claude-row", agentId: "scBack", provider: "claude", resetAt: "2026-10-06T06:00:00.000Z",
+      dueAt: "2026-10-06T06:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
+      attempts: 0, retries: 0, state: "pending", enabled: true,
+    }],
+  }));
+  fake.agents.set("scBack", { provider: "codex", status: "error", lastError: CODEX_LIMIT });
+  await fake.resumer.scan(fake.api);
+
+  const row = (await store.list()).find((j) => j.agentId === "scBack");
+  assert.equal(row?.id, "claude-row", "claude reservation must survive when scan aborts before writing");
+  assert.equal(row?.provider, "claude");
+});
