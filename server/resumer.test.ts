@@ -4384,24 +4384,51 @@ test("host queue added during usage lookup is caught on the pre-claim recheck", 
   assert.deepEqual(await recorded(), ["qRace canceled/new_message"]);
 });
 
-test("queue check degrades cleanly on pre-0.19 hosts and fails closed on transient 0.19 queue errors", async () => {
-  const opts: FakeOptions = {
-    queueError: new Error("Update the host to view or manage an agent's message queue."),
-  };
+test("queue check degrades cleanly on pre-0.19 hosts and fails closed on transient or reconnect 0.19 queue errors", async () => {
+  // Pre-0.19 host: SDK has no `.queue` handle (omit queues / queueError / onQueueList).
   const { api, resumer, sent } = await setup({
     oldHost: { provider: "claude" },
-  }, opts);
+  });
 
   await resumer.onTurnEnded(turnEnded("oldHost", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
   clock = new Date("2026-10-06T06:02:00.000Z");
   await resumer.tick();
   assert.deepEqual(sent, [{ agentId: "oldHost", text: CONTINUE_PROMPT }]);
 
+  // Paseo 0.19+ reconnect negotiation error holds even on the very first attempt before any queue read succeeded.
+  clock = START;
+  const reconnOpts: FakeOptions = {
+    queueError: new Error("Update the host to view or manage an agent's message queue."),
+  };
+  const reconn = await setup({ reconnHost: { provider: "claude" } }, reconnOpts);
+  await reconn.resumer.onTurnEnded(turnEnded("reconnHost", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), reconn.api);
+  clock = new Date("2026-10-06T06:02:00.000Z");
+  const reconnLogged = mock.method(console, "error", () => {});
+  try {
+    await reconn.resumer.tick();
+  } finally {
+    reconnLogged.mock.restore();
+  }
+  assert.deepEqual(reconn.sent, [], "first-attempt 0.19 reconnect error must hold delivery");
+  assert.equal((await store.list()).filter((j) => j.agentId === "reconnHost").length, 1);
+  reconnOpts.queueError = undefined;
+  reconnOpts.queues = { reconnHost: { held: false, items: [{ sender: { kind: "user" }, held: false }] } };
+  await reconn.resumer.tick();
+  assert.deepEqual(reconn.sent, []);
+  assert.equal((await store.list()).filter((j) => j.agentId === "reconnHost").length, 0);
+
   // Transient error on a 0.19+ host holds the reservation instead of sending.
+  clock = START;
   const transientOpts: FakeOptions = { queueError: new Error("temporary queue failure") };
   const transient = await setup({ newHost: { provider: "claude" } }, transientOpts);
   await transient.resumer.onTurnEnded(turnEnded("newHost", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), transient.api);
-  await transient.resumer.tick();
+  clock = new Date("2026-10-06T06:02:00.000Z");
+  const transientLogged = mock.method(console, "error", () => {});
+  try {
+    await transient.resumer.tick();
+  } finally {
+    transientLogged.mock.restore();
+  }
   assert.deepEqual(transient.sent, []);
   assert.equal((await store.list()).filter((j) => j.agentId === "newHost").length, 1);
 
@@ -4533,7 +4560,7 @@ test("an in-flight old-provider stop never overwrites, schedules on, or retires 
   let codexJob: Awaited<ReturnType<typeof store.list>>[number] | undefined;
   await runPausedClaude("race1", async () => {
     agents.set("race1", { provider: "codex" });
-    await resumer.onTurnEnded(turnEnded("race1", "codex", failed(CODEX_LIMIT)), api);
+    await withDeadline(resumer.onTurnEnded(turnEnded("race1", "codex", failed(CODEX_LIMIT)), api), "race1 codex stop");
     codexJob = (await store.list()).find((j) => j.agentId === "race1");
     assert.equal(codexJob?.provider, "codex");
   });
@@ -4550,7 +4577,7 @@ test("an in-flight old-provider stop never overwrites, schedules on, or retires 
   let codexPending: Awaited<ReturnType<typeof store.list>>[number] | undefined;
   await runPausedClaude("raceApiPending", async () => {
     agents.set("raceApiPending", { provider: "codex" });
-    await resumer.onTurnEnded(turnEnded("raceApiPending", "codex", failed(CODEX_LIMIT)), api);
+    await withDeadline(resumer.onTurnEnded(turnEnded("raceApiPending", "codex", failed(CODEX_LIMIT)), api), "raceApiPending codex stop");
     codexPending = (await store.list()).find((j) => j.agentId === "raceApiPending");
     assert.equal(codexPending?.provider, "codex");
   });
@@ -4560,9 +4587,9 @@ test("an in-flight old-provider stop never overwrites, schedules on, or retires 
   let codexSent: Awaited<ReturnType<typeof store.list>>[number] | undefined;
   await runPausedClaude("raceApiSent", async () => {
     agents.set("raceApiSent", { provider: "codex" });
-    await resumer.onTurnEnded(turnEnded("raceApiSent", "codex", failed(CODEX_LIMIT)), api);
+    await withDeadline(resumer.onTurnEnded(turnEnded("raceApiSent", "codex", failed(CODEX_LIMIT)), api), "raceApiSent codex stop");
     clock = new Date("2026-10-06T06:02:00.000Z");
-    await resumer.tick();
+    await withDeadline(resumer.tick(), "raceApiSent tick");
     codexSent = (await store.list()).find((j) => j.agentId === "raceApiSent");
     assert.equal(codexSent?.provider, "codex");
     assert.equal(codexSent?.state, "sent");
@@ -5086,7 +5113,7 @@ test("a delayed stop that sees a provider switch never retires a replacement res
     await withDeadline(paused, "swRep pause");
     // Meanwhile a new user message + codex stop replaces r1 with r2, then the agent switches to claude.
     agents.set("swRep", { provider: "codex", lastUserMessageAt: "2026-10-06T02:10:00.000Z" });
-    await resumer.onTurnEnded(turnEnded("swRep", "codex", failed(CODEX_LIMIT)), api);
+    await withDeadline(resumer.onTurnEnded(turnEnded("swRep", "codex", failed(CODEX_LIMIT)), api), "swRep competing stop");
     r2 = (await store.list()).find((j) => j.agentId === "swRep");
     assert.ok(r2 && r2.id !== r1.id, "replacement reservation r2 was created");
     agents.set("swRep", { provider: "claude", lastUserMessageAt: "2026-10-06T02:10:00.000Z" });
@@ -5247,9 +5274,9 @@ test("a recovery turn that starts and finishes during usage inspection still hol
   let bodyFailed = false;
   try {
     const pin = await pinOf(store, "recMid");
-    assert.deepEqual(await resumer.resumeNow(api, "recMid", pin), { result: "busy" });
+    assert.deepEqual(await withDeadline(resumer.resumeNow(api, "recMid", pin), "recMid resumeNow 1"), { result: "busy" });
     // A second attempt before the in-flight turn-end finishes settling must ALSO wait.
-    assert.deepEqual(await resumer.resumeNow(api, "recMid", pin), { result: "busy" });
+    assert.deepEqual(await withDeadline(resumer.resumeNow(api, "recMid", pin), "recMid resumeNow 2"), { result: "busy" });
     assert.deepEqual(sent, [], "never sends a duplicate continue while recovery turn-end is still settling");
   } catch (error) {
     bodyFailed = true;
@@ -5389,26 +5416,61 @@ test("turn-end cleanup uses provider evidence from the timeline snapshot when re
   assert.deepEqual(await recorded(), ["teSw canceled/provider_changed"]);
 });
 
-test("plugin's own timeline precheck reopening a closed agent does not arm external startup-recovery grace", async () => {
-  let reopenCount = 0;
-  let onTimeline!: () => void;
+test("stale turn-end capturing an old timeline snapshot never erases a new provider's pending or sent row when refresh fails", async () => {
+  const opts: FakeOptions = {};
+  const { api, agents, resumer } = await setup({
+    stalePend: { provider: "codex" },
+    staleSent: { provider: "codex" },
+  }, opts);
+
+  // Create a pending codex row and a sent codex row (after switching away from claude).
+  await resumer.onTurnEnded(turnEnded("stalePend", "codex", failed(CODEX_LIMIT)), api);
+  const codexPending = (await store.list()).find((j) => j.agentId === "stalePend");
+  assert.equal(codexPending?.provider, "codex");
+
+  await resumer.onTurnEnded(turnEnded("staleSent", "codex", failed(CODEX_LIMIT)), api);
+  clock = new Date("2026-10-06T05:02:00.000Z");
+  await resumer.tick();
+  const codexSent = (await store.list()).find((j) => j.agentId === "staleSent");
+  assert.equal(codexSent?.provider, "codex");
+  assert.equal(codexSent?.state, "sent");
+
+  // Simulate delayed claude turn-end whose timeline snapshot was captured before the switch (provider: claude)
+  // and whose subsequent loadAgent() fails.
+  opts.timelineAgents = {
+    stalePend: { provider: "claude" },
+    staleSent: { provider: "claude" },
+  };
+  opts.refreshError = new Error("transient refresh error");
+  await resumer.onTurnEnded(turnEnded("stalePend", "claude", { kind: "completed" }, []), api);
+  await resumer.onTurnEnded(turnEnded("staleSent", "claude", { kind: "completed" }, []), api);
+  assert.deepEqual((await store.list()).find((j) => j.agentId === "stalePend"), codexPending, "stale claude snapshot must not cancel codex pending row");
+  assert.deepEqual((await store.list()).find((j) => j.agentId === "staleSent"), codexSent, "stale claude snapshot must not clear codex sent row");
+  assert.deepEqual((await recorded()).filter((line) => line.includes("provider_changed")), []);
+  void agents;
+});
+
+test("an external startup-recovery session opening during a timeline read still holds delivery", async () => {
+  let fireRecovery: (() => void) | null = null;
   const opts: FakeOptions = {
     resumeOnStartup: true,
     duringTimelineRead: async (agentId) => {
-      if (agentId === "closedPre") onTimeline?.();
+      if (agentId === "recTimeline" && fireRecovery) {
+        const run = fireRecovery;
+        fireRecovery = null;
+        run();
+      }
     },
   };
   const { api, resumer, sent } = await setup({
-    closedPre: { provider: "claude", status: "closed" },
+    recTimeline: { provider: "claude", status: "closed" },
   }, opts);
 
-  await resumer.onTurnEnded(turnEnded("closedPre", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
-  onTimeline = () => {
-    reopenCount += 1;
-    resumer.rememberSession({ agentId: "closedPre", provider: "claude", purpose: "interactive", reason: "resume", env: {} });
+  await resumer.onTurnEnded(turnEnded("recTimeline", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  fireRecovery = () => {
+    resumer.rememberSession({ agentId: "recTimeline", provider: "claude", purpose: "interactive", reason: "resume", env: {} });
   };
 
-  assert.deepEqual(await resumer.resumeNow(api, "closedPre", await pinOf(store, "closedPre")), { result: "sent" });
-  assert.ok(reopenCount > 0, "timeline precheck triggered the host reopen hook");
-  assert.deepEqual(sent, [{ agentId: "closedPre", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(await resumer.resumeNow(api, "recTimeline", await pinOf(store, "recTimeline")), { result: "busy" });
+  assert.deepEqual(sent, [], "external recovery open during timeline read must hold delivery instead of sending a duplicate");
 });

@@ -183,25 +183,34 @@ test("observeForDelivery synthesizes timeline timestamps, adopts fresher timelin
   assert.equal(unreadableObs.timelineUnavailable, true);
 });
 
-test("observeForDelivery falls back on hosts without queue support, holds on known-host reconnects, and fails closed on transient errors", async () => {
+test("observeForDelivery falls back on hosts without queue support and fails closed on 0.19+ reconnect or transient errors", async () => {
   const observer = createHostObserver();
 
-  // Older SDK without `.queue`
+  // Older SDK without `.queue` (Paseo 0.16–0.18.2)
   const noQueue = fakeApi({ omitQueue: true });
   assert.equal((await observer.observeForDelivery(noQueue.api, agent(), { resumeOnStartup: false })).queue, "empty");
 
-  // Unsupported-host error degrades to empty when never seen capable, and is NOT permanently cached across reconnects.
+  // RPC-level unsupported error degrades to empty without caching.
+  const unsupportedRpc = fakeApi({ queueError: new Error("unknown request") });
+  assert.equal((await observer.observeForDelivery(unsupportedRpc.api, agent(), { resumeOnStartup: false })).queue, "empty");
+
+  // Paseo 0.19+ client-side negotiation error ("Update the host...") during reconnect fails closed as pending
+  // even on the very first attempt, and recovers on the next check once server info arrives.
   const reconnectingOpts: FakeHostOptions = {
     queueError: new Error("Update the host to view or manage an agent's message queue."),
   };
   const reconnecting = fakeApi(reconnectingOpts);
-  assert.equal((await observer.observeForDelivery(reconnecting.api, agent(), { resumeOnStartup: false })).queue, "empty");
+  assert.equal(
+    (await observer.observeForDelivery(reconnecting.api, agent(), { resumeOnStartup: false })).queue,
+    "pending",
+    "reconnect negotiation error on a 0.19+ SDK holds delivery even before any queue read has succeeded",
+  );
   reconnectingOpts.queueError = undefined;
   reconnectingOpts.queue = { held: false, items: [{ sender: { kind: "user" } }] };
   assert.equal((await observer.observeForDelivery(reconnecting.api, agent(), { resumeOnStartup: false })).queue, "user_message");
   assert.equal(reconnecting.queueCalls(), 2, "reconnect recovery re-enables queue checks on the same API instance");
 
-  // Once an API instance has proven queue-capable, a subsequent reconnect upgrade error fails closed as pending.
+  // Subsequent reconnect on the same API also fails closed as pending.
   reconnectingOpts.queueError = new Error("Update the host to view or manage an agent's message queue.");
   assert.equal(
     (await observer.observeForDelivery(reconnecting.api, agent(), { resumeOnStartup: false })).queue,
@@ -266,13 +275,14 @@ test("external interactive session resume arms provider-scoped startup-recovery 
   endSecond();
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "claude" }), { resumeOnStartup: true })).recovering, false);
 
-  // Plugin's own timeline precheck reopening a closed agent does not arm external recovery grace.
-  const reopenOnTimeline = fakeApi({
+  // An external interactive resume arriving during a timeline read MUST arm startup-recovery grace
+  // (never suppressed, because Paseo's open hook cannot distinguish a concurrent restart recovery).
+  const recoveryDuringTimeline = fakeApi({
     onTimelineRead: () => {
       observer.onSessionOpened({ agentId: "a1", provider: "claude", purpose: "interactive", reason: "resume", env: {} });
     },
   });
-  assert.equal((await observer.observeForDelivery(reopenOnTimeline.api, agent({ provider: "claude", status: "closed" }), { resumeOnStartup: true })).recovering, false);
+  assert.equal((await observer.observeForDelivery(recoveryDuringTimeline.api, agent({ provider: "claude", status: "closed" }), { resumeOnStartup: true })).recovering, true);
 
   // External interactive resume arms grace for its provider while resumeOnStartup is enabled.
   observer.onSessionOpened({
@@ -285,14 +295,6 @@ test("external interactive session resume arms provider-scoped startup-recovery 
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: false })).recovering, false);
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "codex" }), { resumeOnStartup: true })).recovering, true);
   assert.equal((await observer.observeForDelivery(api, agent({ provider: "claude" }), { resumeOnStartup: true })).recovering, false);
-
-  // An internal timeline read while external grace is already armed preserves that external grace.
-  const reopenWhileArmed = fakeApi({
-    onTimelineRead: () => {
-      observer.onSessionOpened({ agentId: "a1", provider: "codex", purpose: "interactive", reason: "resume", env: { CODEX_ACCESS_TOKEN: "codex-tok" } });
-    },
-  });
-  assert.equal((await observer.observeForDelivery(reopenWhileArmed.api, agent({ provider: "codex" }), { resumeOnStartup: true })).recovering, true);
 
   // Stale events from another provider never clear the active provider's grace or read its launch.
   observer.onTurnStarted("a1", "claude");
