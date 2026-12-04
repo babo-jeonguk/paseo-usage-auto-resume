@@ -61,7 +61,7 @@ export default function contribute(server: PluginServerContext) {
     promptSettings.subscribe(() => void resumer.reconcileOverload().catch(report)),
     server.addHook("agent.turn.before", async (event, { paseo }) => {
       void resumer.attach(paseo);
-      void resumer.onTurnStarted(event.agent.id, paseo).catch(report);
+      void resumer.onTurnStarted(event.agent.id, paseo, event.agent.provider).catch(report);
     }),
     server.addHook("agent.turn.after", async (event, { paseo }) => {
       void resumer.attach(paseo);
@@ -73,7 +73,10 @@ export default function contribute(server: PluginServerContext) {
     }),
     server.addHook("agent.permission.before", async (_event, { paseo }) => void resumer.attach(paseo)),
     server.addHook("agent.create.after", async (_event, { paseo }) => void resumer.attach(paseo)),
-    server.addHook("agent.close.after", async (_event, { paseo }) => void resumer.attach(paseo)),
+    server.addHook("agent.close.after", async (event, { paseo }) => {
+      void resumer.attach(paseo);
+      resumer.onAgentClosed(event.agent.id);
+    }),
   ];
   // Live updates: a subscription is told the revision after a store write, then refetches.
   server.handle(changesSubscription, (_input, { paseo, push, signal }) => {

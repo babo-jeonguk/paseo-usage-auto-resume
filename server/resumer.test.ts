@@ -74,6 +74,16 @@ async function recorded(): Promise<string[]> {
 interface FakeOptions {
   readSubscription?: SubscriptionReader;
   timelines?: Record<string, AgentTimelineItem[]>;
+  /** Full timeline entries with optional timestamps (overrides `timelines` / `turnTimelines` for that agent). */
+  timelineEntries?: Record<string, Array<{ item: AgentTimelineItem; seqStart?: number; timestamp?: string }>>;
+  /** Per-agent Paseo 0.19 host queue state (mutable after setup). */
+  queues?: Record<string, { held?: boolean; items: Array<{ id?: string; sender?: { kind: string }; held?: boolean; state?: string; providerSwitch?: unknown }> }>;
+  /** Thrown by `queue.list()`. Mutable after setup. */
+  queueError?: Error;
+  /** Runs while an agent's queue is being read. */
+  duringQueueRead?: (agentId: string) => Promise<void>;
+  /** Paseo's `resumeOnStartup` daemon config flag. */
+  resumeOnStartup?: boolean;
   /** How reading an agent's timeline fails: an error page, or a rejected request. */
   timelineFailure?: "page" | "throw";
   backgroundAgents?: string[];
@@ -156,12 +166,25 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
             if (options.timelineError) throw options.timelineError;
             if (options.timelineFailure === "throw") throw new Error("timeline unavailable");
             if (options.timelineFailure === "page") return { error: "timeline unavailable", entries: [] };
+            const rich = options.timelineEntries?.[agentId];
             return {
               error: null,
-              entries: (turnTimelines.get(agentId) ?? options.timelines?.[agentId] ?? []).map((item, seqStart) => ({ item, seqStart })),
+              entries: rich
+                ? rich.map((entry, idx) => ({ item: entry.item, seqStart: entry.seqStart ?? idx, ...(entry.timestamp ? { timestamp: entry.timestamp } : {}) }))
+                : (turnTimelines.get(agentId) ?? options.timelines?.[agentId] ?? []).map((item, seqStart) => ({ item, seqStart })),
             };
           },
         },
+        ...(options.queues || options.queueError || options.duringQueueRead ? {
+          queue: {
+            list: async () => {
+              await options.duringQueueRead?.(agentId);
+              if (options.queueError) throw options.queueError;
+              const entry = options.queues?.[agentId];
+              return { held: entry?.held ?? false, items: entry?.items ?? [] };
+            },
+          },
+        } : {}),
       }),
       create: () => {
         throw new Error("auto-resume must never create agents");
@@ -182,6 +205,7 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
       get: async () => ({
         requestId: "r",
         config: {
+          ...(options.resumeOnStartup !== undefined ? { resumeOnStartup: options.resumeOnStartup } : {}),
           providers: {
             "claude-main": {
               extends: "claude",
@@ -4198,4 +4222,224 @@ test("delivery checks Labs after the final provider-settings read before claimin
   assert.deepEqual(await resumer.resumeNow(api, "o1", await pinOf(store, "o1")), { result: "canceled", reason: "overload_off" });
   assert.deepEqual(sent, []);
   assert.deepEqual(await recorded(), ["o1 canceled/overload_off (manual)"]);
+});
+
+test("due-time delivery cancels as new_message when timeline has a newer user_message than a stale crash snapshot", async () => {
+  const { api, resumer, sent } = await setup({
+    c1: { provider: "claude", lastUserMessageAt: "2026-10-06T02:00:00.000Z" },
+  }, {
+    timelineEntries: {
+      c1: [
+        { seqStart: 1, timestamp: "2026-10-06T02:00:00.000Z", item: { type: "user_message", text: "first" } },
+        { seqStart: 2, timestamp: "2026-10-06T02:00:10.000Z", item: { type: "assistant_message", text: CLAUDE_LIMIT } },
+      ],
+    },
+  });
+
+  await resumer.onTurnEnded(turnEnded("c1", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  assert.equal((await store.list()).length, 1);
+
+  // Simulate Paseo 0.19 crash after a new user message was committed to SQLite timeline
+  // while agents/<id>.json still kept the older lastUserMessageAt.
+  const freshEntries = [
+    { seqStart: 1, timestamp: "2026-10-06T02:00:00.000Z", item: { type: "user_message" as const, text: "first" } },
+    { seqStart: 2, timestamp: "2026-10-06T02:00:10.000Z", item: { type: "assistant_message" as const, text: CLAUDE_LIMIT } },
+    { seqStart: 3, timestamp: "2026-10-06T02:05:00.000Z", item: { type: "user_message" as const, text: "Keep working while the daemon stops." } },
+  ];
+  const { resumer: restarted, sent: restartedSent } = await setup({
+    c1: { provider: "claude", status: "closed", lastUserMessageAt: "2026-10-06T02:00:00.000Z" },
+  }, {
+    timelineEntries: { c1: freshEntries },
+  });
+  clock = new Date("2026-10-06T06:02:00.000Z");
+  await restarted.tick();
+
+  assert.deepEqual(sent, []);
+  assert.deepEqual(restartedSent, []);
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(await recorded(), ["c1 canceled/new_message"]);
+});
+
+test("startup recovery grace holds due delivery after an external interactive resume until turn activity, close, or timeout", async () => {
+  const { api, resumer, sent } = await setup({
+    r1: { provider: "claude", status: "idle" },
+  }, {
+    resumeOnStartup: true,
+  });
+
+  await resumer.onTurnEnded(turnEnded("r1", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  clock = new Date("2026-10-06T06:02:00.000Z");
+
+  // External Paseo restartRecovery reopens the session while agent snapshot still reads idle.
+  resumer.rememberSession({ agentId: "r1", purpose: "interactive", reason: "resume", env: {} });
+  await resumer.tick();
+  assert.deepEqual(sent, [], "tick waits while startup recovery is starting the turn");
+  assert.equal((await store.list()).length, 1);
+  assert.deepEqual(await resumer.resumeNow(api, "r1", await pinOf(store, "r1")), { result: "busy" });
+
+  // Once the agent closes (or grace expires with no turn), recovery grace clears and delivery proceeds.
+  resumer.onAgentClosed("r1");
+  await resumer.tick();
+  assert.deepEqual(sent, [{ agentId: "r1", text: CONTINUE_PROMPT }]);
+});
+
+test("plugin's own send reopening a closed agent does not arm startup recovery grace", async () => {
+  let reopenHookRan = false;
+  const { api, resumer, sent } = await setup({
+    r2: { provider: "claude", status: "closed" },
+  }, {
+    resumeOnStartup: true,
+  });
+  await resumer.onTurnEnded(turnEnded("r2", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  overrideSend(api, async (text, original) => {
+    reopenHookRan = true;
+    resumer.rememberSession({ agentId: "r2", purpose: "interactive", reason: "resume", env: {} });
+    return original(text);
+  });
+
+  clock = new Date("2026-10-06T06:02:00.000Z");
+  await resumer.tick();
+  assert.equal(reopenHookRan, true);
+  assert.deepEqual(sent, [{ agentId: "r2", text: CONTINUE_PROMPT }]);
+
+  // A subsequent limit stop and due tick is not blocked by our own earlier reopen.
+  await resumer.onTurnEnded(turnEnded("r2", "claude", { kind: "completed" }, claudeNotice("You've hit your limit · resets 5pm (Asia/Seoul)")), api);
+  clock = new Date("2026-10-06T08:02:00.000Z");
+  await resumer.tick();
+  assert.equal(sent.length, 2);
+});
+
+test("host message queue gate cancels on user messages and provider switches, and waits on non-user or held queues", async () => {
+  const queues: NonNullable<FakeOptions["queues"]> = {};
+  const { api, resumer, sent, usageReads } = await setup({
+    qSwitch: { provider: "claude" },
+    qUser: { provider: "claude" },
+    qUserHeld: { provider: "claude" },
+    qNotify: { provider: "claude" },
+    qHeldNotify: { provider: "claude" },
+  }, {
+    queues,
+    usage: [{ providerId: "claude", displayName: `Claude (${MAIN_EMAIL})`, windows: [{ id: "5h", usedPct: 10 }] }],
+  });
+
+  for (const id of ["qSwitch", "qUser", "qUserHeld", "qNotify", "qHeldNotify"]) {
+    await resumer.onTurnEnded(turnEnded(id, "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  }
+  queues.qSwitch = { held: false, items: [{ sender: { kind: "user" }, providerSwitch: { provider: "codex" } }] };
+  queues.qUser = { held: false, items: [{ sender: { kind: "user" }, held: false }] };
+  queues.qUserHeld = { held: true, items: [{ sender: { kind: "user" }, held: true }] };
+  queues.qNotify = { held: false, items: [{ sender: { kind: "agent_notification" }, held: false }] };
+  queues.qHeldNotify = { held: true, items: [{ sender: { kind: "agent_message" }, held: true }] };
+
+  const usageBefore = usageReads();
+  clock = new Date("2026-10-06T06:02:00.000Z");
+  await resumer.tick();
+
+  assert.equal(sent.length, 0);
+  assert.equal(usageReads(), usageBefore, "queued gates decide before reading usage");
+  assert.deepEqual((await store.list()).map((j) => j.agentId).sort(), ["qHeldNotify", "qNotify"]);
+  assert.deepEqual(await resumer.resumeNow(api, "qNotify", await pinOf(store, "qNotify")), { result: "busy" });
+  assert.deepEqual(await resumer.resumeNow(api, "qHeldNotify", await pinOf(store, "qHeldNotify")), { result: "busy" });
+  assert.deepEqual(await recorded(), [
+    "qSwitch canceled/provider_changed",
+    "qUser canceled/new_message",
+    "qUserHeld canceled/new_message",
+  ]);
+
+  // Once the non-user queue clears, delivery proceeds.
+  queues.qNotify = { held: false, items: [] };
+  queues.qHeldNotify = { held: false, items: [] };
+  await resumer.tick();
+  assert.deepEqual(sent.map((entry) => entry.agentId).sort(), ["qHeldNotify", "qNotify"]);
+});
+
+test("host queue added during usage lookup is caught on the pre-claim recheck", async () => {
+  const queues: NonNullable<FakeOptions["queues"]> = { qRace: { held: false, items: [] } };
+  const { api, resumer, sent } = await setup({
+    qRace: { provider: "claude" },
+  }, {
+    queues,
+    usage: [{ providerId: "claude", displayName: `Claude (${MAIN_EMAIL})`, windows: [{ id: "5h", usedPct: 10 }] }],
+    duringListUsage: async () => {
+      queues.qRace = { held: true, items: [{ sender: { kind: "user" }, held: true }] };
+    },
+  });
+
+  await resumer.onTurnEnded(turnEnded("qRace", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  clock = new Date("2026-10-06T06:02:00.000Z");
+  await resumer.tick();
+
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(await recorded(), ["qRace canceled/new_message"]);
+});
+
+test("queue check degrades cleanly on pre-0.19 hosts and fails closed on transient 0.19 queue errors", async () => {
+  const opts: FakeOptions = {
+    queueError: new Error("Update the host to view or manage an agent's message queue."),
+  };
+  const { api, resumer, sent } = await setup({
+    oldHost: { provider: "claude" },
+  }, opts);
+
+  await resumer.onTurnEnded(turnEnded("oldHost", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  clock = new Date("2026-10-06T06:02:00.000Z");
+  await resumer.tick();
+  assert.deepEqual(sent, [{ agentId: "oldHost", text: CONTINUE_PROMPT }]);
+
+  // Transient error on a 0.19+ host holds the reservation instead of sending.
+  const transientOpts: FakeOptions = { queueError: new Error("temporary queue failure") };
+  const transient = await setup({ newHost: { provider: "claude" } }, transientOpts);
+  await transient.resumer.onTurnEnded(turnEnded("newHost", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), transient.api);
+  await transient.resumer.tick();
+  assert.deepEqual(transient.sent, []);
+  assert.equal((await store.list()).filter((j) => j.agentId === "newHost").length, 1);
+
+  // Connection-closed error stops the tick cleanly without canceling.
+  transientOpts.queueError = new Error("Daemon client closed");
+  await transient.resumer.tick();
+  assert.equal(transient.sent.length, 0);
+  assert.equal((await store.list()).filter((j) => j.agentId === "newHost").length, 1);
+});
+
+test("stale turn-end after a provider switch neither schedules on the new provider nor cancels the new provider's reservation", async () => {
+  const { api, agents, resumer, sent } = await setup({
+    sw1: { provider: "claude" },
+    sw2: { provider: "claude" },
+  });
+
+  // Case 1: claude hits a limit, but by the time onTurnEnded refreshes the agent it switched to codex.
+  agents.set("sw1", { provider: "codex" });
+  await resumer.onTurnEnded(turnEnded("sw1", "claude", failed("You've hit your 5-hour limit · resets 3pm (Asia/Seoul)")), api);
+  assert.deepEqual((await store.list()).filter((j) => j.agentId === "sw1"), []);
+
+  // Case 2: sw2 already had a claude reservation, switched to codex, and codex scheduled its own reservation;
+  // a late claude turn-end (completed or failed) must leave codex's reservation intact.
+  agents.set("sw2", { provider: "codex" });
+  await resumer.onTurnEnded(turnEnded("sw2", "codex", failed(CODEX_LIMIT)), api);
+  const codexJob = (await store.list()).find((j) => j.agentId === "sw2");
+  assert.equal(codexJob?.provider, "codex");
+
+  await resumer.onTurnEnded(turnEnded("sw2", "claude", { kind: "completed" }, []), api);
+  await resumer.onTurnEnded(turnEnded("sw2", "claude", failed("You've hit your 5-hour limit · resets 3pm (Asia/Seoul)")), api);
+  assert.deepEqual((await store.list()).find((j) => j.agentId === "sw2"), codexJob);
+  assert.deepEqual(sent, []);
+
+  // Case 3: sw3 has a pending claude reservation, switches to codex, and a stale claude turn-end arrives ->
+  // old claude reservation is canceled as provider_changed and no codex reservation is scheduled.
+  agents.set("sw3", { provider: "claude" });
+  await resumer.onTurnEnded(turnEnded("sw3", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "sw3")?.provider, "claude");
+  agents.set("sw3", { provider: "codex" });
+  await resumer.onTurnEnded(turnEnded("sw3", "claude", failed("You've hit your 5-hour limit · resets 4pm (Asia/Seoul)")), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "sw3"), undefined);
+  assert.deepEqual(await recorded(), ["sw3 canceled/provider_changed"]);
+
+  // Case 4: turn start on the new provider clears an old provider's pending reservation as provider_changed.
+  agents.set("sw4", { provider: "claude" });
+  await resumer.onTurnEnded(turnEnded("sw4", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  agents.set("sw4", { provider: "codex" });
+  await resumer.onTurnStarted("sw4", api, "codex");
+  assert.equal((await store.list()).find((j) => j.agentId === "sw4"), undefined);
+  assert.deepEqual(await recorded(), ["sw3 canceled/provider_changed", "sw4 canceled/provider_changed"]);
 });

@@ -17,13 +17,13 @@ import { continuePrompt, DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
+import { createHostObserver, laterTimestamp, type TimelineTail } from "./observation";
 
 /** Kept for callers that compare against the built-in prompt; sends go through `continuePrompt`. */
 export const CONTINUE_PROMPT = DEFAULT_CONTINUE_PROMPT;
 
 /** Startup scan looks at agents active this recently; older stops are left to the user. */
 const SCAN_WINDOW_MS = 12 * 3_600_000;
-const TAIL_TIMELINE_ITEMS = 20;
 
 export type ResumerApi = Pick<PaseoApi, "agents" | "config" | "providers" | "workspaces">;
 type TurnEnded = PluginHookEvents["agent.turn.after"];
@@ -125,6 +125,7 @@ export function createResumer(options: {
   const { store } = options;
   const history: HistoryStore = options.history ?? { list: async () => [], append: async () => {} };
   const now = options.now ?? (() => new Date());
+  const observer = createHostObserver({ now });
   const readSettings = options.readSettings ?? (async () => DEFAULT_PROVIDER_SETTINGS);
   const readResumeSettings = async (): Promise<ResumeSettings | null> => {
     try { return await (options.readResumeSettings?.() ?? DEFAULT_RESUME_SETTINGS); }
@@ -172,9 +173,15 @@ export function createResumer(options: {
   const verifiedLaunch = (check: SubscriptionCheck, launch: LaunchContext | undefined) => check.identity ? launch : undefined;
 
   // Only the fields read here, so the request type can grow across Paseo versions.
-  function rememberSession(request: Pick<PluginSessionOpenRequest, "agentId" | "purpose" | "env"> & { labels?: PluginSessionOpenRequest["labels"] | null }): void {
+  function rememberSession(
+    request: Pick<PluginSessionOpenRequest, "agentId" | "purpose" | "env">
+      & { reason?: PluginSessionOpenRequest["reason"]; labels?: PluginSessionOpenRequest["labels"] | null },
+  ): void {
     // A subagent's session belongs to its parent; nothing here is resumed on its own.
-    if (request.purpose === "interactive" && !isSubagent(request)) launches.set(request.agentId, { context: captureLaunch(request), tokens: captureTokens(request) });
+    if (request.purpose === "interactive" && !isSubagent(request)) {
+      launches.set(request.agentId, { context: captureLaunch(request), tokens: captureTokens(request) });
+      observer.noteSessionOpened(request);
+    }
   }
 
   async function loadAgent(api: ResumerApi, agentId: string): Promise<PaseoAgent | null> {
@@ -190,6 +197,7 @@ export function createResumer(options: {
   async function onTurnEnded(event: TurnEnded, api: ResumerApi): Promise<void> {
     try {
       const { outcome } = event;
+      observer.clearRecovery(event.agent.id);
       // A subagent is the parent's to resume, so its turn end is not inspected: with no row, or a
       // claim left sending, nothing is read or planned. A legacy row is still settled below.
       const subagent = isSubagent(event.agent);
@@ -201,15 +209,16 @@ export function createResumer(options: {
       const observedAt = now();
       let stop = null;
       let overloaded = false;
+      let timeline: TimelineTail | null = null;
       if (outcome.kind !== "canceled") {
         // The event carries an empty timeline, so the agent's own tail is read instead.
-        const timeline = await timelineTail(api, event.agent.id);
-        stop = detectLimitStop(outcome, timeline, observedAt);
-        if (!stop) overloaded = await isOverloadStop(api, event, timeline);
+        timeline = await observer.readTimeline(api, event.agent.id);
+        stop = detectLimitStop(outcome, timeline.items, observedAt);
+        if (!stop) overloaded = await isOverloadStop(api, event, timeline.items);
       }
       const kind = turnEventOf(outcome.kind, !!stop, overloaded);
       await onTurn(api, event.agent.id, kind, stop || overloaded ? { resetAt: stop?.resetAt ?? null, observedAt } : undefined,
-        subagent ? { subagent, seenRow } : undefined);
+        subagent ? { subagent, seenRow } : undefined, event.agent.provider, timeline ? timeline.lastUserMessageAt : undefined);
     } catch (error) {
       // A daemon stopping mid-turn decides nothing here; the same turn may be seen after a restart.
       if (isConnectionClosed(error)) return log("turn end stopped: the daemon connection closed");
@@ -235,8 +244,9 @@ export function createResumer(options: {
     }
   }
 
-  function onTurnStarted(agentId: string, api: ResumerApi): Promise<void> {
-    return onTurn(api, agentId, "started").catch((error) => {
+  function onTurnStarted(agentId: string, api: ResumerApi, eventProvider?: string): Promise<void> {
+    observer.clearRecovery(agentId);
+    return onTurn(api, agentId, "started", undefined, undefined, eventProvider).catch((error) => {
       if (isConnectionClosed(error)) return log(`turn start of ${agentId} stopped: the daemon connection closed`);
       throw error;
     });
@@ -253,6 +263,8 @@ export function createResumer(options: {
     event: TurnEvent,
     stop?: { resetAt: Date | null; observedAt: Date },
     options?: { subagent: boolean; seenRow: ResumeJob | null },
+    eventProvider?: string,
+    timelineUserMessageAt?: string | null,
   ): Promise<void> {
     // A legacy subagent's turn end acts on the row it saw before reading the timeline, so a
     // replacement stored meanwhile is not taken for it.
@@ -265,7 +277,12 @@ export function createResumer(options: {
         return null;
       })
       : null;
-    const action = turnAction(row, agent, event);
+    // A timeline read confirms what the snapshot may not have written yet; without one the
+    // snapshot itself decides.
+    const lastUserMessageAt = timelineUserMessageAt === undefined
+      ? undefined
+      : laterTimestamp(agent?.lastUserMessageAt, timelineUserMessageAt);
+    const action = turnAction(row, { agent, lastUserMessageAt, eventProvider }, event);
     // A reservation that replaced the one read is not this event's.
     const stillSeen = (current: ResumeJob | null, state: ResumeJob["state"]) => !!current && !!row && current.id === row.id && current.state === state;
     if (action.cancel) await retire(agentId, (current) => stillSeen(current, "pending"), action.cancel);
@@ -277,7 +294,7 @@ export function createResumer(options: {
     if (!action.schedules || !agent || !stop) return;
     const settings = await readSettings();
     const source = settings && (await resumableSource(api, agent.provider, settings));
-    if (source) await schedule(api, agent, source, stop.resetAt, stop.observedAt, { onlyIfNone: false, overload: event === "overload" });
+    if (source) await schedule(api, agent, source, stop.resetAt, stop.observedAt, { onlyIfNone: false, overload: event === "overload" }, timelineUserMessageAt);
   }
 
   async function schedule(
@@ -287,6 +304,7 @@ export function createResumer(options: {
     stated: Date | null,
     observedAt: Date,
     options: { onlyIfNone: boolean; overload?: boolean },
+    timelineUserMessageAt?: string | null,
   ): Promise<void> {
     // Only a parent agent's stops are resumed; a subagent's reservation is never planned.
     if (isSubagent(agent)) return;
@@ -317,7 +335,7 @@ export function createResumer(options: {
     if (options.overload && !(await overloadRetry())) return;
     const stop = {
       id: randomUUID(),
-      agentId: agent.id, provider: agent.provider, plan, at: options.overload ? observedAt : at, baseline: agent.lastUserMessageAt ?? null,
+      agentId: agent.id, provider: agent.provider, plan, at: options.overload ? observedAt : at, baseline: laterTimestamp(agent.lastUserMessageAt, timelineUserMessageAt),
       identity: check.identity, model: subscriptionModel(agent), launch, background,
     };
     // Assigned inside the callback, which TypeScript does not follow.
@@ -364,24 +382,6 @@ export function createResumer(options: {
     }
   }
 
-  /** The agent's latest timeline items, oldest first; none, and a log line, when they cannot be read. */
-  async function timelineTail(api: ResumerApi, agentId: string): Promise<AgentTimelineItem[]> {
-    let page;
-    try {
-      page = await api.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: TAIL_TIMELINE_ITEMS });
-    } catch (error) {
-      // A timeline this one agent cannot supply counts as empty; a closed connection is not
-      // about the agent at all, so the scan or turn end stops there.
-      throwIfConnectionClosed(error);
-      page = { error: String(error), entries: [] };
-    }
-    if (page.error) {
-      console.error(`[usage-auto-resume] could not read the timeline of ${agentId}`, page.error);
-      return [];
-    }
-    return [...page.entries].sort((left, right) => left.seqStart - right.seqStart).map((entry) => entry.item);
-  }
-
   /**
    * Finds agents that a limit stopped while this plugin was not running (before install, or
    * during a reload), whose turn_ended was therefore never seen. Codex failures leave the
@@ -412,12 +412,15 @@ export function createResumer(options: {
       if (!settings.resumeBackground && (await isBackground(api, agent))) continue;
       const observedAt = new Date(agent.updatedAt);
       let stop = null;
+      let timelineUserMessageAt: string | null = null;
       if (agent.status === "error" && agent.lastError) {
         stop = detectLimitStop({ kind: "failed", error: { message: agent.lastError } }, [], observedAt);
       } else if (source === "claude" || source === "antigravity") {
-        stop = detectLimitStop({ kind: "completed" }, await timelineTail(api, agent.id), observedAt);
+        const timeline = await observer.readTimeline(api, agent.id);
+        timelineUserMessageAt = timeline.lastUserMessageAt;
+        stop = detectLimitStop({ kind: "completed" }, timeline.items, observedAt);
       }
-      if (stop) await schedule(api, agent, source, stop.resetAt, observedAt, { onlyIfNone: true });
+      if (stop) await schedule(api, agent, source, stop.resetAt, observedAt, { onlyIfNone: true }, timelineUserMessageAt);
     }
   }
 
@@ -456,7 +459,13 @@ export function createResumer(options: {
   /** An archived agent's reservation goes with it; a continue already sent is cleared quietly. */
   async function forget(agentId: string): Promise<void> {
     launches.delete(agentId);
+    observer.clearRecovery(agentId);
     await retire(agentId, (job) => job.state === "pending", canceled("archived", "agent was archived"), { clearOthers: true });
+  }
+
+  /** A closed agent's session is gone, and any startup recovery grace with it. */
+  function onAgentClosed(agentId: string): void {
+    observer.clearRecovery(agentId);
   }
 
   /**
@@ -513,6 +522,7 @@ export function createResumer(options: {
       settings: ProviderSettings,
       source: UsageSource,
       title: string | null,
+      resumeOnStartup: boolean,
     ): Promise<Delivery | PaseoAgent> => {
       // A subagent is the parent's to resume: a reservation made before this check ends here, ahead
       // of the background switch and every other check, like an agent that is gone.
@@ -522,7 +532,13 @@ export function createResumer(options: {
       if (!settings.resumeBackground && (job.background === true || (agent && (await isBackground(api, agent))))) {
         return cancel({ ...backgroundOff(), title });
       }
-      const gate = agentGate(job, agent, mode, source);
+      // Checks that cancel ahead of the message gate need neither the timeline nor the queue.
+      const observation = agent
+        ? agent.archivedAt || agent.provider !== job.provider
+          ? { agent, lastUserMessageAt: agent.lastUserMessageAt ?? null, queue: "empty" as const, recovering: false }
+          : await observer.observeForDelivery(api, agent, { resumeOnStartup })
+        : null;
+      const gate = agentGate(job, observation, mode, source);
       if (gate) return gated(gate, title);
       // agentGate returned null, which it only does for an agent it found.
       return agent!;
@@ -532,11 +548,13 @@ export function createResumer(options: {
     if (labs) return labs;
     const settings = await checkProvider(null);
     if ("result" in settings) return settings;
-    const source = cliFor((await api.config.get()).config, job.provider);
+    const { config } = await api.config.get();
+    const resumeOnStartup = config.resumeOnStartup === true;
+    const source = cliFor(config, job.provider);
     if (!source) return cancel(canceled("unsupported_cli", `${job.provider} no longer runs Claude, Codex, Antigravity, or OpenCode`));
     const preAgent = await loadAgent(api, job.agentId);
     const title = preAgent && titleOf(preAgent);
-    const agent = await checkAgent(preAgent, settings, source, title);
+    const agent = await checkAgent(preAgent, settings, source, title, resumeOnStartup);
     if ("result" in agent) return agent;
     const session = launchOf(job.agentId, job.launch);
     const check = await inspect(api, agent, source, at, session);
@@ -567,7 +585,7 @@ export function createResumer(options: {
     const latestTitle = (latestAgent && titleOf(latestAgent)) ?? title;
     const currentSettings = await checkProvider(latestTitle);
     if ("result" in currentSettings) return currentSettings;
-    const rechecked = await checkAgent(latestAgent, currentSettings, source, latestTitle);
+    const rechecked = await checkAgent(latestAgent, currentSettings, source, latestTitle, resumeOnStartup);
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
@@ -591,6 +609,8 @@ export function createResumer(options: {
     // failure here must not leave the claim behind, so it falls back to the built-in prompt.
     const custom = (await readResumeSettings())?.continuePrompt ?? null;
     try {
+      // Paseo reopens a closed agent by sending, and the open hook must not arm startup recovery.
+      observer.markSending(job.agentId, true);
       // A turn that starts after the last check is steered, not replaced, where the provider can.
       await api.agents.ref(job.agentId).send(continuePrompt({ custom, note, kind: job.kind }), { activeTurnBehavior: "steer" });
     } catch (error) {
@@ -601,6 +621,8 @@ export function createResumer(options: {
       console.error(`[usage-auto-resume] could not continue ${job.agentId}`, String(error));
       await record(job, { outcome: "send_failed", title: latestTitle, trigger });
       return { result: "send_failed" };
+    } finally {
+      observer.markSending(job.agentId, false);
     }
     // The sent row stays until the agent's next turn ends, which clears it without a report. The
     // note went with the continue, so the user's text is not kept any longer.
@@ -893,6 +915,7 @@ export function createResumer(options: {
     onTurnEnded,
     onTurnStarted,
     forget,
+    onAgentClosed,
     tick,
     recover,
     scan,
