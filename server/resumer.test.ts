@@ -750,6 +750,71 @@ test("a limit whose agent switches provider while the stop is being planned plan
   assert.deepEqual(await store.list(), []);
 });
 
+test("a stop that finds API billing after its agent switched provider leaves the new provider's reservation", async () => {
+  // Paseo 0.19 switches a conversation's provider under the same agent ID, here while the Codex
+  // stop's account is read; the Claude turn has meanwhile stopped at its own limit.
+  let armed = false;
+  let live: Map<string, Partial<PaseoAgent>> | undefined;
+  const claudeRow = {
+    id: "c1", agentId: "a1", provider: "claude", resetAt: null, dueAt: "2026-10-06T06:02:00.000Z", baseline: "2026-10-06T03:00:01.000Z",
+    stoppedAt: "2026-10-06T03:00:02.000Z", attempts: 0, retries: 0, state: "pending" as const, enabled: true,
+  };
+  const { api, resumer, agents } = await setup({ a1: { provider: "codex" } }, {
+    readSubscription: async () => {
+      if (armed) {
+        armed = false;
+        live!.set("a1", { provider: "claude", lastUserMessageAt: "2026-10-06T03:00:01.000Z" });
+        await store.update("a1", () => claudeRow);
+      }
+      return { auth: "api", status: "unknown" };
+    },
+  });
+  live = agents;
+  armed = true;
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  assert.deepEqual((await store.list()).map((job) => job.id), ["c1"]);
+  assert.deepEqual(await recorded(), []);
+});
+
+test("a stop on the provider the agent switched to does not count what the previous provider's reservation did", async () => {
+  // Paseo 0.19 switches a conversation's provider under the same agent ID. A Codex continue was sent,
+  // and the agent then moved to Claude, whose first turn stops at its limit.
+  const { api, sent, resumer, agents } = await setup({ a1: { provider: "codex" } });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  advance(3 * 60 * MINUTE);
+  await resumer.tick();
+  assert.equal(sent.length, 1);
+  agents.set("a1", { provider: "claude" });
+  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  const [job] = await store.list();
+  assert.deepEqual([job?.provider, job?.state, job?.attempts], ["claude", "pending", 0]);
+});
+
+test("a stop on the provider the agent switched to replaces the reservation it left", async () => {
+  const { api, resumer, agents } = await setup({ a1: { provider: "codex" } });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  agents.set("a1", { provider: "claude" });
+  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  const [job] = await store.list();
+  assert.deepEqual([job?.provider, job?.state, job?.attempts], ["claude", "pending", 0]);
+  assert.deepEqual(await recorded(), ["a1 canceled/provider_changed"]);
+});
+
+test("a provider switch during the due-time timeline read still cancels before the claim", async () => {
+  let armed = false;
+  const { api, sent, resumer, agents } = await setup({ a1: { provider: "codex" } }, {
+    duringTimelineRead: async () => {
+      if (!armed) return;
+      armed = false;
+      agents.set("a1", { provider: "claude" });
+    },
+  });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  armed = true;
+  assert.deepEqual(await resumer.resumeNow(api, "a1", await pinOf(store, "a1", "2026-10-06T05:02:00.000Z")), { result: "canceled", reason: "provider_changed" });
+  assert.deepEqual(sent, []);
+});
+
 test("a turn that fails without a limit keeps the reservation", async () => {
   const { api, resumer } = await setup({ a1: { provider: "codex" } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);

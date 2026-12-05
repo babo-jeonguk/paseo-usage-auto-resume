@@ -115,6 +115,7 @@ test("an attempt's row is the same only with the same id and the fields it check
   assert.ok(isSameJob(job({ note: "x", enabled: false }), job()), "the note and the switch don't count");
   assert.ok(!isSameJob(job({ id: "r2" }), job()));
   assert.ok(!isSameJob(job({ dueAt: "2026-10-06T06:00:00.000Z" }), job()));
+  assert.ok(!isSameJob(job({ stoppedAt: undefined }), job()), "the time new messages are counted from");
 });
 
 test("each user change touches only its own fields", () => {
