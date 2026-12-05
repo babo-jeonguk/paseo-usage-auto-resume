@@ -800,6 +800,76 @@ test("a stop on the provider the agent switched to replaces the reservation it l
   assert.deepEqual(await recorded(), ["a1 canceled/provider_changed"]);
 });
 
+test("a turn end from the provider the agent has left settles nothing of the new provider's reservation", async () => {
+  // Paseo 0.19 switches a conversation's provider under the same agent ID; a Claude turn's end can
+  // be handled after the agent moved to Codex and Codex stopped at its limit.
+  const { api, resumer } = await setup({ a1: { provider: "codex" } });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  const [pending] = await store.list();
+  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }), api);
+  assert.deepEqual(await store.list(), [pending], "a finished turn of another provider does not cancel it");
+
+  advance(3 * 60 * MINUTE);
+  await resumer.tick();
+  assert.equal((await store.list())[0]?.state, "sent");
+  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }), api);
+  assert.equal((await store.list())[0]?.state, "sent", "nor clear the record of its continue");
+  assert.deepEqual(await recorded(), ["a1 continued"]);
+});
+
+test("a stop that finds API billing touches only its own provider's rows", async () => {
+  // A sent record left from Claude before the agent moved to Codex is not the Codex stop's to clear.
+  const claudeSent = {
+    id: "c1", agentId: "a1", provider: "claude", resetAt: null, dueAt: "2026-10-06T02:40:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
+    stoppedAt: "2026-10-06T02:30:00.000Z", attempts: 0, retries: 0, state: "sent" as const, enabled: true,
+  };
+  const { api, resumer } = await setup({ a1: { provider: "codex" } }, {
+    readSubscription: async () => ({ auth: "api", status: "unknown" }),
+  });
+  await store.update("a1", () => claudeSent);
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  assert.deepEqual((await store.list()).map((job) => job.id), ["c1"]);
+});
+
+test("an account check never uses the session or saved launch of a provider the agent has left", async () => {
+  // Paseo 0.19 switches a conversation between two Codex profiles under the same agent ID; each
+  // profile has its own CODEX_HOME.
+  const launches: Array<string | undefined> = [];
+  const { api, resumer } = await setup({ a1: { provider: "codex-reserve" } }, {
+    readSubscription: async (_api, _agent, _source, _at, launch) => {
+      launches.push(launch?.env.CODEX_HOME);
+      return { auth: "subscription", status: "unknown", identity: "codex:reserve@example.com" };
+    },
+  });
+  resumer.rememberSession({ agentId: "a1", provider: "codex", purpose: "interactive", env: { CODEX_HOME: join(dir, "main-home") } });
+  await resumer.onTurnEnded(turnEnded("a1", "codex-reserve", failed(CODEX_LIMIT)), api);
+  assert.deepEqual(launches, [undefined], "the other profile's session");
+
+  await store.update("a1", (current) => current && { ...current, provider: "codex", launch: { env: { CODEX_HOME: join(dir, "main-home") }, authEnv: {} } });
+  launches.length = 0;
+  await resumer.onTurnEnded(turnEnded("a1", "codex-reserve", failed(CODEX_LIMIT)), api);
+  assert.deepEqual(launches, [undefined], "the other profile's saved reservation");
+});
+
+test("a stop that finds API billing keeps the session the agent opened on the provider it switched to", async () => {
+  // Paseo 0.19 opens the target provider's session before it commits a switch, so the outgoing
+  // Codex profile's stop can still confirm its own provider afterwards.
+  const launches: Array<string | undefined> = [];
+  let route: "api" | "subscription" = "api";
+  const { api, resumer, agents } = await setup({ a1: { provider: "codex" } }, {
+    readSubscription: async (_api, agent, _source, _at, launch) => {
+      if (agent.provider === "codex-reserve") launches.push(launch?.env.CODEX_HOME);
+      return route === "api" ? { auth: "api", status: "unknown" } : { auth: "subscription", status: "unknown", identity: "codex:reserve@example.com" };
+    },
+  });
+  resumer.rememberSession({ agentId: "a1", provider: "codex-reserve", purpose: "interactive", env: { CODEX_HOME: join(dir, "reserve-home") } });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  route = "subscription";
+  agents.set("a1", { provider: "codex-reserve" });
+  await resumer.onTurnEnded(turnEnded("a1", "codex-reserve", failed(CODEX_LIMIT)), api);
+  assert.deepEqual(launches, [join(dir, "reserve-home")]);
+});
+
 test("a provider switch during the due-time timeline read still cancels before the claim", async () => {
   let armed = false;
   const { api, sent, resumer, agents } = await setup({ a1: { provider: "codex" } }, {
