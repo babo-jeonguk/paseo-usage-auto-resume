@@ -6558,7 +6558,7 @@ test("queued other-provider turn-start confirms switch immediately without reusi
     const claudeStart = resumer.onTurnStarted("qStartCancel", api, "claude");
     trackBg(claudeStart, "qStartCancel queued claude start");
     // Wait for entry refresh to capture the Claude snapshot before switching back to Codex.
-    await api.agents.ref("qStartCancel").refresh();
+    await withDeadline(api.agents.ref("qStartCancel").refresh(), "qStartCancel entry refresh");
     agents.set("qStartCancel", { provider: "codex", status: "error", lastError: CODEX_LIMIT });
     // Pre-write a fresh Codex row (as an in-flight scan completing before claudeStart runs would).
     const scanBefore = resumer.scan(api);
@@ -6568,6 +6568,7 @@ test("queued other-provider turn-start confirms switch immediately without reusi
     await withDeadline(claudeStart, "qStartCancel claude start finishes");
     await withDeadline(scanBefore, "qStartCancel scan finishes");
   });
+  assert.equal((await store.list()).find((j) => j.agentId === "qStartCancel")?.resetAt, "2026-10-06T04:30:00.000Z", "scan-created Codex row must survive queued claude turn-start");
   // Also test the direct order where a fresh Codex row already exists when queued claudeStart runs.
   const tlGate2 = createGate();
   let pauseTimeline2 = false;
@@ -6590,7 +6591,7 @@ test("queued other-provider turn-start confirms switch immediately without reusi
     agents2.set("qStartCancel2", { provider: "claude", status: "idle" });
     const claudeStart2 = resumer2.onTurnStarted("qStartCancel2", api2, "claude");
     trackBg(claudeStart2, "qStartCancel2 queued claude start");
-    await api2.agents.ref("qStartCancel2").refresh();
+    await withDeadline(api2.agents.ref("qStartCancel2").refresh(), "qStartCancel2 entry refresh");
     agents2.set("qStartCancel2", { provider: "codex", status: "error", lastError: CODEX_LIMIT });
     // Fresh Codex row written while claudeStart2 is still queued.
     await store.update("qStartCancel2", () => ({
@@ -6753,4 +6754,45 @@ test("a finished turn that saw a reservation never cancels a different replaceme
     await withDeadline(comp, "repId completion finishes");
     assert.equal((await store.list()).find((j) => j.agentId === "repId")?.id, replacement.id, "completion that saw R0 must never cancel a different replacement ID");
   });
+});
+
+test("a queued other-provider turn-start still retires the pre-switch reservation even if the agent switches back before settlement", async () => {
+  const tlGate = createGate();
+  let pauseTimeline = false;
+
+  const { api, agents, resumer, sent } = await setup({
+    swRetire: { provider: "codex" },
+  }, {
+    duringTimelineRead: async (agentId) => {
+      if (agentId === "swRetire" && pauseTimeline) {
+        pauseTimeline = false;
+        await tlGate.park();
+      }
+    },
+    readSubscription: async () => ({ auth: "subscription", status: "ready", identity: "codex-acct" }),
+  });
+
+  await resumer.onTurnEnded(turnEnded("swRetire", "codex", failed(CODEX_LIMIT)), api);
+  const oldPin = await pinOf(store, "swRetire");
+
+  pauseTimeline = true;
+  await withTrackedCleanup(() => tlGate.release(), async (_track, trackBg) => {
+    const holder = resumer.onTurnEnded(turnEnded("swRetire", "codex", failed("ordinary error")), api);
+    trackBg(holder, "swRetire queue holder");
+    await withDeadline(tlGate.paused, "swRetire holder pause");
+    agents.set("swRetire", { provider: "claude" });
+    const claudeStart = resumer.onTurnStarted("swRetire", api, "claude");
+    trackBg(claudeStart, "swRetire queued claude start");
+    await withDeadline(api.agents.ref("swRetire").refresh(), "swRetire claude entry refresh");
+    // Agent switches back to Codex BEFORE the queue drains.
+    agents.set("swRetire", { provider: "codex" });
+    tlGate.release();
+    await withDeadline(holder, "swRetire holder finishes");
+    await withDeadline(claudeStart, "swRetire claude start finishes");
+  });
+
+  assert.equal((await store.list()).find((j) => j.agentId === "swRetire"), undefined, "pre-switch Codex reservation must be retired as provider_changed");
+  assert.ok((await recorded()).includes("swRetire canceled/provider_changed"));
+  assert.deepEqual(await resumer.resumeNow(api, "swRetire", oldPin), { result: "changed" });
+  assert.deepEqual(sent, []);
 });
