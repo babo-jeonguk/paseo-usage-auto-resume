@@ -6796,3 +6796,154 @@ test("a queued other-provider turn-start still retires the pre-switch reservatio
   assert.deepEqual(await resumer.resumeNow(api, "swRetire", oldPin), { result: "changed" });
   assert.deepEqual(sent, []);
 });
+
+test("a write failure during eager turn-start retirement never emits an unhandledRejection while the turn queue is held", async () => {
+  const realStore = store;
+  let failNextUpdate = false;
+  store = {
+    list: () => realStore.list(),
+    update: async (agentId, change) => {
+      if (agentId === "unhRej" && failNextUpdate) {
+        failNextUpdate = false;
+        throw new Error("simulated retirement write error");
+      }
+      return realStore.update(agentId, change);
+    },
+  };
+
+  const tlGate = createGate();
+  let pauseTimeline = false;
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+
+  try {
+    const { api, agents, resumer } = await setup({
+      unhRej: { provider: "codex" },
+    }, {
+      duringTimelineRead: async (agentId) => {
+        if (agentId === "unhRej" && pauseTimeline) {
+          pauseTimeline = false;
+          await tlGate.park();
+        }
+      },
+      readSubscription: async () => ({ auth: "subscription", status: "ready", identity: "codex-acct" }),
+    });
+
+    await resumer.onTurnEnded(turnEnded("unhRej", "codex", failed(CODEX_LIMIT)), api);
+    pauseTimeline = true;
+    await withTrackedCleanup(() => tlGate.release(), async (_track, trackBg) => {
+      const holder = resumer.onTurnEnded(turnEnded("unhRej", "codex", failed("ordinary error")), api);
+      trackBg(holder, "unhRej holder");
+      await withDeadline(tlGate.paused, "unhRej holder pause");
+      agents.set("unhRej", { provider: "claude" });
+      failNextUpdate = true;
+      const claudeStart = resumer.onTurnStarted("unhRej", api, "claude");
+      // Attach a catch handler to the returned hook promise (as callers do).
+      const caught = claudeStart.then(() => null, (err: unknown) => err);
+      // Let the eager retirement fail while the queue is still held.
+      await withDeadline(realStore.list(), "unhRej flush store turn");
+      await new Promise((r) => setImmediate(r));
+      tlGate.release();
+      await withDeadline(holder, "unhRej holder finishes");
+      const err = await withDeadline(caught, "unhRej claudeStart rejects cleanly");
+      assert.match(String(err), /simulated retirement write error/);
+    });
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+  assert.deepEqual(unhandled, [], "failed eager retirement must not emit unhandledRejection");
+});
+
+test("a confirmed other-provider turn-start marks an in-flight sending claim so switch-back acknowledgment drops it", async () => {
+  const sendGate = createGate();
+  const tlGate = createGate();
+  let pauseTimeline = false;
+
+  const { api, agents, resumer } = await setup({
+    swSend: { provider: "codex" },
+  }, {
+    duringTimelineRead: async (agentId) => {
+      if (agentId === "swSend" && pauseTimeline) {
+        pauseTimeline = false;
+        await tlGate.park();
+      }
+    },
+    readSubscription: async () => ({ auth: "subscription", status: "ready", identity: "codex-acct" }),
+  });
+
+  await resumer.onTurnEnded(turnEnded("swSend", "codex", failed(CODEX_LIMIT)), api);
+  overrideSend(api, async (text, original) => {
+    await sendGate.park();
+    return original(text);
+  });
+  const pin = await pinOf(store, "swSend");
+
+  await withTrackedCleanup(() => { sendGate.release(); tlGate.release(); }, async (_track, trackBg) => {
+    const delivery = resumer.resumeNow(api, "swSend", pin);
+    trackBg(delivery, "swSend delivery");
+    await withDeadline(sendGate.paused, "swSend send pause");
+    // Hold the turn queue while Claude turn-start confirms the switch, then switch back before queue drains.
+    pauseTimeline = true;
+    const holder = resumer.onTurnEnded(turnEnded("swSend", "codex", failed("ordinary error")), api);
+    trackBg(holder, "swSend holder");
+    await withDeadline(tlGate.paused, "swSend holder pause");
+    agents.set("swSend", { provider: "claude" });
+    const claudeStart = resumer.onTurnStarted("swSend", api, "claude");
+    trackBg(claudeStart, "swSend claude start");
+    await withDeadline(api.agents.ref("swSend").refresh(), "swSend entry refresh");
+    agents.set("swSend", { provider: "codex" });
+    // Flush the store queue so eager switch handling finishes before ack.
+    await withDeadline(store.list(), "swSend flush store");
+    sendGate.release();
+    assert.deepEqual(await withDeadline(delivery, "swSend delivery finishes"), { result: "sent" });
+    tlGate.release();
+    await withDeadline(holder, "swSend holder finishes");
+    await withDeadline(claudeStart, "swSend claude start finishes");
+  });
+
+  assert.equal((await store.list()).find((j) => j.agentId === "swSend"), undefined, "obsolete sending claim must drop on ack instead of persisting sent");
+  await resumer.onTurnEnded(turnEnded("swSend", "codex", failed(CODEX_LIMIT)), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "swSend")?.attempts, 0, "fresh post-switch limit must start at zero attempts");
+});
+
+test("Resume now cannot claim and send a pre-switch reservation once another provider's turn-start confirms the switch", async () => {
+  const realStore = store;
+  const listGate = createGate();
+  let pauseNextList = false;
+  store = {
+    list: async () => {
+      if (pauseNextList) {
+        pauseNextList = false;
+        await listGate.park();
+      }
+      return realStore.list();
+    },
+    update: (agentId, change) => realStore.update(agentId, change),
+  };
+
+  const { api, agents, resumer, sent } = await setup({
+    swClaim: { provider: "codex" },
+  }, {
+    readSubscription: async () => ({ auth: "subscription", status: "ready", identity: "codex-acct" }),
+  });
+
+  await resumer.onTurnEnded(turnEnded("swClaim", "codex", failed(CODEX_LIMIT)), api);
+  const oldPin = await pinOf(realStore, "swClaim");
+
+  await withTrackedCleanup(() => listGate.release(), async (_track, trackBg) => {
+    agents.set("swClaim", { provider: "claude" });
+    pauseNextList = true;
+    const claudeStart = resumer.onTurnStarted("swClaim", api, "claude");
+    trackBg(claudeStart, "swClaim claude start");
+    // Wait for claudeStart's entry loadAgent to resolve with Claude while any entry list would still be parked.
+    await withDeadline(api.agents.ref("swClaim").refresh(), "swClaim entry refresh");
+    agents.set("swClaim", { provider: "codex" });
+    // Even if Resume now runs before listGate releases, it must not claim or send the pre-switch reservation.
+    const res = await withDeadline(resumer.resumeNow(api, "swClaim", oldPin), "swClaim resumeNow");
+    assert.equal(res.result, "changed", "Resume now must refuse to claim pre-switch reservation after confirmed switch");
+    assert.deepEqual(sent, []);
+    listGate.release();
+    await withDeadline(claudeStart, "swClaim claude start finishes");
+  });
+});
