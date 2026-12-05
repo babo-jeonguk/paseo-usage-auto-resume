@@ -515,12 +515,12 @@ test("a message the user sends before the schedule cancels it as its turn starts
 
   advance(30 * MINUTE);
   agents.set("a1", { provider: "codex", status: "running", lastUserMessageAt: "2026-10-06T03:30:00.000Z" });
-  await resumer.onTurnStarted("a1", api);
+  await resumer.onTurnStarted({ id: "a1", provider: "codex" }, api);
   assert.deepEqual(await store.list(), []);
 
   advance(3 * 60 * MINUTE);
   await resumer.tick();
-  await resumer.onTurnStarted("a1", api);
+  await resumer.onTurnStarted({ id: "a1", provider: "codex" }, api);
   assert.deepEqual(sent, []);
   assert.deepEqual(await recorded(), ["a1 canceled/new_message"]);
 });
@@ -537,7 +537,7 @@ test("a turn the user did not start keeps the reservation, and a limit again kee
 
   // A subagent's notification starts a turn on its own: no new user message.
   agents.set("a1", { provider: "codex", status: "running" });
-  await resumer.onTurnStarted("a1", api);
+  await resumer.onTurnStarted({ id: "a1", provider: "codex" }, api);
   assert.deepEqual(await store.list(), before);
 
   agents.set("a1", { provider: "codex" });
@@ -559,7 +559,7 @@ test("a turn the user did not start keeps the reservation, and a limit again kee
   assert.equal(job?.userChosenTime, undefined, "the time is the plan's again");
   assert.deepEqual(await recorded(), []);
 
-  await resumer.onTurnStarted("a1", api);
+  await resumer.onTurnStarted({ id: "a1", provider: "codex" }, api);
   await resumer.onTurnEnded(turnEnded("a1", "codex", { kind: "completed" }), api);
   assert.deepEqual(await store.list(), []);
   assert.deepEqual(sent, []);
@@ -571,7 +571,7 @@ test("a snapshot read before a message was recorded never cancels the reservatio
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   assert.equal((await store.list())[0]?.baseline, "2026-10-06T02:30:00.000Z");
   agents.set("a1", { provider: "codex", lastUserMessageAt: "2026-10-06T02:00:00.000Z" });
-  await resumer.onTurnStarted("a1", api);
+  await resumer.onTurnStarted({ id: "a1", provider: "codex" }, api);
   assert.equal((await store.list()).length, 1);
   assert.deepEqual(await recorded(), []);
 });
@@ -1225,7 +1225,7 @@ test("a message recorded only after its turn started still replaces the reservat
   const { api, sent, resumer, agents } = await setup({ a1: { provider: "codex" } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   await resumer.setNote("a1", await pinOf(store, "a1"), "For the earlier request.");
-  await resumer.onTurnStarted("a1", api);
+  await resumer.onTurnStarted({ id: "a1", provider: "codex" }, api);
   assert.equal((await store.list()).length, 1, "the message was not recorded yet");
 
   agents.set("a1", { provider: "codex", lastUserMessageAt: "2026-10-06T03:30:00.000Z" });
@@ -1908,7 +1908,7 @@ test("a turned-off job is still canceled by a manual message", async () => {
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   await resumer.setEnabled("a1", await pinOf(store, "a1", (await store.list())[0]!.dueAt), false);
   agents.set("a1", { provider: "codex", lastUserMessageAt: "2026-10-06T04:00:00.000Z" });
-  await resumer.onTurnStarted("a1", api);
+  await resumer.onTurnStarted({ id: "a1", provider: "codex" }, api);
   assert.deepEqual(await resumer.listScheduled(api), []);
 });
 
@@ -2742,7 +2742,7 @@ test("history marks an archived agent so its conversation is not offered to open
   agents.set("a1", { provider: "codex", title: "Fix login", workspaceId: "w1", archivedAt: "2026-10-06T03:30:00.000Z" });
   await resumer.forget("a1");
   agents.set("a2", { provider: "codex", title: "Plan release", workspaceId: "w2", lastUserMessageAt: "2026-10-06T03:30:00.000Z" });
-  await resumer.onTurnStarted("a2", api);
+  await resumer.onTurnStarted({ id: "a2", provider: "codex" }, api);
   const rows = await resumer.listHistory(api);
   assert.deepEqual(rows.map(({ agentId, workspaceId, archived }) => ({ agentId, workspaceId, archived })), [
     { agentId: "a2", workspaceId: "w2", archived: false },
@@ -2762,7 +2762,7 @@ test("list and history name a provider by its current label in Paseo, keeping it
   assert.equal("providerLabel" in (await store.list())[0]!, false, "the label is not stored");
 
   agents.set("a1", { provider: "codex-reserve", title: "Fix login", workspaceId: "w1", lastUserMessageAt: "2026-10-06T03:30:00.000Z" });
-  await resumer.onTurnStarted("a1", api);
+  await resumer.onTurnStarted({ id: "a1", provider: "codex-reserve" }, api);
   const [row] = await resumer.listHistory(api);
   assert.equal(row?.provider, "codex-reserve");
   assert.equal(row?.providerLabel, "Codex Reserve");
@@ -2802,7 +2802,7 @@ test("a provider Paseo no longer lists, or an unreadable snapshot, leaves rows w
   assert.equal("providerLabel" in brokenShown!, false);
 
   broken.agents.set("a2", { provider: "codex-reserve", lastUserMessageAt: "2026-10-06T03:30:00.000Z" });
-  await broken.resumer.onTurnStarted("a2", broken.api);
+  await broken.resumer.onTurnStarted({ id: "a2", provider: "codex-reserve" }, broken.api);
   const row = (await broken.resumer.listHistory(broken.api)).find((entry) => entry.agentId === "a2");
   assert.ok(row);
   assert.equal(row?.provider, "codex-reserve");
@@ -2870,7 +2870,7 @@ test("Business raw response goes through auth, exact-model reset, persisted rest
     })),
   });
   const { api, resumer, sent } = await setup({ a1: { provider: "codex", model: "gpt-6-astra" } }, { readSubscription });
-  resumer.rememberSession({ agentId: "a1", purpose: "interactive", env: { CODEX_HOME: home } });
+  resumer.rememberSession({ agentId: "a1", provider: "codex", purpose: "interactive", env: { CODEX_HOME: home } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed("Your workspace is out of credits. Ask your workspace owner to refill in order to continue.")), api);
   const [job] = await store.list();
   assert.equal(job?.resetAt, "2026-10-06T04:00:22.000Z");
@@ -4092,12 +4092,14 @@ test("rememberSession skips caching launch context and automation tokens for sub
 
   resumer.rememberSession({
     agentId: "sub-id",
+    provider: "codex",
     purpose: "interactive",
     env: { CODEX_HOME: join(dir, "sub-home"), CODEX_ACCESS_TOKEN: "tok-sub" },
     labels: SUBAGENT_LABEL,
   });
   resumer.rememberSession({
     agentId: "top-id",
+    provider: "codex",
     purpose: "interactive",
     env: { CODEX_HOME: join(dir, "top-home"), CODEX_ACCESS_TOKEN: "tok-top" },
     labels: {},

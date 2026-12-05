@@ -27,46 +27,46 @@ const gate = (row: ResumeJob, snapshot: PaseoAgent | null, mode: "auto" | "manua
 test("turn events: a new message cancels a pending reservation first, and a limit still plans its own", () => {
   const message = agent({ lastUserMessageAt: LATER });
   for (const event of ["started", "finished", "failed", "stopped"] as TurnEvent[]) {
-    const action = turnAction(job(), message, event);
+    const action = turnAction(job(), message, event, "codex");
     assert.deepEqual([reason(action), action.schedules], ["new_message", false], event);
   }
-  assert.equal(reason(turnAction(job(), message, "limit")), "new_message");
-  assert.equal(turnAction(job(), message, "limit").schedules, true);
+  assert.equal(reason(turnAction(job(), message, "limit", "codex")), "new_message");
+  assert.equal(turnAction(job(), message, "limit", "codex").schedules, true);
 });
 
 test("turn events without a new message: only a finished turn ends a pending reservation", () => {
   const idle = agent();
-  assert.deepEqual(turnAction(job(), idle, "started"), { schedules: false });
-  assert.equal(reason(turnAction(job(), idle, "finished")), "turn_finished");
-  assert.deepEqual(turnAction(job(), idle, "failed"), { schedules: false }, "a failure without a limit is not progress");
-  assert.deepEqual(turnAction(job(), idle, "stopped"), { schedules: false });
-  assert.deepEqual(turnAction(job(), idle, "limit"), { schedules: true });
+  assert.deepEqual(turnAction(job(), idle, "started", "codex"), { schedules: false });
+  assert.equal(reason(turnAction(job(), idle, "finished", "codex")), "turn_finished");
+  assert.deepEqual(turnAction(job(), idle, "failed", "codex"), { schedules: false }, "a failure without a limit is not progress");
+  assert.deepEqual(turnAction(job(), idle, "stopped", "codex"), { schedules: false });
+  assert.deepEqual(turnAction(job(), idle, "limit", "codex"), { schedules: true });
 });
 
 test("turn events: an agent that could not be read never cancels for a message", () => {
-  assert.deepEqual(turnAction(job(), null, "started"), { schedules: false });
-  assert.equal(reason(turnAction(job(), null, "finished")), "turn_finished");
+  assert.deepEqual(turnAction(job(), null, "started", "codex"), { schedules: false });
+  assert.equal(reason(turnAction(job(), null, "finished", "codex")), "turn_finished");
 });
 
 test("turn events: a sent record is cleared only by a finished turn, and a limit plans anew", () => {
-  assert.deepEqual(turnAction(job({ state: "sending" }), null, "finished"), { schedules: false }, "a continue being sent keeps its claim");
+  assert.deepEqual(turnAction(job({ state: "sending" }), null, "finished", "codex"), { schedules: false }, "a continue being sent keeps its claim");
   for (const state of ["sent", "sending"] as const) {
     const row = job({ state });
-    if (state === "sent") assert.deepEqual(turnAction(row, null, "finished"), { clearSent: true });
-    for (const event of ["started", "failed", "stopped"] as TurnEvent[]) assert.deepEqual(turnAction(row, null, event), { schedules: false });
-    assert.deepEqual(turnAction(row, agent({ lastUserMessageAt: LATER }), "limit"), { schedules: true }, "only a pending reservation is canceled");
+    if (state === "sent") assert.deepEqual(turnAction(row, null, "finished", "codex"), { clearSent: true });
+    for (const event of ["started", "failed", "stopped"] as TurnEvent[]) assert.deepEqual(turnAction(row, null, event, "codex"), { schedules: false });
+    assert.deepEqual(turnAction(row, agent({ lastUserMessageAt: LATER }), "limit", "codex"), { schedules: true }, "only a pending reservation is canceled");
   }
 });
 
 test("turn events: with no reservation, only a limit plans one", () => {
-  for (const event of ["started", "finished", "failed", "stopped"] as TurnEvent[]) assert.deepEqual(turnAction(null, agent(), event), { schedules: false });
-  assert.deepEqual(turnAction(null, agent(), "limit"), { schedules: true });
+  for (const event of ["started", "finished", "failed", "stopped"] as TurnEvent[]) assert.deepEqual(turnAction(null, agent(), event, "codex"), { schedules: false });
+  assert.deepEqual(turnAction(null, agent(), "limit", "codex"), { schedules: true });
 });
 
 test("a message counts only when it is later than the baseline", () => {
-  assert.equal(reason(turnAction(job(), agent({ lastUserMessageAt: "2026-10-06T01:00:00.000Z" }), "started")), null, "an older snapshot");
-  assert.equal(reason(turnAction(job(), agent({ lastUserMessageAt: null }), "started")), null);
-  assert.equal(reason(turnAction(job({ baseline: null }), agent(), "started")), "new_message");
+  assert.equal(reason(turnAction(job(), agent({ lastUserMessageAt: "2026-10-06T01:00:00.000Z" }), "started", "codex")), null, "an older snapshot");
+  assert.equal(reason(turnAction(job(), agent({ lastUserMessageAt: null }), "started", "codex")), null);
+  assert.equal(reason(turnAction(job({ baseline: null }), agent(), "started", "codex")), "new_message");
 });
 
 test("due-time checks 3 to 8 run in the table's order", () => {
@@ -132,12 +132,20 @@ test("Resume now never skips, and waits for a turn", () => {
 test("overload events keep pending rows, schedule after sends, and yield to a new user message", () => {
   for (const kind of [undefined, "overload"] as const) {
     const pending = job({ kind });
-    assert.deepEqual(turnAction(pending, agent(), "overload"), { schedules: false });
-    const newer = turnAction(pending, agent({ lastUserMessageAt: LATER }), "overload");
+    assert.deepEqual(turnAction(pending, agent(), "overload", "codex"), { schedules: false });
+    const newer = turnAction(pending, agent({ lastUserMessageAt: LATER }), "overload", "codex");
     assert.equal(reason(newer), "new_message");
     assert.equal(newer.schedules, true);
-    assert.deepEqual(turnAction(pending, agent(), "limit"), { schedules: true });
-    for (const state of ["sending", "sent"] as const) assert.deepEqual(turnAction({ ...pending, state }, agent(), "overload"), { schedules: true });
+    assert.deepEqual(turnAction(pending, agent(), "limit", "codex"), { schedules: true });
+    for (const state of ["sending", "sent"] as const) assert.deepEqual(turnAction({ ...pending, state }, agent(), "overload", "codex"), { schedules: true });
   }
-  assert.deepEqual(turnAction(null, agent(), "overload"), { schedules: true });
+  assert.deepEqual(turnAction(null, agent(), "overload", "codex"), { schedules: true });
+});
+
+test("a turn of a provider the agent has left settles nothing of another provider's row, but a new message still cancels it", () => {
+  // Paseo 0.19 switches a conversation's provider under the same agent ID.
+  assert.deepEqual(turnAction(job(), agent(), "finished", "claude"), { schedules: false });
+  assert.deepEqual(turnAction(job({ state: "sent" }), agent(), "finished", "claude"), { schedules: false });
+  assert.equal(reason(turnAction(job(), agent({ lastUserMessageAt: LATER }), "started", "claude")), "new_message");
+  assert.deepEqual(turnAction(job(), agent(), "overload", "claude"), { schedules: true }, "the stop replaces the row it left");
 });

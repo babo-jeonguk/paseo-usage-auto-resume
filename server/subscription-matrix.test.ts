@@ -351,7 +351,7 @@ test("Claude synthetic: an expired Pro token waits without refreshing credential
 
 test("Codex synthetic: native account selection disambiguates OPENAI_API_KEY and removes a job on API login", async (t) => {
   const h = await harness(t, "codex", "plus");
-  h.resumer.rememberSession({ agentId: h.agent.id, purpose: "interactive", env: { OPENAI_API_KEY: "unused-fixture-key" } });
+  h.resumer.rememberSession({ agentId: h.agent.id, provider: h.agent.provider, purpose: "interactive", env: { OPENAI_API_KEY: "unused-fixture-key" } });
   await h.resumer.onTurnEnded(h.event, h.api);
   assert.ok((await h.store.list())[0]?.identity, "native ChatGPT auth, rather than key presence, selects the subscription route");
   const fetches = h.state.fetches;
@@ -365,7 +365,7 @@ const RESET = "2026-10-18T05:00:00.000Z";
 const AFTER_RESET = "2026-10-18T05:02:00.000Z";
 const statedNotice = { kind: "failed", error: { message: "Usage limit reached. Try again in 5 hours." } } as const;
 const open = (h: Awaited<ReturnType<typeof harness>>, env: Record<string, string>) =>
-  h.resumer.rememberSession({ agentId: h.agent.id, purpose: "interactive", env });
+  h.resumer.rememberSession({ agentId: h.agent.id, provider: h.agent.provider, purpose: "interactive", env });
 const tokenFree = async (h: Awaited<ReturnType<typeof harness>>) =>
   assert.doesNotMatch(await readFile(h.storePath, "utf8"), /fixture-setup-token|fixture-access-token|fixture-rotated|agent-fixture/);
 

@@ -61,7 +61,7 @@ export default function contribute(server: PluginServerContext) {
     promptSettings.subscribe(() => void resumer.reconcileOverload().catch(report)),
     server.addHook("agent.turn.before", async (event, { paseo }) => {
       void resumer.attach(paseo);
-      void resumer.onTurnStarted(event.agent.id, paseo).catch(report);
+      void resumer.onTurnStarted(event.agent, paseo).catch(report);
     }),
     server.addHook("agent.turn.after", async (event, { paseo }) => {
       void resumer.attach(paseo);

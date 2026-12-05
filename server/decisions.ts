@@ -58,18 +58,24 @@ export interface TurnAction {
 }
 
 /**
- * The table's turn events. Only a new message or a finished turn ends a pending reservation;
- * a turn the agent started on its own, failed or was stopped leaves it to the due time.
+ * The table's turn events, for a turn of `provider`. Only a new message or a finished turn ends a
+ * pending reservation; a turn the agent started on its own, failed or was stopped leaves it to the
+ * due time. A new message concerns the agent, so it cancels a pending reservation of any provider.
+ * What the turn itself did concerns only its own provider's row: Paseo 0.19 switches a
+ * conversation's provider under the same agent, and a turn of the provider the agent has left
+ * finishes or clears nothing of the other's, while a stop replaces the row it left.
  */
-export function turnAction(row: ResumeJob | null, agent: PaseoAgent | null, event: TurnEvent): TurnAction {
+export function turnAction(row: ResumeJob | null, agent: PaseoAgent | null, event: TurnEvent, provider: string): TurnAction {
   const schedules = event === "limit" || event === "overload";
+  const own = row?.provider === provider;
   if (row?.state === "pending") {
     if (agent && hasNewMessage(agent, row)) return { cancel: NEW_MESSAGE, schedules };
+    if (!own) return { schedules };
     if (event === "finished") return { cancel: TURN_FINISHED };
     return { schedules: event === "overload" ? false : schedules };
   }
   // A continue still being sent keeps its claim, which guards against sending it twice.
-  if (row?.state === "sent" && event === "finished") return { clearSent: true };
+  if (row?.state === "sent" && event === "finished" && own) return { clearSent: true };
   return { schedules };
 }
 
