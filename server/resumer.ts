@@ -146,8 +146,8 @@ export function createResumer(options: {
   const random = options.random ?? Math.random;
   let paseo: ResumerApi | null = null;
   let ticking = false;
-  /** Monotonic sequence for turn-end hooks so an older limit stop never overwrites a newer stop's write. */
-  let turnEndSeq = 0;
+  /** Monotonic sequence across turn starts, turn ends, and scans so older events never overwrite newer decisions. */
+  let eventSeq = 0;
   const settledTurnSeq = new Map<string, Map<string, number>>();
   const confirmedProviderSeq = new Map<string, Map<string, number>>();
   const rowOriginSeq = new Map<string, { id: string; seq: number }>();
@@ -241,7 +241,7 @@ export function createResumer(options: {
     try {
       const { outcome } = event;
       const observedAt = now();
-      const stopSeq = ++turnEndSeq;
+      const stopSeq = ++eventSeq;
       const pendingPlan = await serializeTurn(event.agent.id, async () => {
         if (isStaleTurn(event.agent.id, event.agent.provider, stopSeq)) return null;
         const subagent = isSubagent(event.agent);
@@ -301,12 +301,22 @@ export function createResumer(options: {
 
   function onTurnStarted(agentId: string, api: ResumerApi, eventProvider?: string): Promise<void> {
     observer.onTurnStarted(agentId, eventProvider);
-    const startSeq = ++turnEndSeq;
-    const entryAgentPromise = eventProvider
-      ? loadAgent(api, agentId).then(
-        (agent) => {
+    const startSeq = ++eventSeq;
+    const entrySwitchPromise = eventProvider
+      ? Promise.all([
+        store.list().then((jobs) => jobs.find((job) => job.agentId === agentId) ?? null),
+        loadAgent(api, agentId),
+      ]).then(
+        async ([entrySeenRow, agent]) => {
           if (agent && agent.provider === eventProvider) {
             markProviderConfirmed(agentId, eventProvider, startSeq);
+            if (entrySeenRow && entrySeenRow.provider !== eventProvider) {
+              const samePreSwitch = (current: ResumeJob) =>
+                current.id === entrySeenRow.id && current.provider === entrySeenRow.provider;
+              await retire(agentId, (current) => current.state === "pending" && samePreSwitch(current),
+                { ...canceled("provider_changed", `provider changed to ${eventProvider}`), title: titleOf(agent) },
+                { clearSent: samePreSwitch, afterUpdate: () => markTurnSettled(agentId, entrySeenRow.provider, startSeq) });
+            }
           }
           return { ok: true as const };
         },
@@ -314,8 +324,8 @@ export function createResumer(options: {
       )
       : null;
     return serializeTurn(agentId, async () => {
-      if (entryAgentPromise) {
-        const entry = await entryAgentPromise;
+      if (entrySwitchPromise) {
+        const entry = await entrySwitchPromise;
         if ("closed" in entry) throw entry.closed;
       }
       await onTurn(api, agentId, "started", undefined, { stopSeq: startSeq }, eventProvider);
@@ -421,7 +431,7 @@ export function createResumer(options: {
       });
       const retiredProvider = canceledRow?.row.provider ?? clearedProvider ?? markedSendingProvider;
       if (retiredProvider) {
-        markTurnSettled(agentId, retiredProvider, options?.stopSeq ?? ++turnEndSeq);
+        markTurnSettled(agentId, retiredProvider, options?.stopSeq ?? ++eventSeq);
       }
       if (canceledRow || clearedProvider) {
         rowOriginSeq.delete(agentId);
@@ -609,7 +619,7 @@ export function createResumer(options: {
       sort: [{ key: "updated_at", direction: "desc" }],
       page: { limit: 200 },
     };
-    const scanSeq = ++turnEndSeq;
+    const scanSeq = ++eventSeq;
     const { entries } = await api.agents.list(query);
     const since = now().getTime() - SCAN_WINDOW_MS;
     for (const { agent } of entries) {
