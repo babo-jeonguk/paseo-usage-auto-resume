@@ -6242,14 +6242,14 @@ test("a delayed scan response carrying an obsolete error never overrides a newer
   await store.update("scanLive", () => null);
 
   const origList = api.agents.list.bind(api.agents);
-  api.agents.list = async (query) => {
+  api.agents.list = (async (query) => {
     const snapshot = await origList(query);
     if (pauseList) {
       pauseList = false;
       await listGate.park();
     }
     return snapshot;
-  };
+  }) as typeof api.agents.list;
 
   // Case 1: scan captures obsolete error snapshot; live completion finishes before list resolves; scan must not recreate.
   pauseList = true;
@@ -6257,7 +6257,7 @@ test("a delayed scan response carrying an obsolete error never overrides a newer
     const delayedScan = resumer.scanIfAttached();
     trackBg(delayedScan, "scanComp delayed scan");
     await withDeadline(listGate.paused, "scanComp list pause");
-    agents.set("scanComp", { provider: "codex", status: "idle", lastError: null });
+    agents.set("scanComp", { provider: "codex", status: "idle", lastError: undefined });
     await track(resumer.onTurnEnded(turnEnded("scanComp", "codex", { kind: "completed" }, []), api), "scanComp live completion");
     listGate.release();
     await withDeadline(delayedScan, "scanComp delayed scan finishes");
