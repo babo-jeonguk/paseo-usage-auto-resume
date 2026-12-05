@@ -138,9 +138,26 @@ export function createResumer(options: {
   let ticking = false;
   /** Monotonic sequence for turn-end hooks so an older limit stop never overwrites a newer stop's write. */
   let turnEndSeq = 0;
-  const writtenStopSeq = new Map<string, number>();
+  const latestTurnEndSeq = new Map<string, Map<string, number>>();
   /** Send-claim IDs whose turn already finished (or switched provider) before `send()` acknowledged. */
   const completedSendingIds = new Set<string>();
+
+  function recordTurnEnd(agentId: string, provider: string): number {
+    const seq = ++turnEndSeq;
+    let byProvider = latestTurnEndSeq.get(agentId);
+    if (!byProvider) {
+      byProvider = new Map();
+      latestTurnEndSeq.set(agentId, byProvider);
+    }
+    byProvider.set(provider, seq);
+    return seq;
+  }
+
+  function isStaleTurn(agentId: string, provider: string | undefined, stopSeq: number | undefined): boolean {
+    if (stopSeq === undefined || !provider) return false;
+    return stopSeq < (latestTurnEndSeq.get(agentId)?.get(provider) ?? 0);
+  }
+
   const readSubscription = options.readSubscription ?? createSubscriptionReader();
   const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens }: SessionLaunch, mode?: "identity" | "usage") => {
     try { return await readSubscription(api, agent, source, at, launch, mode, tokens); }
@@ -186,7 +203,7 @@ export function createResumer(options: {
     try {
       const { outcome } = event;
       const observedAt = now();
-      const stopSeq = ++turnEndSeq;
+      const stopSeq = recordTurnEnd(event.agent.id, event.agent.provider);
       const subagent = isSubagent(event.agent);
       // Read the reservation before the timeline read so a replacement written meanwhile is never
       // mistaken for the row this turn-end saw, and so `timeline.agent` is causally after it.
@@ -279,7 +296,8 @@ export function createResumer(options: {
     };
     // A reservation that replaced the one read is not this event's.
     const preliminary = seenRow ? turnAction(seenRow, observeFor(seenRow), event) : null;
-    let schedules = Boolean(!(eventProvider && refreshed && refreshed.provider !== eventProvider) && (event === "limit" || event === "overload"));
+    const schedulesWithoutRow = () => !!turnAction(null, observeFor(null), event).schedules;
+    let schedules = schedulesWithoutRow();
     // Assigned inside the callback, which TypeScript does not follow.
     let canceledRow = null as { row: ResumeJob; outcome: Outcome } | null;
     if (seenRow) {
@@ -288,8 +306,12 @@ export function createResumer(options: {
       // seen as it is now rather than as the event first read it.
       if (seenRow.state === "sending" || preliminary!.cancel || preliminary!.clearSent) {
         await store.update(agentId, (current) => {
+          if (isStaleTurn(agentId, eventProvider, options?.stopSeq)) {
+            schedules = false;
+            return undefined;
+          }
           if (!current || current.id !== seenRow.id) {
-            schedules = Boolean(!(eventProvider && refreshed && refreshed.provider !== eventProvider) && (event === "limit" || event === "overload"));
+            schedules = schedulesWithoutRow();
             return undefined;
           }
           if (current.state === "sending") {
@@ -303,12 +325,10 @@ export function createResumer(options: {
           const action = turnAction(current, observeFor(current), event);
           schedules = !!action.schedules;
           if (action.cancel && current.state === "pending") {
-            if (options?.stopSeq !== undefined) writtenStopSeq.set(agentId, Math.max(writtenStopSeq.get(agentId) ?? 0, options.stopSeq));
             canceledRow = { row: current, outcome: action.cancel };
             return null;
           }
           if (action.clearSent && current.state === "sent") {
-            if (options?.stopSeq !== undefined) writtenStopSeq.set(agentId, Math.max(writtenStopSeq.get(agentId) ?? 0, options.stopSeq));
             return null;
           }
           return undefined;
@@ -326,6 +346,7 @@ export function createResumer(options: {
     if (!schedules || !refreshed || !stop) return;
     const settings = await readSettings();
     const source = settings && (await resumableSource(api, refreshed.provider, settings));
+    if (isStaleTurn(agentId, refreshed.provider, options?.stopSeq)) return;
     if (source) await schedule(api, refreshed, source, stop.resetAt, stop.observedAt,
       { origin: "turn", overload: event === "overload", seenRowId: seenRow?.id ?? null, stopSeq: options?.stopSeq }, timeline?.lastUserMessageAt);
   }
@@ -378,11 +399,12 @@ export function createResumer(options: {
     });
     if (!latest || latest.archivedAt) return;
     const sameProvider = (current: ResumeJob) => current.provider === agent.provider;
+    const seen = (current: ResumeJob) => !isStaleTurn(agent.id, agent.provider, options.stopSeq)
+      && current.id === options.seenRowId && sameProvider(current);
     // A confirmed provider switch ends the old provider's reservation on a turn stop; a scan
     // leaves stored rows to their own time or sweep, as the table documents.
     if (latest.provider !== agent.provider) {
-      if (!isScan && options.seenRowId) {
-        const seen = (current: ResumeJob) => current.id === options.seenRowId && sameProvider(current);
+      if (!isScan && options.seenRowId && !isStaleTurn(agent.id, agent.provider, options.stopSeq)) {
         await retire(agent.id, (current) => current.state === "pending" && seen(current),
           { ...canceled("provider_changed", `provider changed to ${latest.provider}`), title: titleOf(latest) },
           { clearSent: seen });
@@ -390,11 +412,11 @@ export function createResumer(options: {
       return;
     }
     if (check.auth === "api") {
-      // Only a reservation still waiting for this provider is canceled; a continue already sent
-      // for it was reported, and another provider's row is not this stop's.
-      if (!isScan) {
-        await retire(agent.id, (current) => current.state === "pending" && sameProvider(current),
-          { ...API_ROUTE, title: titleOf(latest) }, { clearSent: sameProvider });
+      // Only the reservation this stop saw for this provider is canceled; a continue already sent
+      // for it was reported, and a replacement or another provider's row is not this stop's.
+      if (!isScan && options.seenRowId && !isStaleTurn(agent.id, agent.provider, options.stopSeq)) {
+        await retire(agent.id, (current) => current.state === "pending" && seen(current),
+          { ...API_ROUTE, title: titleOf(latest) }, { clearSent: seen });
       }
       return;
     }
@@ -412,14 +434,16 @@ export function createResumer(options: {
       if (isScan && waits(current)) return undefined;
       // An older turn stop that finishes inspecting late must never overwrite a reservation
       // already written by a newer turn stop, even if both saw the same user-message baseline.
-      if (options.stopSeq !== undefined && options.stopSeq < (writtenStopSeq.get(agent.id) ?? 0)) {
-        return undefined;
-      }
+      if (isStaleTurn(agent.id, agent.provider, options.stopSeq)) return undefined;
+      // A sending claim whose turn already completed before `send()` acknowledged ended the
+      // previous continue chain, so a new limit/overload starts fresh at zero attempts.
+      const completedClaim = current?.state === "sending" && completedSendingIds.has(current.id);
+      const basis = completedClaim ? null : current;
       const next = options.overload
-        ? replanOverload(current, stop, random)
-        : replan(current, stop, { replaceOldProvider: isScan });
+        ? replanOverload(basis, stop, random)
+        : replan(basis, stop, { replaceOldProvider: isScan });
       if (!next) return undefined;
-      if (options.stopSeq !== undefined) writtenStopSeq.set(agent.id, options.stopSeq);
+      if (completedClaim) completedSendingIds.delete(current.id);
       // A plan only ends the row it found.
       if (next.end && current) {
         log(`${next.end.outcome} ${agent.id}: ${next.end.detail}`);
@@ -538,7 +562,7 @@ export function createResumer(options: {
   /** An archived agent's reservation goes with it; a continue already sent is cleared quietly. */
   async function forget(agentId: string): Promise<void> {
     observer.onAgentArchived(agentId);
-    writtenStopSeq.delete(agentId);
+    latestTurnEndSeq.delete(agentId);
     await retire(agentId, (job) => job.state === "pending", canceled("archived", "agent was archived"), { clearSent: () => true });
   }
 
@@ -700,11 +724,16 @@ export function createResumer(options: {
       // A turn that starts after the last check is steered, not replaced, where the provider can.
       await api.agents.ref(job.agentId).send(continuePrompt({ custom, note, kind: job.kind }), { activeTurnBehavior: "steer" });
     } catch (error) {
-      completedSendingIds.delete(job.id);
       // A send cut by the daemon closing may already have gone, and its claim is what the next
       // start's recover() drops as interrupted. Only a real send failure is reported as one.
-      if (isConnectionClosed(error)) throw error;
-      await store.update(job.agentId, (current) => (current?.state === "sending" && current.id === job.id ? null : undefined));
+      if (isConnectionClosed(error)) {
+        completedSendingIds.delete(job.id);
+        throw error;
+      }
+      await store.update(job.agentId, (current) => {
+        completedSendingIds.delete(job.id);
+        return current?.state === "sending" && current.id === job.id ? null : undefined;
+      });
       console.error(`[usage-auto-resume] could not continue ${job.agentId}`, String(error));
       await record(job, { outcome: "send_failed", title: latestTitle, trigger });
       return { result: "send_failed" };
@@ -713,10 +742,10 @@ export function createResumer(options: {
     }
     // The sent row stays until the agent's next turn ends, which clears it without a report. If
     // that turn already completed before `send()` acknowledged, drop the claim instead.
-    await store.update(job.agentId, (current) => (current?.state === "sending" && current.id === job.id
-      ? (completedSendingIds.delete(job.id) ? null : sent(current))
-      : undefined));
-    completedSendingIds.delete(job.id);
+    await store.update(job.agentId, (current) => {
+      const done = completedSendingIds.delete(job.id);
+      return current?.state === "sending" && current.id === job.id ? (done ? null : sent(current)) : undefined;
+    });
     log(`continued ${job.agentId}${manual ? " on request" : ""}`);
     await record(job, { outcome: "continued", title: latestTitle, trigger });
     return { result: "sent" };
