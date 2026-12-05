@@ -5912,7 +5912,7 @@ test("newer canceled or ordinary failed turns never suppress an earlier limit st
   await withTrackedCleanup(() => inspectGate.release(), async (track, trackBg) => {
     trackBg(resumer.onTurnEnded(turnEnded("noopLimit", "codex", failed(CODEX_LIMIT)), api), "noopLimit earlier limit");
     await withDeadline(inspectGate.paused, "noopLimit inspect pause");
-    await track(resumer.onTurnEnded(turnEnded("noopLimit", "codex", { kind: "canceled" }, []), api), "noopLimit canceled turn");
+    await track(resumer.onTurnEnded(turnEnded("noopLimit", "codex", { kind: "canceled", reason: "interrupted" }, []), api), "noopLimit canceled turn");
   });
   assert.equal((await store.list()).find((j) => j.agentId === "noopLimit")?.resetAt, "2026-10-06T05:00:00.000Z");
 
@@ -5947,7 +5947,7 @@ test("newer canceled or ordinary failed turns never suppress an earlier limit st
   await withTrackedCleanup(() => tlGate.release(), async (track, trackBg) => {
     trackBg(resumer.onTurnEnded(turnEnded("noopComp", "codex", { kind: "completed" }, []), api), "noopComp completion");
     await withDeadline(tlGate.paused, "noopComp timeline pause");
-    await track(resumer.onTurnEnded(turnEnded("noopComp", "codex", { kind: "canceled" }, []), api), "noopComp canceled turn");
+    await track(resumer.onTurnEnded(turnEnded("noopComp", "codex", { kind: "canceled", reason: "interrupted" }, []), api), "noopComp canceled turn");
   });
   assert.equal((await store.list()).find((j) => j.agentId === "noopComp"), undefined, "earlier completion must still clear sent row");
 });
