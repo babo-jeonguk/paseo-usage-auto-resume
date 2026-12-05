@@ -1,6 +1,6 @@
 import type { Waiting } from "../shared/rpc";
 import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS, overloadDue, type OverloadStep } from "../shared/schedule";
-import { ACCOUNT_CHANGED, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
+import { ACCOUNT_CHANGED, canceled, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
 import type { ResumeJob } from "./store";
 
 // How a reservation's row changes. Each transition states which fields it keeps, sets or drops,
@@ -29,7 +29,8 @@ export function pinned(current: ResumeJob | null, pin: Pin): "pending" | "sendin
 export const isSameJob = (left: ResumeJob | null, right: ResumeJob) =>
   left !== null && left.id === right.id && left.state === right.state && left.dueAt === right.dueAt &&
   left.resetAt === right.resetAt && left.identity === right.identity && left.model === right.model &&
-  left.kind === right.kind && left.overloadStep === right.overloadStep && left.retries === right.retries && left.waiting === right.waiting && left.baseline === right.baseline;
+  left.kind === right.kind && left.overloadStep === right.overloadStep && left.retries === right.retries && left.waiting === right.waiting &&
+  left.baseline === right.baseline && left.stoppedAt === right.stoppedAt;
 
 const UNKNOWN_RECHECK_MS = 15 * 60_000;
 
@@ -74,6 +75,8 @@ export type Replan = { write?: ResumeJob; end?: Outcome } | null;
 
 /**
  * The table's "a turn stops at a limit", for the row the stop finds, decided inside the write.
+ * - A row of a provider the agent has left is replaced, and none of it is kept or counted; a
+ *   pending one ends as `provider_changed` (see `priorOf`).
  * - A message the user sent since a pending reservation was made cancels it, and the stop gets a
  *   reservation of its own. The turn event cancels it first; this covers a pending reservation
  *   another stop wrote after that event read the agent. A stop concerns the agent, so it plans
@@ -87,10 +90,7 @@ export type Replan = { write?: ResumeJob; end?: Outcome } | null;
 export function replan(current: ResumeJob | null, stop: Stop): Replan {
   const { plan, at } = stop;
   const retry = plan.kind === "retry";
-  const pending = current?.state === "pending" ? current : null;
-  const superseded = !!pending && isLater(stop.baseline, pending.baseline);
-  const kept = superseded ? null : pending;
-  const previous = superseded ? null : current;
+  const { kept, previous, end } = priorOf(current, stop);
   let attempts: number, retries: number;
   if (kept) {
     if (kept.identity && stop.identity && kept.identity !== stop.identity) return { end: ACCOUNT_CHANGED };
@@ -127,7 +127,24 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     userChosenTime: keepTime || undefined,
   };
   if (kept && !kept.kind && unchanged(kept, job)) return null;
-  return { write: job, end: superseded ? NEW_MESSAGE : undefined };
+  return { write: job, end };
+}
+
+/**
+ * What a stop makes of the row it finds: a pending reservation it plans again (`kept`), the row
+ * whose continues it counts (`previous`), and how the row it replaces ends.
+ * - A row of another provider is one the agent has left, since a stop is planned only for the
+ *   provider the agent runs (Paseo 0.19 switches a conversation's provider under the same agent):
+ *   nothing of it is kept or counted, and a pending one ends as the due-time check would end it.
+ * - A pending row with a message sent since it was made is replaced and ends for that message.
+ */
+function priorOf(current: ResumeJob | null, stop: Pick<Stop, "provider" | "baseline">): { kept: ResumeJob | null; previous: ResumeJob | null; end?: Outcome } {
+  if (current && current.provider !== stop.provider) {
+    return { kept: null, previous: null, end: current.state === "pending" ? canceled("provider_changed", `provider changed to ${stop.provider}`) : undefined };
+  }
+  const pending = current?.state === "pending" ? current : null;
+  if (pending && isLater(stop.baseline, pending.baseline)) return { kept: null, previous: null, end: NEW_MESSAGE };
+  return { kept: pending, previous: current };
 }
 
 /** Every field the plan sets is what is stored already. */
@@ -181,16 +198,15 @@ export const sent = (current: ResumeJob): ResumeJob => ({ ...current, state: "se
 
 /** A final capacity failure: pending jobs win, otherwise reserve the next bounded stage, which neither advances nor restarts the limit retry sequence. */
 export function replanOverload(current: ResumeJob | null, stop: Omit<Stop, "plan">, random: () => number): Replan {
-  const superseded = current?.state === "pending" && isLater(stop.baseline, current.baseline);
-  if (current?.state === "pending" && !superseded) return null;
-  const previous = superseded ? null : current;
+  const { kept, previous, end } = priorOf(current, stop);
+  if (kept) return null;
   const attempts = previous ? previous.attempts + 1 : 0;
   if (attempts >= MAX_ATTEMPTS) return { end: { outcome: "gave_up", reason: "attempts", detail: "automatic continue bound reached" } };
   const done = previous?.kind === "overload" ? previous.overloadStep ?? 3 : 0;
   if (done >= 3) return { end: { outcome: "gave_up", reason: "overload_retries", detail: "three retries ended in another capacity failure" } };
   const overloadStep = (done + 1) as OverloadStep;
   return {
-    end: superseded ? NEW_MESSAGE : undefined,
+    end,
     write: {
       id: stop.id, agentId: stop.agentId, provider: stop.provider,
       kind: "overload", overloadStep, attempts, retries: previous?.retries ?? 0,

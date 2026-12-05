@@ -25,9 +25,9 @@ export function closingAssistantText(timeline: readonly AgentTimelineItem[]): st
  * submitted. Paseo 0.19.0 and 0.19.1 save that row before the agent record, so a crash can leave
  * `lastUserMessageAt` at the previous prompt. Only rows that carry the client's message ID count:
  * a row Paseo rebuilt from the provider's history after a restart has none, and is stamped with
- * the time of the rebuild. The rows' times come from the same clock as `since`, the time the
- * plugin saw a stop; Paseo's `lastUserMessageAt` is set just before a prompt's row is stamped,
- * so the two are never compared with each other.
+ * the time of the rebuild. `since` is when the plugin saw a stop, on the daemon host's clock like
+ * the rows. Paseo sets `lastUserMessageAt` and stamps the row separately (0.18 sets the message
+ * time first, 0.19 stamps the row first), so the two are never compared with each other.
  */
 export function promptRecordedAfter(timeline: readonly AgentTimelineEntry[], since: string): boolean {
   const after = Date.parse(since);

@@ -293,9 +293,9 @@ export function createResumer(options: {
 
   /**
    * Plans a reservation for a stop seen on `agent`. A stop belongs to the provider it happened on:
-   * after Paseo 0.19 switches the agent to another provider, that provider has not stopped, so
-   * nothing is planned. The provider is checked again just before the write, since the account
-   * check before it takes seconds.
+   * after Paseo 0.19 switches the agent to another provider, that provider has not stopped, so the
+   * stop changes nothing. The account check takes seconds, so the provider is read again just
+   * before either write the stop makes: the plan, or the cleanup for API billing.
    */
   async function schedule(
     api: ResumerApi,
@@ -311,7 +311,8 @@ export function createResumer(options: {
     const previous = (await store.list()).find((job) => job.agentId === agent.id);
     // A missed stop is planned unless a reservation is still waiting or being sent; after a sent
     // continue it counts as one more.
-    const waits = (row: ResumeJob | null | undefined) => !!row && row.state !== "sent";
+    // A pending row of a provider the agent has left does not wait: `replan` replaces it.
+    const waits = (row: ResumeJob | null | undefined) => !!row && (row.state === "sending" || (row.state === "pending" && row.provider === seen.provider));
     if (options.onlyIfNone && waits(previous)) return;
     const session = launchOf(agent.id, previous?.launch);
     const { launch } = session;
@@ -319,9 +320,10 @@ export function createResumer(options: {
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
     const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage");
     if (check.auth === "api") {
-      // Only a reservation still waiting is canceled; a continue already sent was reported.
+      // Only this provider's reservation still waiting is canceled; a continue already sent was reported.
+      if (await hasLeftProvider(api, agent.id, seen.provider)) return;
       launches.delete(agent.id);
-      await retire(agent.id, (current) => current.state === "pending",
+      await retire(agent.id, (current) => current.state === "pending" && current.provider === seen.provider,
         { ...API_ROUTE, title: titleOf(agent) }, { clearOthers: true });
       return;
     }
@@ -332,7 +334,7 @@ export function createResumer(options: {
     const background = await isBackground(api, agent);
     if (background && !settings.resumeBackground) return;
     if (overload && !(await overloadRetry())) return;
-    if (!(await stillOn(api, agent.id, seen.provider))) return;
+    if (await hasLeftProvider(api, agent.id, seen.provider)) return;
     const stop = {
       id: randomUUID(),
       agentId: agent.id, provider: seen.provider, plan, at: overload ? observedAt : at, baseline: agent.lastUserMessageAt ?? null,
@@ -362,15 +364,15 @@ export function createResumer(options: {
   }
 
   /**
-   * Whether the agent still runs `provider`. Only an agent read with another provider says no: one
-   * that cannot be read, or is gone, is left to the due-time checks, which cancel it then.
+   * Whether the agent, read now, runs another provider than `provider`. An agent that cannot be
+   * read, or is gone, has not been seen to leave it; the due-time checks decide it then.
    */
-  async function stillOn(api: ResumerApi, agentId: string, provider: string): Promise<boolean> {
+  async function hasLeftProvider(api: ResumerApi, agentId: string, provider: string): Promise<boolean> {
     const agent = await loadAgent(api, agentId).catch((error) => {
       throwIfConnectionClosed(error);
       return null;
     });
-    return !agent || agent.provider === provider;
+    return !!agent && agent.provider !== provider;
   }
 
   /**
@@ -590,6 +592,14 @@ export function createResumer(options: {
     } else if (await postpone(job, check, at, session.launch)) {
       return { result: "postponed" };
     }
+    // Once usage lets the continue go, and before the second reading below, so a provider switched
+    // during this read is still seen: the prompts the timeline recorded stand in for a message time
+    // the agent record lost. On Paseo 0.18 and earlier, reading the timeline loads a closed agent,
+    // which the continue would reopen anyway. One that cannot be read leaves the agent's message
+    // time to decide.
+    if (job.stoppedAt && promptRecordedAfter(await timelineTail(api, job.agentId), job.stoppedAt)) {
+      return cancel({ ...NEW_MESSAGE, title });
+    }
     // The usage lookup takes seconds, and Paseo's send unarchives an agent, clears its permission
     // requests and replaces a running turn, so the agent and the switches are read once more just
     // before the claim. The agent is read first, then the provider settings and the workspace's
@@ -602,13 +612,6 @@ export function createResumer(options: {
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
-    // Last, once every other check lets the continue go: the prompts the timeline recorded stand
-    // in for a message time the agent record lost. On Paseo 0.18 and earlier, reading the
-    // timeline loads a closed agent, which the continue would reopen anyway. One that cannot be
-    // read leaves the agent's message time to decide.
-    if (job.stoppedAt && promptRecordedAfter(await timelineTail(api, job.agentId), job.stoppedAt)) {
-      return cancel({ ...NEW_MESSAGE, title: latestTitle });
-    }
     // Claim before sending so a crash mid-send, or a tick and Resume now at once, never delivers
     // a second continue. The current row decides: the job may have been turned off while the
     // agent was being checked, which only stops the tick.
