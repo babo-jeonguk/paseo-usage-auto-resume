@@ -5476,21 +5476,24 @@ test("a delayed turn-end after switching away and back never erases a replacemen
   // Old Codex completion reads a Claude timeline snapshot and pauses right after readTimeline (in isOverloadStop).
   opts.timelineAgents = { swBack: { provider: "claude" } };
   pauseNextResumeSettings = true;
-  let replacement: Awaited<ReturnType<typeof store.list>>[number] | undefined;
-  await withTrackedCleanup(() => gate.release(), async (track, trackBg) => {
-    trackBg(resumer.onTurnEnded(turnEnded("swBack", "codex", { kind: "completed" }, []), api), "swBack old completion");
+  await withTrackedCleanup(() => gate.release(), async (_track, trackBg) => {
+    const oldComp = resumer.onTurnEnded(turnEnded("swBack", "codex", { kind: "completed" }, []), api);
+    trackBg(oldComp, "swBack old completion");
     await withDeadline(gate.paused, "swBack old completion pause");
-    // Meanwhile the agent switches back to Codex and a new limit stop creates a replacement reservation.
+    // Meanwhile the agent switches back to Codex and a new limit stop arrives; refresh fails on the old completion.
     opts.timelineAgents = { swBack: { provider: "codex" } };
     agents.set("swBack", { provider: "codex" });
-    await track(resumer.onTurnEnded(turnEnded("swBack", "codex", failed(CODEX_LIMIT)), api), "swBack replacement stop");
-    replacement = (await store.list()).find((j) => j.agentId === "swBack");
-    assert.equal(replacement?.provider, "codex");
-    // Now refresh fails when the old completion resumes into onTurn().
     opts.refreshError = new Error("transient refresh error");
+    const replacementStop = resumer.onTurnEnded(turnEnded("swBack", "codex", failed(CODEX_LIMIT)), api);
+    trackBg(replacementStop, "swBack replacement stop");
+    gate.release();
+    await withDeadline(oldComp, "swBack old completion finishes");
+    opts.refreshError = undefined;
+    await withDeadline(replacementStop, "swBack replacement stop finishes");
   });
 
-  assert.deepEqual((await store.list()).find((j) => j.agentId === "swBack"), replacement, "replacement reservation created after old turn-end started must survive");
+  const replacement = (await store.list()).find((j) => j.agentId === "swBack");
+  assert.equal(replacement?.provider, "codex", "replacement reservation created after old turn-end started must survive");
   assert.deepEqual((await recorded()).filter((line) => line.includes("provider_changed")), []);
 });
 
@@ -5709,16 +5712,18 @@ test("older completions never cancel a newer same-ID plan, and older stops never
     },
   });
 
-  // Case 1: older completion pauses in readTimeline while a newer limit stop replans the same reservation ID.
+  // Case 1: older completion pauses in readTimeline while a newer limit stop arrives; the newer 07:00 plan survives.
   await resumer.onTurnEnded(turnEnded("compOld", "codex", failed(CODEX_LIMIT)), api);
   pauseTimeline = true;
-  await withTrackedCleanup(() => tlGate.release(), async (track, trackBg) => {
-    trackBg(resumer.onTurnEnded(turnEnded("compOld", "codex", { kind: "completed" }, []), api), "compOld older completion");
+  await withTrackedCleanup(() => tlGate.release(), async (_track, trackBg) => {
+    const oldComp = resumer.onTurnEnded(turnEnded("compOld", "codex", { kind: "completed" }, []), api);
+    trackBg(oldComp, "compOld older completion");
     await withDeadline(tlGate.paused, "compOld timeline pause");
-    await track(
-      resumer.onTurnEnded(turnEnded("compOld", "codex", failed("You've hit your usage limit. Upgrade to Pro or try again in 4 hours.")), api),
-      "compOld newer limit stop",
-    );
+    const newerLimit = resumer.onTurnEnded(turnEnded("compOld", "codex", failed("You've hit your usage limit. Upgrade to Pro or try again in 4 hours.")), api);
+    trackBg(newerLimit, "compOld newer limit stop");
+    tlGate.release();
+    await withDeadline(oldComp, "compOld older completion finishes");
+    await withDeadline(newerLimit, "compOld newer limit stop finishes");
   });
   assert.equal((await store.list()).find((j) => j.agentId === "compOld")?.resetAt, "2026-10-06T07:00:00.000Z");
 
@@ -5944,10 +5949,15 @@ test("newer canceled or ordinary failed turns never suppress an earlier limit st
     attempts: 1, retries: 0, state: "sent", enabled: true,
   }));
   pauseTimeline = true;
-  await withTrackedCleanup(() => tlGate.release(), async (track, trackBg) => {
-    trackBg(resumer.onTurnEnded(turnEnded("noopComp", "codex", { kind: "completed" }, []), api), "noopComp completion");
+  await withTrackedCleanup(() => tlGate.release(), async (_track, trackBg) => {
+    const comp = resumer.onTurnEnded(turnEnded("noopComp", "codex", { kind: "completed" }, []), api);
+    trackBg(comp, "noopComp completion");
     await withDeadline(tlGate.paused, "noopComp timeline pause");
-    await track(resumer.onTurnEnded(turnEnded("noopComp", "codex", { kind: "canceled", reason: "interrupted" }, []), api), "noopComp canceled turn");
+    const canceledTurn = resumer.onTurnEnded(turnEnded("noopComp", "codex", { kind: "canceled", reason: "interrupted" }, []), api);
+    trackBg(canceledTurn, "noopComp canceled turn");
+    tlGate.release();
+    await withDeadline(comp, "noopComp completion finishes");
+    await withDeadline(canceledTurn, "noopComp canceled turn finishes");
   });
   assert.equal((await store.list()).find((j) => j.agentId === "noopComp"), undefined, "earlier completion must still clear sent row");
 });
@@ -5980,9 +5990,7 @@ test("delayed pre-ack completion still resets later attempts, and failed replace
 
   const sendGate = createGate();
   const tlGate = createGate();
-  const inspectGate = createGate();
   let pauseTimeline = false;
-  let pauseInspect = false;
 
   const { api, resumer } = await setup({
     delayComp: { provider: "codex" },
@@ -5994,23 +6002,21 @@ test("delayed pre-ack completion still resets later attempts, and failed replace
         await tlGate.park();
       }
     },
-    readSubscription: async (_api, agent) => {
-      if (agent.id === "delayComp" && pauseInspect) {
-        pauseInspect = false;
-        await inspectGate.park();
-      }
-      return { auth: "subscription", status: "ready", identity: "codex-acct" };
-    },
+    readSubscription: async () => ({ auth: "subscription", status: "ready", identity: "codex-acct" }),
   });
 
-  // Case 1: completion paused in timeline read settles before a later limit finishes inspecting.
-  await resumer.onTurnEnded(turnEnded("delayComp", "codex", failed(CODEX_LIMIT)), api);
+  // Case 1: completion paused in timeline read must serialize ahead of a later limit (even with 23 prior attempts and no inspect delay).
+  await realStore.update("delayComp", () => ({
+    id: "delay-comp-23", agentId: "delayComp", provider: "codex", resetAt: "2026-10-06T05:00:00.000Z",
+    dueAt: "2026-10-06T05:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
+    attempts: 23, retries: 0, state: "pending", enabled: true, identity: "codex-acct",
+  }));
   overrideSend(api, async (text, original) => {
     await sendGate.park();
     return original(text);
   });
   const pin = await pinOf(realStore, "delayComp");
-  await withTrackedCleanup(() => { tlGate.release(); inspectGate.release(); sendGate.release(); }, async (_track, trackBg) => {
+  await withTrackedCleanup(() => { tlGate.release(); sendGate.release(); }, async (_track, trackBg) => {
     const delivery = resumer.resumeNow(api, "delayComp", pin);
     trackBg(delivery, "delayComp delivery");
     await withDeadline(sendGate.paused, "delayComp send pause");
@@ -6018,19 +6024,19 @@ test("delayed pre-ack completion still resets later attempts, and failed replace
     const comp = resumer.onTurnEnded(turnEnded("delayComp", "codex", { kind: "completed" }, []), api);
     trackBg(comp, "delayComp completion");
     await withDeadline(tlGate.paused, "delayComp timeline pause");
-    pauseInspect = true;
+    // Fire the later limit with zero inspect pause while completion is still awaiting readTimeline.
     const laterLimit = resumer.onTurnEnded(turnEnded("delayComp", "codex", failed(CODEX_LIMIT)), api);
     trackBg(laterLimit, "delayComp later limit");
-    await withDeadline(inspectGate.paused, "delayComp inspect pause");
-    // Completion settles before the later limit reaches store.update.
+    // Give the later limit a tick to attempt racing ahead if turn settlement is not serialized.
+    await new Promise((r) => setTimeout(r, 30));
     tlGate.release();
     await withDeadline(comp, "delayComp completion settles");
-    inspectGate.release();
     await withDeadline(laterLimit, "delayComp later limit settles");
     sendGate.release();
     assert.deepEqual(await withDeadline(delivery, "delayComp delivery result"), { result: "sent" });
   });
-  assert.equal((await realStore.list()).find((j) => j.agentId === "delayComp")?.attempts, 0, "delayed completion must reset attempts for later limit");
+  const afterDelayComp = (await realStore.list()).find((j) => j.agentId === "delayComp");
+  assert.equal(afterDelayComp?.attempts, 0, "delayed completion must prevent inheriting 23 prior attempts and giving up early");
 
   // Case 2: a failed replacement write must not consume the completion marker before persistence.
   const sendGate2 = createGate();
@@ -6047,7 +6053,7 @@ test("delayed pre-ack completion still resets later attempts, and failed replace
     await track(resumer.onTurnEnded(turnEnded("writeFail", "codex", { kind: "completed" }, []), api), "writeFail completion");
     failNextReplacementWrite = true;
     await assert.rejects(
-      resumer.onTurnEnded(turnEnded("writeFail", "codex", failed(CODEX_LIMIT)), api),
+      withDeadline(resumer.onTurnEnded(turnEnded("writeFail", "codex", failed(CODEX_LIMIT)), api), "writeFail failing replacement"),
       /simulated disk write failure/,
     );
     sendGate2.release();
@@ -6086,4 +6092,195 @@ test("a limit stop on another provider never replaces an active sending claim be
     assert.deepEqual(await withDeadline(delivery, "crossSend delivery result"), { result: "sent" });
   });
   assert.equal((await store.list()).find((j) => j.agentId === "crossSend"), undefined, "obsolete codex claim drops once send finishes");
+});
+
+test("older limit stops never recreate a reservation while completion or API retirement is writing history", async () => {
+  const realHistory = history;
+  let historyGate = createGate();
+  let pauseHistoryFor: string | null = null;
+  history = {
+    list: () => realHistory.list(),
+    append: async (entry) => {
+      if (entry.agentId === pauseHistoryFor) {
+        pauseHistoryFor = null;
+        await historyGate.park();
+      }
+      return realHistory.append(entry);
+    },
+  };
+
+  let inspectGate = createGate();
+  let pauseInspect = false;
+  let nextAuth: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "codex-acct" };
+
+  const { api, resumer } = await setup({
+    histComp: { provider: "codex" },
+    histApi: { provider: "codex" },
+  }, {
+    readSubscription: async () => {
+      if (pauseInspect) {
+        pauseInspect = false;
+        await inspectGate.park();
+      }
+      return nextAuth;
+    },
+  });
+
+  // Case 1: completion deletes pending row, pauses in history.append; older limit must not recreate it.
+  await resumer.onTurnEnded(turnEnded("histComp", "codex", failed(CODEX_LIMIT)), api);
+  assert.ok((await store.list()).find((j) => j.agentId === "histComp"));
+  pauseInspect = true;
+  pauseHistoryFor = "histComp";
+  await withTrackedCleanup(() => { inspectGate.release(); historyGate.release(); }, async (_track, trackBg) => {
+    const olderLimit = resumer.onTurnEnded(turnEnded("histComp", "codex", failed(CODEX_LIMIT)), api);
+    trackBg(olderLimit, "histComp older limit");
+    await withDeadline(inspectGate.paused, "histComp inspect pause");
+    const comp = resumer.onTurnEnded(turnEnded("histComp", "codex", { kind: "completed" }, []), api);
+    trackBg(comp, "histComp completion");
+    await withDeadline(historyGate.paused, "histComp history pause");
+    inspectGate.release();
+    await withDeadline(olderLimit, "histComp older limit finishes during history write");
+    historyGate.release();
+    await withDeadline(comp, "histComp completion finishes");
+  });
+  assert.equal((await store.list()).find((j) => j.agentId === "histComp"), undefined, "older limit must not recreate row canceled during history write");
+
+  // Case 2: API-billing retirement deletes pending row, pauses in history.append; older subscription stop must not recreate it.
+  nextAuth = { auth: "subscription", status: "ready", identity: "codex-acct" };
+  await resumer.onTurnEnded(turnEnded("histApi", "codex", failed(CODEX_LIMIT)), api);
+  assert.ok((await store.list()).find((j) => j.agentId === "histApi"));
+  inspectGate = createGate();
+  historyGate = createGate();
+  pauseInspect = true;
+  pauseHistoryFor = "histApi";
+  await withTrackedCleanup(() => { inspectGate.release(); historyGate.release(); }, async (_track, trackBg) => {
+    const olderSub = resumer.onTurnEnded(turnEnded("histApi", "codex", failed(CODEX_LIMIT)), api);
+    trackBg(olderSub, "histApi older sub stop");
+    await withDeadline(inspectGate.paused, "histApi inspect pause");
+    nextAuth = { auth: "api", status: "unknown" };
+    const apiStop = resumer.onTurnEnded(turnEnded("histApi", "codex", failed(CODEX_LIMIT)), api);
+    trackBg(apiStop, "histApi newer api stop");
+    await withDeadline(historyGate.paused, "histApi history pause");
+    nextAuth = { auth: "subscription", status: "ready", identity: "codex-acct" };
+    inspectGate.release();
+    await withDeadline(olderSub, "histApi older sub stop finishes during history write");
+    historyGate.release();
+    await withDeadline(apiStop, "histApi newer api stop finishes");
+  });
+  assert.equal((await store.list()).find((j) => j.agentId === "histApi"), undefined, "older subscription stop must not recreate row retired during history write");
+});
+
+test("canceled turn new_message and other-provider turn-start retirement both block older limit stops from recreating the row", async () => {
+  let inspectGate = createGate();
+  let pauseInspect = false;
+
+  const { api, agents, resumer } = await setup({
+    cancelMsg: { provider: "codex", lastUserMessageAt: "2026-10-06T02:00:00.000Z" },
+    startSw: { provider: "codex" },
+  }, {
+    readSubscription: async () => {
+      if (pauseInspect) {
+        pauseInspect = false;
+        await inspectGate.park();
+      }
+      return { auth: "subscription", status: "ready", identity: "codex-acct" };
+    },
+  });
+
+  // Case 1: canceled turn seeing a newer user message deletes pending row; delayed older limit must not recreate it.
+  await resumer.onTurnEnded(turnEnded("cancelMsg", "codex", failed(CODEX_LIMIT)), api);
+  assert.ok((await store.list()).find((j) => j.agentId === "cancelMsg"));
+  pauseInspect = true;
+  await withTrackedCleanup(() => inspectGate.release(), async (track, trackBg) => {
+    trackBg(resumer.onTurnEnded(turnEnded("cancelMsg", "codex", failed(CODEX_LIMIT)), api), "cancelMsg older limit");
+    await withDeadline(inspectGate.paused, "cancelMsg inspect pause");
+    agents.set("cancelMsg", { provider: "codex", lastUserMessageAt: "2026-10-06T03:05:00.000Z" });
+    await track(resumer.onTurnEnded(turnEnded("cancelMsg", "codex", { kind: "canceled", reason: "interrupted" }, []), api), "cancelMsg canceled with newer message");
+    assert.equal((await store.list()).find((j) => j.agentId === "cancelMsg"), undefined);
+    assert.ok((await recorded()).includes("cancelMsg canceled/new_message"), "canceled turn must record new_message cancellation");
+  });
+  assert.equal((await store.list()).find((j) => j.agentId === "cancelMsg"), undefined, "older limit must not recreate row canceled by newer message");
+
+  // Case 2: Claude turn-start retires Codex row; switching back to Codex before delayed Codex inspect returns must not recreate it.
+  await resumer.onTurnEnded(turnEnded("startSw", "codex", failed(CODEX_LIMIT)), api);
+  assert.ok((await store.list()).find((j) => j.agentId === "startSw"));
+  inspectGate = createGate();
+  pauseInspect = true;
+  await withTrackedCleanup(() => inspectGate.release(), async (track, trackBg) => {
+    trackBg(resumer.onTurnEnded(turnEnded("startSw", "codex", failed(CODEX_LIMIT)), api), "startSw older codex limit");
+    await withDeadline(inspectGate.paused, "startSw inspect pause");
+    agents.set("startSw", { provider: "claude" });
+    await track(resumer.onTurnStarted("startSw", api, "claude"), "startSw claude turn start");
+    assert.equal((await store.list()).find((j) => j.agentId === "startSw"), undefined);
+    agents.set("startSw", { provider: "codex" });
+  });
+  assert.equal((await store.list()).find((j) => j.agentId === "startSw"), undefined, "delayed codex check must not recreate row retired by claude turn-start");
+});
+
+test("a delayed scan response carrying an obsolete error never overrides a newer completion or live limit", async () => {
+  let listGate = createGate();
+  let inspectGate = createGate();
+  let pauseList = false;
+  let pauseInspect = false;
+
+  const { api, agents, resumer } = await setup({
+    scanComp: { provider: "codex", status: "error", lastError: CODEX_LIMIT },
+    scanLive: { provider: "codex", status: "error", lastError: CODEX_LIMIT },
+  }, {
+    readSubscription: async (_api, agent) => {
+      if (agent.id === "scanLive" && pauseInspect) {
+        pauseInspect = false;
+        await inspectGate.park();
+      }
+      return { auth: "subscription", status: "ready", identity: "codex-acct" };
+    },
+  });
+
+  await resumer.attach(api);
+  // Clear rows created by initial attach scan so we can drive the delayed scan cleanly.
+  await store.update("scanComp", () => null);
+  await store.update("scanLive", () => null);
+
+  const origList = api.agents.list.bind(api.agents);
+  api.agents.list = async (query) => {
+    const snapshot = await origList(query);
+    if (pauseList) {
+      pauseList = false;
+      await listGate.park();
+    }
+    return snapshot;
+  };
+
+  // Case 1: scan captures obsolete error snapshot; live completion finishes before list resolves; scan must not recreate.
+  pauseList = true;
+  await withTrackedCleanup(() => listGate.release(), async (track, trackBg) => {
+    const delayedScan = resumer.scanIfAttached();
+    trackBg(delayedScan, "scanComp delayed scan");
+    await withDeadline(listGate.paused, "scanComp list pause");
+    agents.set("scanComp", { provider: "codex", status: "idle", lastError: null });
+    await track(resumer.onTurnEnded(turnEnded("scanComp", "codex", { kind: "completed" }, []), api), "scanComp live completion");
+    listGate.release();
+    await withDeadline(delayedScan, "scanComp delayed scan finishes");
+  });
+  assert.equal((await store.list()).find((j) => j.agentId === "scanComp"), undefined, "delayed obsolete scan must not schedule after newer completion");
+
+  // Case 2: scan captures obsolete 04:30 error; newer live 07:00 limit pauses in inspect; scan writes first, live 07:00 must still win.
+  await store.update("scanLive", () => null);
+  listGate = createGate();
+  inspectGate = createGate();
+  pauseList = true;
+  pauseInspect = true;
+  await withTrackedCleanup(() => { listGate.release(); inspectGate.release(); }, async (_track, trackBg) => {
+    const delayedScan = resumer.scanIfAttached();
+    trackBg(delayedScan, "scanLive delayed scan");
+    await withDeadline(listGate.paused, "scanLive list pause");
+    const liveLimit = resumer.onTurnEnded(turnEnded("scanLive", "codex", failed("You've hit your usage limit. Upgrade to Pro or try again in 4 hours.")), api);
+    trackBg(liveLimit, "scanLive live 07:00 limit");
+    await withDeadline(inspectGate.paused, "scanLive inspect pause");
+    listGate.release();
+    await withDeadline(delayedScan, "scanLive delayed scan finishes");
+    inspectGate.release();
+    await withDeadline(liveLimit, "scanLive live limit finishes");
+  });
+  assert.equal((await store.list()).find((j) => j.agentId === "scanLive")?.resetAt, "2026-10-06T07:00:00.000Z", "newer live 07:00 limit must win over delayed obsolete scan");
 });
