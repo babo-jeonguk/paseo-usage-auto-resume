@@ -1,7 +1,7 @@
-import type { AgentTimelineItem, PaseoAgent, PaseoApi } from "./paseo-types";
+import type { AgentTimelineEntry, AgentTimelineItem, PaseoAgent, PaseoApi } from "./paseo-types";
 import type { PluginHookEvents, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
-import { ACCOUNT_CHANGED, agentGate, API_ROUTE, canceled, turnAction, turnEventOf, type Cancellation, type Gate, type Outcome, type TurnEvent } from "./decisions";
+import { ACCOUNT_CHANGED, agentGate, API_ROUTE, canceled, isLater, NEW_MESSAGE, turnAction, turnEventOf, type Cancellation, type Gate, type Outcome, type TurnEvent } from "./decisions";
 import { claimed, isSameJob, noted, pinned, postponed, replan, replanOverload, rescheduled, sent, switched, verified, type Pin, type Plan } from "./reservation";
 import { detectOverloadStop } from "./overload";
 import { detectLimitStop } from "./limit";
@@ -17,6 +17,7 @@ import { continuePrompt, DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
+import { lastMessageAt } from "./timeline";
 
 /** Kept for callers that compare against the built-in prompt; sends go through `continuePrompt`. */
 export const CONTINUE_PROMPT = DEFAULT_CONTINUE_PROMPT;
@@ -201,14 +202,17 @@ export function createResumer(options: {
       const observedAt = now();
       let stop = null;
       let overloaded = false;
+      let timeline: AgentTimelineEntry[] = [];
       if (outcome.kind !== "canceled") {
         // The event carries an empty timeline, so the agent's own tail is read instead.
-        const timeline = await timelineTail(api, event.agent.id);
-        stop = detectLimitStop(outcome, timeline, observedAt);
-        if (!stop) overloaded = await isOverloadStop(api, event, timeline);
+        timeline = await timelineTail(api, event.agent.id);
+        const items = timeline.map((entry) => entry.item);
+        stop = detectLimitStop(outcome, items, observedAt);
+        if (!stop) overloaded = await isOverloadStop(api, event, items);
       }
       const kind = turnEventOf(outcome.kind, !!stop, overloaded);
-      await onTurn(api, event.agent.id, kind, stop || overloaded ? { resetAt: stop?.resetAt ?? null, observedAt } : undefined,
+      const provider = event.agent.provider;
+      await onTurn(api, event.agent.id, kind, stop || overloaded ? { resetAt: stop?.resetAt ?? null, observedAt, timeline, provider } : undefined,
         subagent ? { subagent, seenRow } : undefined);
     } catch (error) {
       // A daemon stopping mid-turn decides nothing here; the same turn may be seen after a restart.
@@ -251,7 +255,7 @@ export function createResumer(options: {
     api: ResumerApi,
     agentId: string,
     event: TurnEvent,
-    stop?: { resetAt: Date | null; observedAt: Date },
+    stop?: { resetAt: Date | null; observedAt: Date; timeline: readonly AgentTimelineEntry[]; provider: string },
     options?: { subagent: boolean; seenRow: ResumeJob | null },
   ): Promise<void> {
     // A legacy subagent's turn end acts on the row it saw before reading the timeline, so a
@@ -275,9 +279,12 @@ export function createResumer(options: {
     // The hook knows this even when the refreshed snapshot omits the labels.
     if (options?.subagent || (agent && isSubagent(agent))) return;
     if (!action.schedules || !agent || !stop) return;
+    // A stop is planned for the provider it happened on: after a switch, the agent's new provider
+    // has not stopped.
+    if (agent.provider !== stop.provider) return;
     const settings = await readSettings();
     const source = settings && (await resumableSource(api, agent.provider, settings));
-    if (source) await schedule(api, agent, source, stop.resetAt, stop.observedAt, { onlyIfNone: false, overload: event === "overload" });
+    if (source) await schedule(api, agent, source, stop.resetAt, stop.observedAt, stop.timeline, { onlyIfNone: false, overload: event === "overload" });
   }
 
   async function schedule(
@@ -286,6 +293,7 @@ export function createResumer(options: {
     source: UsageSource,
     stated: Date | null,
     observedAt: Date,
+    timeline: readonly AgentTimelineEntry[],
     options: { onlyIfNone: boolean; overload?: boolean },
   ): Promise<void> {
     // Only a parent agent's stops are resumed; a subagent's reservation is never planned.
@@ -317,7 +325,7 @@ export function createResumer(options: {
     if (options.overload && !(await overloadRetry())) return;
     const stop = {
       id: randomUUID(),
-      agentId: agent.id, provider: agent.provider, plan, at: options.overload ? observedAt : at, baseline: agent.lastUserMessageAt ?? null,
+      agentId: agent.id, provider: agent.provider, plan, at: options.overload ? observedAt : at, baseline: lastMessageAt(agent, timeline),
       identity: check.identity, model: subscriptionModel(agent), launch, background,
     };
     // Assigned inside the callback, which TypeScript does not follow.
@@ -364,8 +372,8 @@ export function createResumer(options: {
     }
   }
 
-  /** The agent's latest timeline items, oldest first; none, and a log line, when they cannot be read. */
-  async function timelineTail(api: ResumerApi, agentId: string): Promise<AgentTimelineItem[]> {
+  /** The agent's latest timeline entries, oldest first; none, and a log line, when they cannot be read. */
+  async function timelineTail(api: ResumerApi, agentId: string): Promise<AgentTimelineEntry[]> {
     let page;
     try {
       page = await api.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: TAIL_TIMELINE_ITEMS });
@@ -379,7 +387,7 @@ export function createResumer(options: {
       console.error(`[usage-auto-resume] could not read the timeline of ${agentId}`, page.error);
       return [];
     }
-    return [...page.entries].sort((left, right) => left.seqStart - right.seqStart).map((entry) => entry.item);
+    return [...page.entries].sort((left, right) => left.seqStart - right.seqStart);
   }
 
   /**
@@ -412,12 +420,16 @@ export function createResumer(options: {
       if (!settings.resumeBackground && (await isBackground(api, agent))) continue;
       const observedAt = new Date(agent.updatedAt);
       let stop = null;
+      let timeline: AgentTimelineEntry[] = [];
       if (agent.status === "error" && agent.lastError) {
         stop = detectLimitStop({ kind: "failed", error: { message: agent.lastError } }, [], observedAt);
+        // Read only for the baseline, which counts the prompts Paseo recorded as delivery does.
+        if (stop) timeline = await timelineTail(api, agent.id);
       } else if (source === "claude" || source === "antigravity") {
-        stop = detectLimitStop({ kind: "completed" }, await timelineTail(api, agent.id), observedAt);
+        timeline = await timelineTail(api, agent.id);
+        stop = detectLimitStop({ kind: "completed" }, timeline.map((entry) => entry.item), observedAt);
       }
-      if (stop) await schedule(api, agent, source, stop.resetAt, observedAt, { onlyIfNone: true });
+      if (stop) await schedule(api, agent, source, stop.resetAt, observedAt, timeline, { onlyIfNone: true });
     }
   }
 
@@ -524,7 +536,10 @@ export function createResumer(options: {
       }
       const gate = agentGate(job, agent, mode, source);
       if (gate) return gated(gate, title);
-      // agentGate returned null, which it only does for an agent it found.
+      // agentGate returned null, which it only does for an agent it found. Only a continue about
+      // to go reads the timeline, whose recorded prompts stand in for a message time the agent
+      // record lost; on Paseo 0.18 and earlier, reading it loads a closed agent.
+      if (isLater(lastMessageAt(agent!, await timelineTail(api, agent!.id)), job.baseline)) return gated(NEW_MESSAGE, title);
       return agent!;
     };
 

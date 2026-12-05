@@ -32,6 +32,21 @@ let history: HistoryStore;
 let clock: Date;
 /** Each agent's timeline as its last turn left it, which a turn end reads back. */
 const turnTimelines = new Map<string, AgentTimelineItem[]>();
+/** Timeline rows read back with this time; any other row is older than every message time used here. */
+const rowTimes = new WeakMap<AgentTimelineItem, string>();
+const EARLY_ROW = "2026-10-06T00:00:00.000Z";
+/** A prompt Paseo recorded as it was submitted, so it carries the client's message ID. */
+const recordedPrompt = (timestamp: string, text = "Keep going"): AgentTimelineItem => {
+  const item: AgentTimelineItem = { type: "user_message", text, clientMessageId: `client-${timestamp}` };
+  rowTimes.set(item, timestamp);
+  return item;
+};
+/** A prompt Paseo rebuilt from the provider's history: no client message ID, and the rebuild's time. */
+const replayedPrompt = (timestamp: string, text = "Implement the feature"): AgentTimelineItem => {
+  const item: AgentTimelineItem = { type: "user_message", text };
+  rowTimes.set(item, timestamp);
+  return item;
+};
 const savedCodexHome = process.env.CODEX_HOME;
 
 const jwt = (claims: Record<string, unknown>) =>
@@ -158,7 +173,8 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
             if (options.timelineFailure === "page") return { error: "timeline unavailable", entries: [] };
             return {
               error: null,
-              entries: (turnTimelines.get(agentId) ?? options.timelines?.[agentId] ?? []).map((item, seqStart) => ({ item, seqStart })),
+              entries: (turnTimelines.get(agentId) ?? options.timelines?.[agentId] ?? [])
+                .map((item, seqStart) => ({ item, seqStart, timestamp: rowTimes.get(item) ?? EARLY_ROW })),
             };
           },
         },
@@ -434,7 +450,11 @@ test("startup scan goes on past a Claude agent whose timeline read is rejected",
       a1: { provider: "codex", status: "error", lastError: CODEX_LIMIT },
     }, { timelineFailure: "throw" });
     assert.deepEqual((await store.list()).map((job) => job.agentId), ["a1"]);
-    assert.deepEqual(logged.mock.calls.map((call) => call.arguments[0]), ["[usage-auto-resume] could not read the timeline of m1"]);
+    // The Codex stop is planned from its error alone; its timeline is read only for the baseline.
+    assert.deepEqual(logged.mock.calls.map((call) => call.arguments[0]), [
+      "[usage-auto-resume] could not read the timeline of m1",
+      "[usage-auto-resume] could not read the timeline of a1",
+    ]);
   } finally {
     logged.mock.restore();
   }
@@ -569,6 +589,61 @@ test("a turn the user stopped still cancels for a message recorded after it star
   await resumer.onTurnEnded(turnEnded("a1", "codex", { kind: "canceled", reason: "interrupted" }), api);
   assert.deepEqual(await store.list(), []);
   assert.deepEqual(await recorded(), ["a1 canceled/new_message"]);
+});
+
+test("a prompt the timeline recorded after the stop cancels at the due time though the agent's message time lags", async () => {
+  // Paseo 0.19.0 and 0.19.1 save the prompt's timeline row first; a crash before the agent record
+  // is saved again leaves its lastUserMessageAt at the stop's prompt.
+  const { api, sent, resumer } = await setup({ a1: { provider: "codex" } });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [recordedPrompt("2026-10-06T02:00:00.000Z"), { type: "assistant_message", text: CODEX_LIMIT }]), api);
+  assert.equal((await store.list())[0]?.baseline, "2026-10-06T02:00:00.000Z");
+  turnTimelines.set("a1", [...turnTimelines.get("a1")!, recordedPrompt("2026-10-06T03:30:00.000Z")]);
+
+  advance(3 * 60 * MINUTE);
+  await resumer.tick();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(await recorded(), ["a1 canceled/new_message"]);
+});
+
+test("a prompt Paseo rebuilt from provider history after a restart is not a new message", async () => {
+  // Paseo 0.16 to 0.18 reopen a closed agent, and 0.19 opens one with no saved rows, from the
+  // provider's history: the rows have no client message ID and the time of the rebuild.
+  const { api, sent, resumer, agents } = await setup({ a1: { provider: "codex" } });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  agents.set("a1", { provider: "codex", status: "closed" });
+  turnTimelines.set("a1", [replayedPrompt("2026-10-06T05:01:30.000Z"), { type: "assistant_message", text: CODEX_LIMIT }]);
+
+  advance(3 * 60 * MINUTE);
+  await resumer.tick();
+  assert.deepEqual(sent, [{ agentId: "a1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(await recorded(), ["a1 continued"]);
+});
+
+test("the stop's own prompt never cancels its reservation when its row is stamped after the agent's message time", async () => {
+  // Paseo 0.18 sets lastUserMessageAt just before it stamps the prompt's row.
+  const prompt = recordedPrompt("2026-10-06T02:00:00.001Z");
+  // The startup scan plans a2's stop, which it missed, from the same kind of timeline.
+  const { api, sent, resumer } = await setup(
+    { a1: { provider: "codex" }, a2: { provider: "codex", status: "error", lastError: CODEX_LIMIT } },
+    { timelines: { a2: [prompt] } },
+  );
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [prompt, { type: "assistant_message", text: CODEX_LIMIT }]), api);
+  assert.deepEqual((await store.list()).map((job) => job.baseline), ["2026-10-06T02:00:00.001Z", "2026-10-06T02:00:00.001Z"]);
+
+  advance(3 * 60 * MINUTE);
+  await resumer.tick();
+  assert.deepEqual(sent.map((entry) => entry.agentId).sort(), ["a1", "a2"]);
+});
+
+test("a limit from the provider the agent has since switched from plans nothing", async () => {
+  // Paseo 0.19 switches a conversation's provider under the same agent ID; the old provider's turn
+  // end can be read after the switch.
+  const { api, resumer } = await setup({ a1: { provider: "codex" } });
+  await resumer.onTurnEnded(turnEnded("a1", "claude", failed(CODEX_LIMIT)), api);
+  assert.deepEqual(await store.list(), []);
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  assert.equal((await store.list())[0]?.provider, "codex");
 });
 
 test("a turn that fails without a limit keeps the reservation", async () => {
@@ -1869,7 +1944,8 @@ test("startup scan finds an Antigravity limit that ended a turn as completed, bu
   const jobs = await store.list();
   assert.deepEqual(jobs.map((job) => job.agentId).sort(), ["g1", "g3"]);
   assert.equal(jobs.find((job) => job.agentId === "g1")?.dueAt, "2026-10-06T05:07:00.000Z");
-  assert.deepEqual([...new Set(timelineReads.map((read) => read.agentId))].sort(), ["g1", "g2"], "Codex idle timelines are not read");
+  // g3's timeline is read only for the baseline of the stop its error shows.
+  assert.deepEqual([...new Set(timelineReads.map((read) => read.agentId))].sort(), ["g1", "g2", "g3"], "Codex idle timelines are not read");
 });
 
 test("an Antigravity reservation made before Paseo 0.17 split its model still continues, unless the model changed", async () => {
