@@ -6909,17 +6909,17 @@ test("a confirmed other-provider turn-start marks an in-flight sending claim so 
 
 test("Resume now cannot claim and send a pre-switch reservation once another provider's turn-start confirms the switch", async () => {
   const realStore = store;
-  const listGate = createGate();
-  let pauseNextList = false;
+  const retireGate = createGate();
+  let pauseNextUpdate = false;
   store = {
-    list: async () => {
-      if (pauseNextList) {
-        pauseNextList = false;
-        await listGate.park();
+    list: () => realStore.list(),
+    update: async (agentId, change) => {
+      if (agentId === "swClaim" && pauseNextUpdate) {
+        pauseNextUpdate = false;
+        await retireGate.park();
       }
-      return realStore.list();
+      return realStore.update(agentId, change);
     },
-    update: (agentId, change) => realStore.update(agentId, change),
   };
 
   const { api, agents, resumer, sent } = await setup({
@@ -6931,19 +6931,20 @@ test("Resume now cannot claim and send a pre-switch reservation once another pro
   await resumer.onTurnEnded(turnEnded("swClaim", "codex", failed(CODEX_LIMIT)), api);
   const oldPin = await pinOf(realStore, "swClaim");
 
-  await withTrackedCleanup(() => listGate.release(), async (_track, trackBg) => {
+  await withTrackedCleanup(() => retireGate.release(), async (_track, trackBg) => {
     agents.set("swClaim", { provider: "claude" });
-    pauseNextList = true;
+    pauseNextUpdate = true;
     const claudeStart = resumer.onTurnStarted("swClaim", api, "claude");
     trackBg(claudeStart, "swClaim claude start");
-    // Wait for claudeStart's entry loadAgent to resolve with Claude while any entry list would still be parked.
-    await withDeadline(api.agents.ref("swClaim").refresh(), "swClaim entry refresh");
+    // Wait until claudeStart confirmed Claude and reached its retirement store.update (still parked before writing).
+    await withDeadline(retireGate.paused, "swClaim retirement update pause");
     agents.set("swClaim", { provider: "codex" });
-    // Even if Resume now runs before listGate releases, it must not claim or send the pre-switch reservation.
+    // Even if Resume now reaches its claim store.update ahead of retirement, it must refuse to claim or send.
     const res = await withDeadline(resumer.resumeNow(api, "swClaim", oldPin), "swClaim resumeNow");
     assert.equal(res.result, "changed", "Resume now must refuse to claim pre-switch reservation after confirmed switch");
     assert.deepEqual(sent, []);
-    listGate.release();
+    retireGate.release();
     await withDeadline(claudeStart, "swClaim claude start finishes");
   });
+  assert.equal((await realStore.list()).find((j) => j.agentId === "swClaim"), undefined);
 });

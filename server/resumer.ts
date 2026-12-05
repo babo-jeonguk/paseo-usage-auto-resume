@@ -170,16 +170,19 @@ export function createResumer(options: {
   const markProviderConfirmed = (agentId: string, provider: string | undefined, seq: number | undefined) =>
     recordMaxSeq(confirmedProviderSeq, agentId, provider, seq);
 
+  function hasConfirmedOtherProvider(agentId: string, provider: string, seq: number): boolean {
+    const confirmed = confirmedProviderSeq.get(agentId);
+    if (!confirmed) return false;
+    for (const [other, confirmedSeq] of confirmed) {
+      if (other !== provider && seq < confirmedSeq) return true;
+    }
+    return false;
+  }
+
   function isStaleTurn(agentId: string, provider: string | undefined, stopSeq: number | undefined): boolean {
     if (stopSeq === undefined || !provider) return false;
     if (stopSeq < (settledTurnSeq.get(agentId)?.get(provider) ?? 0)) return true;
-    const confirmed = confirmedProviderSeq.get(agentId);
-    if (confirmed) {
-      for (const [other, seq] of confirmed) {
-        if (other !== provider && stopSeq < seq) return true;
-      }
-    }
-    return false;
+    return hasConfirmedOtherProvider(agentId, provider, stopSeq);
   }
 
   const turnQueues = new Map<string, Promise<void>>();
@@ -303,30 +306,53 @@ export function createResumer(options: {
     observer.onTurnStarted(agentId, eventProvider);
     const startSeq = ++eventSeq;
     const entrySwitchPromise = eventProvider
-      ? Promise.all([
-        store.list().then((jobs) => jobs.find((job) => job.agentId === agentId) ?? null),
-        loadAgent(api, agentId),
-      ]).then(
-        async ([entrySeenRow, agent]) => {
-          if (agent && agent.provider === eventProvider) {
-            markProviderConfirmed(agentId, eventProvider, startSeq);
-            if (entrySeenRow && entrySeenRow.provider !== eventProvider) {
-              const samePreSwitch = (current: ResumeJob) =>
-                current.id === entrySeenRow.id && current.provider === entrySeenRow.provider;
-              await retire(agentId, (current) => current.state === "pending" && samePreSwitch(current),
-                { ...canceled("provider_changed", `provider changed to ${eventProvider}`), title: titleOf(agent) },
-                { clearSent: samePreSwitch, afterUpdate: () => markTurnSettled(agentId, entrySeenRow.provider, startSeq) });
-            }
+      ? (async () => {
+        const agent = await loadAgent(api, agentId).catch((error) => {
+          throwIfConnectionClosed(error);
+          return null;
+        });
+        if (!agent || agent.provider !== eventProvider) return { ok: true as const };
+        markProviderConfirmed(agentId, eventProvider, startSeq);
+        let canceledRow = null as ResumeJob | null;
+        let clearedProvider: string | undefined;
+        let markedSendingProvider: string | undefined;
+        await store.update(agentId, (current) => {
+          canceledRow = null;
+          clearedProvider = undefined;
+          markedSendingProvider = undefined;
+          if (!current || current.provider === eventProvider) return undefined;
+          const origin = rowOriginSeq.get(agentId);
+          if (origin && origin.id === current.id && origin.seq > startSeq) return undefined;
+          if (current.state === "sending") {
+            completedSendingIds.add(current.id);
+            markedSendingProvider = current.provider;
+            return undefined;
           }
-          return { ok: true as const };
-        },
-        (error) => (isConnectionClosed(error) ? { closed: error as unknown } : { ok: true as const }),
-      )
+          if (current.state === "pending") {
+            canceledRow = current;
+            return null;
+          }
+          if (current.state === "sent") {
+            clearedProvider = current.provider;
+            return null;
+          }
+          return undefined;
+        });
+        const retiredProvider = canceledRow?.provider ?? clearedProvider ?? markedSendingProvider;
+        if (retiredProvider) markTurnSettled(agentId, retiredProvider, startSeq);
+        if (canceledRow || clearedProvider) rowOriginSeq.delete(agentId);
+        if (canceledRow) {
+          const outcome = { ...canceled("provider_changed", `provider changed to ${eventProvider}`), title: titleOf(agent) };
+          log(`${outcome.outcome} ${agentId}: ${outcome.detail}`);
+          await record(canceledRow, outcome);
+        }
+        return { ok: true as const };
+      })().catch((error) => ({ failed: error as unknown }))
       : null;
     return serializeTurn(agentId, async () => {
       if (entrySwitchPromise) {
         const entry = await entrySwitchPromise;
-        if ("closed" in entry) throw entry.closed;
+        if ("failed" in entry) throw entry.failed;
       }
       await onTurn(api, agentId, "started", undefined, { stopSeq: startSeq }, eventProvider);
     }).catch((error) => {
@@ -849,6 +875,9 @@ export function createResumer(options: {
     let note: string | undefined;
     const latest = await store.update(job.agentId, (current) => {
       if (!current || !isSameJob(current, job) || (!manual && !current.enabled)) return undefined;
+      const origin = rowOriginSeq.get(job.agentId);
+      const originSeq = origin && origin.id === current.id ? origin.seq : 0;
+      if (hasConfirmedOtherProvider(job.agentId, current.provider, originSeq)) return undefined;
       won = true;
       note = current.note;
       return claimed(current, check.identity, verifiedLaunch(check, session.launch));
