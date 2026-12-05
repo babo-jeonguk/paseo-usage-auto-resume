@@ -57,6 +57,8 @@ export interface Stop {
   plan: Plan;
   at: Date;
   baseline: string | null;
+  /** When the stop was seen; a reservation planned again keeps the time of the one it keeps. */
+  stoppedAt: string;
   identity?: string;
   model?: string;
   launch?: ResumeJob["launch"];
@@ -111,6 +113,7 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     resetAt: plan.kind === "reset" ? plan.resetAt.toISOString() : null,
     dueAt: keepTime ? kept!.dueAt : planned,
     baseline: stop.baseline,
+    stoppedAt: kept?.stoppedAt ?? stop.stoppedAt,
     attempts,
     retries,
     state: "pending",
@@ -192,7 +195,7 @@ export function replanOverload(current: ResumeJob | null, stop: Omit<Stop, "plan
       id: stop.id, agentId: stop.agentId, provider: stop.provider,
       kind: "overload", overloadStep, attempts, retries: previous?.retries ?? 0,
       dueAt: overloadDue(stop.at, overloadStep, random), resetAt: null,
-      baseline: stop.baseline, identity: stop.identity, model: stop.model, launch: stop.launch,
+      baseline: stop.baseline, stoppedAt: stop.stoppedAt, identity: stop.identity, model: stop.model, launch: stop.launch,
       state: "pending", enabled: true, background: stop.background || undefined,
     },
   };

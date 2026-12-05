@@ -1,7 +1,7 @@
 import type { AgentTimelineEntry, AgentTimelineItem, PaseoAgent, PaseoApi } from "./paseo-types";
 import type { PluginHookEvents, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
-import { ACCOUNT_CHANGED, agentGate, API_ROUTE, canceled, isLater, NEW_MESSAGE, turnAction, turnEventOf, type Cancellation, type Gate, type Outcome, type TurnEvent } from "./decisions";
+import { ACCOUNT_CHANGED, agentGate, API_ROUTE, canceled, NEW_MESSAGE, turnAction, turnEventOf, type Cancellation, type Gate, type Outcome, type TurnEvent } from "./decisions";
 import { claimed, isSameJob, noted, pinned, postponed, replan, replanOverload, rescheduled, sent, switched, verified, type Pin, type Plan } from "./reservation";
 import { detectOverloadStop } from "./overload";
 import { detectLimitStop } from "./limit";
@@ -17,7 +17,7 @@ import { continuePrompt, DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
-import { lastMessageAt } from "./timeline";
+import { promptRecordedAfter } from "./timeline";
 
 /** Kept for callers that compare against the built-in prompt; sends go through `continuePrompt`. */
 export const CONTINUE_PROMPT = DEFAULT_CONTINUE_PROMPT;
@@ -28,6 +28,16 @@ const TAIL_TIMELINE_ITEMS = 20;
 
 export type ResumerApi = Pick<PaseoApi, "agents" | "config" | "providers" | "workspaces">;
 type TurnEnded = PluginHookEvents["agent.turn.after"];
+
+/** A stop at a limit or an overload as the plugin saw it: on which provider, its stated reset, and when. */
+interface SeenStop {
+  provider: string;
+  resetAt: Date | null;
+  at: Date;
+  overload?: boolean;
+}
+
+const itemsOf = (entries: readonly AgentTimelineEntry[]): AgentTimelineItem[] => entries.map((entry) => entry.item);
 
 function log(message: string): void {
   console.log(`[usage-auto-resume] ${message}`);
@@ -202,18 +212,15 @@ export function createResumer(options: {
       const observedAt = now();
       let stop = null;
       let overloaded = false;
-      let timeline: AgentTimelineEntry[] = [];
       if (outcome.kind !== "canceled") {
         // The event carries an empty timeline, so the agent's own tail is read instead.
-        timeline = await timelineTail(api, event.agent.id);
-        const items = timeline.map((entry) => entry.item);
-        stop = detectLimitStop(outcome, items, observedAt);
-        if (!stop) overloaded = await isOverloadStop(api, event, items);
+        const timeline = itemsOf(await timelineTail(api, event.agent.id));
+        stop = detectLimitStop(outcome, timeline, observedAt);
+        if (!stop) overloaded = await isOverloadStop(api, event, timeline);
       }
       const kind = turnEventOf(outcome.kind, !!stop, overloaded);
-      const provider = event.agent.provider;
-      await onTurn(api, event.agent.id, kind, stop || overloaded ? { resetAt: stop?.resetAt ?? null, observedAt, timeline, provider } : undefined,
-        subagent ? { subagent, seenRow } : undefined);
+      const seen = stop || overloaded ? { provider: event.agent.provider, resetAt: stop?.resetAt ?? null, at: observedAt, overload: overloaded } : undefined;
+      await onTurn(api, event.agent.id, kind, seen, subagent ? { subagent, seenRow } : undefined);
     } catch (error) {
       // A daemon stopping mid-turn decides nothing here; the same turn may be seen after a restart.
       if (isConnectionClosed(error)) return log("turn end stopped: the daemon connection closed");
@@ -255,7 +262,7 @@ export function createResumer(options: {
     api: ResumerApi,
     agentId: string,
     event: TurnEvent,
-    stop?: { resetAt: Date | null; observedAt: Date; timeline: readonly AgentTimelineEntry[]; provider: string },
+    stop?: SeenStop,
     options?: { subagent: boolean; seenRow: ResumeJob | null },
   ): Promise<void> {
     // A legacy subagent's turn end acts on the row it saw before reading the timeline, so a
@@ -279,26 +286,28 @@ export function createResumer(options: {
     // The hook knows this even when the refreshed snapshot omits the labels.
     if (options?.subagent || (agent && isSubagent(agent))) return;
     if (!action.schedules || !agent || !stop) return;
-    // A stop is planned for the provider it happened on: after a switch, the agent's new provider
-    // has not stopped.
-    if (agent.provider !== stop.provider) return;
     const settings = await readSettings();
     const source = settings && (await resumableSource(api, agent.provider, settings));
-    if (source) await schedule(api, agent, source, stop.resetAt, stop.observedAt, stop.timeline, { onlyIfNone: false, overload: event === "overload" });
+    if (source) await schedule(api, agent, source, stop, { onlyIfNone: false });
   }
 
+  /**
+   * Plans a reservation for a stop seen on `agent`. A stop belongs to the provider it happened on:
+   * after Paseo 0.19 switches the agent to another provider, that provider has not stopped, so
+   * nothing is planned. The provider is checked again just before the write, since the account
+   * check before it takes seconds.
+   */
   async function schedule(
     api: ResumerApi,
     agent: PaseoAgent,
     source: UsageSource,
-    stated: Date | null,
-    observedAt: Date,
-    timeline: readonly AgentTimelineEntry[],
-    options: { onlyIfNone: boolean; overload?: boolean },
+    seen: SeenStop,
+    options: { onlyIfNone: boolean },
   ): Promise<void> {
     // Only a parent agent's stops are resumed; a subagent's reservation is never planned.
-    if (isSubagent(agent)) return;
-    if (options.overload && !(await overloadRetry())) return;
+    if (isSubagent(agent) || agent.provider !== seen.provider) return;
+    const { resetAt: stated, at: observedAt, overload } = seen;
+    if (overload && !(await overloadRetry())) return;
     const previous = (await store.list()).find((job) => job.agentId === agent.id);
     // A missed stop is planned unless a reservation is still waiting or being sent; after a sent
     // continue it counts as one more.
@@ -308,7 +317,7 @@ export function createResumer(options: {
     const { launch } = session;
     const at = now();
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
-    const check = await inspect(api, agent, source, at, session, stated || options.overload ? "identity" : "usage");
+    const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage");
     if (check.auth === "api") {
       // Only a reservation still waiting is canceled; a continue already sent was reported.
       launches.delete(agent.id);
@@ -322,18 +331,19 @@ export function createResumer(options: {
     // A background agent is resumed only when the user turns that on.
     const background = await isBackground(api, agent);
     if (background && !settings.resumeBackground) return;
-    if (options.overload && !(await overloadRetry())) return;
+    if (overload && !(await overloadRetry())) return;
+    if (!(await stillOn(api, agent.id, seen.provider))) return;
     const stop = {
       id: randomUUID(),
-      agentId: agent.id, provider: agent.provider, plan, at: options.overload ? observedAt : at, baseline: lastMessageAt(agent, timeline),
-      identity: check.identity, model: subscriptionModel(agent), launch, background,
+      agentId: agent.id, provider: seen.provider, plan, at: overload ? observedAt : at, baseline: agent.lastUserMessageAt ?? null,
+      stoppedAt: observedAt.toISOString(), identity: check.identity, model: subscriptionModel(agent), launch, background,
     };
     // Assigned inside the callback, which TypeScript does not follow.
     let ended = null as { row: ResumeJob; outcome: Outcome } | null;
     let written = null as ResumeJob | null;
     await store.update(agent.id, (current) => {
       if (options.onlyIfNone && waits(current)) return undefined;
-      const next = options.overload ? replanOverload(current, stop, random) : replan(current, stop);
+      const next = overload ? replanOverload(current, stop, random) : replan(current, stop);
       if (!next) return undefined;
       // A plan only ends the row it found.
       if (next.end && current) {
@@ -349,6 +359,18 @@ export function createResumer(options: {
     // Recorded outside the update so the job file is never held waiting on the history file.
     if (ended) await record(ended.row, { ...ended.outcome, title: titleOf(agent) });
     if (written) await retireIfSwitchedOff(written);
+  }
+
+  /**
+   * Whether the agent still runs `provider`. Only an agent read with another provider says no: one
+   * that cannot be read, or is gone, is left to the due-time checks, which cancel it then.
+   */
+  async function stillOn(api: ResumerApi, agentId: string, provider: string): Promise<boolean> {
+    const agent = await loadAgent(api, agentId).catch((error) => {
+      throwIfConnectionClosed(error);
+      return null;
+    });
+    return !agent || agent.provider === provider;
   }
 
   /**
@@ -418,18 +440,15 @@ export function createResumer(options: {
       if (agent.activeTurn || agent.pendingPermissions.length > 0 || agent.attentionReason === "permission") continue;
       // Read the workspace only for agents that could be scheduled; it is not needed to filter.
       if (!settings.resumeBackground && (await isBackground(api, agent))) continue;
+      // Paseo moves updatedAt when a turn ends, so a prompt recorded after it is a new message.
       const observedAt = new Date(agent.updatedAt);
       let stop = null;
-      let timeline: AgentTimelineEntry[] = [];
       if (agent.status === "error" && agent.lastError) {
         stop = detectLimitStop({ kind: "failed", error: { message: agent.lastError } }, [], observedAt);
-        // Read only for the baseline, which counts the prompts Paseo recorded as delivery does.
-        if (stop) timeline = await timelineTail(api, agent.id);
       } else if (source === "claude" || source === "antigravity") {
-        timeline = await timelineTail(api, agent.id);
-        stop = detectLimitStop({ kind: "completed" }, timeline.map((entry) => entry.item), observedAt);
+        stop = detectLimitStop({ kind: "completed" }, itemsOf(await timelineTail(api, agent.id)), observedAt);
       }
-      if (stop) await schedule(api, agent, source, stop.resetAt, observedAt, timeline, { onlyIfNone: true });
+      if (stop) await schedule(api, agent, source, { provider: agent.provider, resetAt: stop.resetAt, at: observedAt }, { onlyIfNone: true });
     }
   }
 
@@ -536,10 +555,7 @@ export function createResumer(options: {
       }
       const gate = agentGate(job, agent, mode, source);
       if (gate) return gated(gate, title);
-      // agentGate returned null, which it only does for an agent it found. Only a continue about
-      // to go reads the timeline, whose recorded prompts stand in for a message time the agent
-      // record lost; on Paseo 0.18 and earlier, reading it loads a closed agent.
-      if (isLater(lastMessageAt(agent!, await timelineTail(api, agent!.id)), job.baseline)) return gated(NEW_MESSAGE, title);
+      // agentGate returned null, which it only does for an agent it found.
       return agent!;
     };
 
@@ -586,6 +602,13 @@ export function createResumer(options: {
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
+    // Last, once every other check lets the continue go: the prompts the timeline recorded stand
+    // in for a message time the agent record lost. On Paseo 0.18 and earlier, reading the
+    // timeline loads a closed agent, which the continue would reopen anyway. One that cannot be
+    // read leaves the agent's message time to decide.
+    if (job.stoppedAt && promptRecordedAfter(await timelineTail(api, job.agentId), job.stoppedAt)) {
+      return cancel({ ...NEW_MESSAGE, title: latestTitle });
+    }
     // Claim before sending so a crash mid-send, or a tick and Resume now at once, never delivers
     // a second continue. The current row decides: the job may have been turned off while the
     // agent was being checked, which only stops the tick.

@@ -450,11 +450,7 @@ test("startup scan goes on past a Claude agent whose timeline read is rejected",
       a1: { provider: "codex", status: "error", lastError: CODEX_LIMIT },
     }, { timelineFailure: "throw" });
     assert.deepEqual((await store.list()).map((job) => job.agentId), ["a1"]);
-    // The Codex stop is planned from its error alone; its timeline is read only for the baseline.
-    assert.deepEqual(logged.mock.calls.map((call) => call.arguments[0]), [
-      "[usage-auto-resume] could not read the timeline of m1",
-      "[usage-auto-resume] could not read the timeline of a1",
-    ]);
+    assert.deepEqual(logged.mock.calls.map((call) => call.arguments[0]), ["[usage-auto-resume] could not read the timeline of m1"]);
   } finally {
     logged.mock.restore();
   }
@@ -629,7 +625,7 @@ test("the stop's own prompt never cancels its reservation when its row is stampe
     { timelines: { a2: [prompt] } },
   );
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [prompt, { type: "assistant_message", text: CODEX_LIMIT }]), api);
-  assert.deepEqual((await store.list()).map((job) => job.baseline), ["2026-10-06T02:00:00.001Z", "2026-10-06T02:00:00.001Z"]);
+  assert.equal((await store.list()).length, 2);
 
   advance(3 * 60 * MINUTE);
   await resumer.tick();
@@ -738,16 +734,17 @@ test("a continue that usage still holds reads no timeline, at the tick or from R
 
 test("a limit whose agent switches provider while the stop is being planned plans nothing", async () => {
   // Paseo 0.19 switches a conversation's provider under the same agent ID, here while the stop's
-  // account and background flag are read.
+  // account is read.
   let armed = false;
-  const agents: Record<string, Partial<PaseoAgent>> = { a1: { provider: "codex" } };
-  const { api, resumer, agents: live } = await setup(agents, {
-    duringWorkspaceRead: async () => {
-      if (!armed) return;
+  let live: Map<string, Partial<PaseoAgent>> | undefined;
+  const { api, resumer, agents } = await setup({ a1: { provider: "codex" } }, {
+    readSubscription: async () => {
+      if (armed) live!.set("a1", { provider: "claude" });
       armed = false;
-      live.set("a1", { provider: "claude" });
+      return { auth: "subscription", status: "unknown", identity: `codex:${CODEX_EMAIL}` };
     },
   });
+  live = agents;
   armed = true;
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   assert.deepEqual(await store.list(), []);
@@ -823,16 +820,18 @@ test("the agent is read again after the usage lookup, before anything is claimed
   for (const [result, change] of changes) {
     clock = START;
     let agents: Map<string, Partial<PaseoAgent>> | undefined;
+    let armed = false;
     const base = { provider: "codex", model: "gpt-a" } as Partial<PaseoAgent>;
+    // Changes the agent during the due-time usage lookup only; the plan's own lookup sees it as it is.
     const ready: SubscriptionReader = async () => {
-      if (change) agents!.set("a1", { ...base, ...change });
-      else agents!.delete("a1");
+      if (armed && change) agents!.set("a1", { ...base, ...change });
+      else if (armed) agents!.delete("a1");
       return { auth: "subscription", status: "ready", identity: "account-model" };
     };
     const fake = await setup({ a1: base }, { readSubscription: ready });
     agents = fake.agents;
     await fake.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), fake.api);
-    agents.set("a1", base);
+    armed = true;
     const outcome = await fake.resumer.resumeNow(fake.api, "a1", await pinOf(store, "a1", "2026-10-06T05:02:00.000Z"));
     assert.deepEqual(outcome, result === "busy" ? { result: "busy" } : { result: "canceled", reason: result }, result);
     assert.deepEqual(fake.sent, [], result);
@@ -2051,8 +2050,7 @@ test("startup scan finds an Antigravity limit that ended a turn as completed, bu
   const jobs = await store.list();
   assert.deepEqual(jobs.map((job) => job.agentId).sort(), ["g1", "g3"]);
   assert.equal(jobs.find((job) => job.agentId === "g1")?.dueAt, "2026-10-06T05:07:00.000Z");
-  // g3's timeline is read only for the baseline of the stop its error shows.
-  assert.deepEqual([...new Set(timelineReads.map((read) => read.agentId))].sort(), ["g1", "g2", "g3"], "Codex idle timelines are not read");
+  assert.deepEqual([...new Set(timelineReads.map((read) => read.agentId))].sort(), ["g1", "g2"], "Codex idle timelines are not read");
 });
 
 test("an Antigravity reservation made before Paseo 0.17 split its model still continues, unless the model changed", async () => {

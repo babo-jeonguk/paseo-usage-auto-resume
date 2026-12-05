@@ -11,11 +11,11 @@ const LATER = "2026-10-06T03:00:00.000Z";
 
 const job = (fields: Partial<ResumeJob> = {}): ResumeJob => ({
   id: "r1", agentId: "a1", provider: "codex", resetAt: null, dueAt: "2026-10-06T05:02:00.000Z", baseline: BASELINE,
-  attempts: 0, retries: 0, state: "pending", enabled: true, ...fields,
+  stoppedAt: "2026-10-06T02:30:00.000Z", attempts: 0, retries: 0, state: "pending", enabled: true, ...fields,
 });
 const AT = new Date("2026-10-06T03:00:00.000Z");
 const RESET = new Date("2026-10-06T05:00:00.000Z");
-const stop = (plan: Plan, fields: Partial<Stop> = {}): Stop => ({ id: "r2", agentId: "a1", provider: "codex", plan, at: AT, baseline: BASELINE, ...fields });
+const stop = (plan: Plan, fields: Partial<Stop> = {}): Stop => ({ id: "r2", agentId: "a1", provider: "codex", plan, at: AT, baseline: BASELINE, stoppedAt: AT.toISOString(), ...fields });
 const reset = stop({ kind: "reset", resetAt: RESET });
 const retry = stop({ kind: "retry" });
 const written = (result: ReturnType<typeof replan>) => {
@@ -23,6 +23,17 @@ const written = (result: ReturnType<typeof replan>) => {
   return result.write;
 };
 const ended = (result: ReturnType<typeof replan>) => result?.end?.reason ?? null;
+
+test("a reservation planned again keeps when its stop was seen; a new one, or one saved without it, takes the stop's", () => {
+  const earlier = "2026-10-06T02:30:00.000Z";
+  assert.equal(written(replan(job({ stoppedAt: earlier }), reset)).stoppedAt, earlier);
+  assert.equal(written(replan(job({ stoppedAt: undefined }), reset)).stoppedAt, AT.toISOString());
+  for (const state of ["sent", "sending"] as const) {
+    assert.equal(written(replan(job({ state, stoppedAt: earlier }), reset)).stoppedAt, AT.toISOString(), state);
+  }
+  assert.equal(written(replan(job({ stoppedAt: earlier }), { ...reset, baseline: LATER })).stoppedAt, AT.toISOString(), "superseded");
+  assert.equal(written(replanOverload(null, reset, () => 0.5)).stoppedAt, AT.toISOString());
+});
 
 test("a pending reservation planned again keeps the user's settings, its account and model, and counts nothing", () => {
   const pending = job({ attempts: 23, retries: 2, identity: "account-a", model: "gpt-a", enabled: false, note: "x", resetAt: "2026-10-06T04:00:00.000Z" });
