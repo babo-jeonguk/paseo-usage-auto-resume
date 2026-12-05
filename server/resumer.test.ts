@@ -5617,6 +5617,17 @@ test("a completed turn clears its sent record even if the row transitioned from 
   // Next limit stop starts fresh at attempts: 0.
   await resumer.onTurnEnded(turnEnded("sendTrans", "codex", failed(CODEX_LIMIT)), api);
   assert.equal((await store.list()).find((j) => j.agentId === "sendTrans")?.attempts, 0);
+
+  // Also verify same-ID pending -> sent transition during timeline read clears quietly (no canceled history).
+  await store.update("sendTrans", () => ({
+    id: "pend-to-sent-id", agentId: "sendTrans", provider: "codex", resetAt: "2026-10-06T05:00:00.000Z",
+    dueAt: "2026-10-06T05:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
+    attempts: 0, retries: 0, state: "pending", enabled: true,
+  }));
+  transitioned = false;
+  await resumer.onTurnEnded(turnEnded("sendTrans", "codex", { kind: "completed" }, []), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "sendTrans"), undefined, "same-id pending -> sent record must be cleared quietly");
+  assert.deepEqual(await recorded(), []);
 });
 
 test("onTurnEnded samples observedAt before awaiting the store read so a stated reset is not pushed to the next day", async () => {
