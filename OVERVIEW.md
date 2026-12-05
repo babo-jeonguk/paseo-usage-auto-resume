@@ -8,8 +8,8 @@ In the plugin's settings you can choose which providers are resumed, include the
 
 Requires Paseo daemon and app 0.16.0 or later, plugins enabled, the provider CLI signed in on the daemon host, and the host kept awake. OpenCode 2.2.2 or later is required for OpenCode agents. Agents billed through an API key or another billing route, and subagents created by another agent, are not resumed (their parent agent manages them).
 
-Sending your own message to an agent, switching its provider, or archiving it cancels its resume, as does the agent waiting for permission when the resume is due.
+Sending your own message to an agent, or archiving it, cancels its resume, as does the agent waiting for permission when the resume is due.
 
 ## Your data
 
-The plugin reads agent state, recent timeline entries (limit messages and user-message timestamps), Paseo's message queue (on Paseo 0.19+), provider CLI sign-ins and OpenCode's local database and auth file on the daemon host. Usage checks contact the provider's account service without using model turns. Sign-in tokens and OpenCode's Console or Go keys are never saved or logged. Reservations, extra instructions and a changed continue message are stored on the daemon host; extra instructions are deleted once sent. The continue message reaches your existing agent through Paseo, like a message you send yourself.
+The plugin reads agent state, recent limit messages, provider CLI sign-ins and OpenCode's local database and auth file on the daemon host. Usage checks contact the provider's account service without using model turns. Sign-in tokens and OpenCode's Console or Go keys are never saved or logged. Reservations, extra instructions and a changed continue message are stored on the daemon host; extra instructions are deleted once sent. The continue message reaches your existing agent through Paseo, like a message you send yourself.

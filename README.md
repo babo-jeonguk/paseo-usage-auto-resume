@@ -42,7 +42,7 @@ paseo plugin install github:babo-jeonguk/paseo-usage-auto-resume
 2. Keep using your agents as usual. When one stops at its limit, a resume appears in the list.
 3. At the scheduled time, the agent is asked to continue in the same conversation.
 
-Sending your own message to the agent, switching its provider, or archiving it cancels its resume. So does the agent waiting for your permission when the resume is due.
+Sending your own message to the agent, or archiving it, cancels its resume. So does the agent waiting for your permission when the resume is due.
 
 In the list, each resume has:
 
@@ -85,7 +85,7 @@ This also deletes the plugin's settings. Reservations and recent activity stay i
 
 ## Your data
 
-- The plugin reads your agents' state, recent timeline entries (limit messages and user-message timestamps), Paseo's message queue (on Paseo 0.19+), your provider CLI sign-ins and OpenCode's local database and auth file on the daemon host.
+- The plugin reads your agents' state, their recent limit messages, your provider CLI sign-ins and OpenCode's local database and auth file on the daemon host.
 - Codex, Claude and OpenCode Go usage checks contact the provider's account service and don't use any model turns. Sign-in tokens and OpenCode's Console or Go keys are never saved or logged.
 - Free OpenCode models use the limit time OpenCode recorded in its local database.
 - Reservations, extra instructions and a changed continue prompt are stored on the daemon host. Extra instructions are deleted once sent.
