@@ -5991,6 +5991,7 @@ test("delayed pre-ack completion still resets later attempts, and failed replace
   const sendGate = createGate();
   const tlGate = createGate();
   let pauseTimeline = false;
+  let countingTurnReads = false;
   let compReleased = false;
   let timelineReads = 0;
 
@@ -5999,7 +6000,7 @@ test("delayed pre-ack completion still resets later attempts, and failed replace
     writeFail: { provider: "codex" },
   }, {
     duringTimelineRead: async (agentId) => {
-      if (agentId !== "delayComp") return;
+      if (agentId !== "delayComp" || !countingTurnReads) return;
       timelineReads += 1;
       if (pauseTimeline) {
         pauseTimeline = false;
@@ -6027,6 +6028,7 @@ test("delayed pre-ack completion still resets later attempts, and failed replace
     const delivery = resumer.resumeNow(api, "delayComp", pin);
     trackBg(delivery, "delayComp delivery");
     await withDeadline(sendGate.paused, "delayComp send pause");
+    countingTurnReads = true;
     pauseTimeline = true;
     const comp = resumer.onTurnEnded(turnEnded("delayComp", "codex", { kind: "completed" }, []), api);
     trackBg(comp, "delayComp completion");
