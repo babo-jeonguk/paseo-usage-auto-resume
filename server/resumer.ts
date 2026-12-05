@@ -154,25 +154,21 @@ export function createResumer(options: {
   /** Send-claim IDs whose turn already finished (or switched provider) before `send()` acknowledged. */
   const completedSendingIds = new Set<string>();
 
-  function markTurnSettled(agentId: string, provider: string | undefined, stopSeq: number | undefined): void {
-    if (stopSeq === undefined || !provider) return;
-    let byProvider = settledTurnSeq.get(agentId);
-    if (!byProvider) {
-      byProvider = new Map();
-      settledTurnSeq.set(agentId, byProvider);
-    }
-    byProvider.set(provider, Math.max(byProvider.get(provider) ?? 0, stopSeq));
-  }
-
-  function markProviderConfirmed(agentId: string, provider: string | undefined, seq: number | undefined): void {
+  function recordMaxSeq(map: Map<string, Map<string, number>>, agentId: string, provider: string | undefined, seq: number | undefined): void {
     if (seq === undefined || !provider) return;
-    let byProvider = confirmedProviderSeq.get(agentId);
+    let byProvider = map.get(agentId);
     if (!byProvider) {
       byProvider = new Map();
-      confirmedProviderSeq.set(agentId, byProvider);
+      map.set(agentId, byProvider);
     }
     byProvider.set(provider, Math.max(byProvider.get(provider) ?? 0, seq));
   }
+
+  const markTurnSettled = (agentId: string, provider: string | undefined, stopSeq: number | undefined) =>
+    recordMaxSeq(settledTurnSeq, agentId, provider, stopSeq);
+
+  const markProviderConfirmed = (agentId: string, provider: string | undefined, seq: number | undefined) =>
+    recordMaxSeq(confirmedProviderSeq, agentId, provider, seq);
 
   function isStaleTurn(agentId: string, provider: string | undefined, stopSeq: number | undefined): boolean {
     if (stopSeq === undefined || !provider) return false;
@@ -308,23 +304,21 @@ export function createResumer(options: {
     const startSeq = ++turnEndSeq;
     const entryAgentPromise = eventProvider
       ? loadAgent(api, agentId).then(
-        (agent) => ({ agent }),
-        (error) => (isConnectionClosed(error) ? { closed: error as unknown } : { agent: null as PaseoAgent | null }),
+        (agent) => {
+          if (agent && agent.provider === eventProvider) {
+            markProviderConfirmed(agentId, eventProvider, startSeq);
+          }
+          return { ok: true as const };
+        },
+        (error) => (isConnectionClosed(error) ? { closed: error as unknown } : { ok: true as const }),
       )
       : null;
     return serializeTurn(agentId, async () => {
-      let preloadedAgent: PaseoAgent | null | undefined;
       if (entryAgentPromise) {
         const entry = await entryAgentPromise;
         if ("closed" in entry) throw entry.closed;
-        preloadedAgent = entry.agent;
-        if (eventProvider && entry.agent && entry.agent.provider === eventProvider) {
-          markProviderConfirmed(agentId, eventProvider, startSeq);
-        }
       }
-      await onTurn(api, agentId, "started", undefined,
-        entryAgentPromise ? { stopSeq: startSeq, preloadedAgent } : { stopSeq: startSeq },
-        eventProvider);
+      await onTurn(api, agentId, "started", undefined, { stopSeq: startSeq }, eventProvider);
     }).catch((error) => {
       if (isConnectionClosed(error)) return log(`turn start of ${agentId} stopped: the daemon connection closed`);
       throw error;
@@ -341,7 +335,7 @@ export function createResumer(options: {
     agentId: string,
     event: TurnEvent,
     stop?: { resetAt: Date | null; observedAt: Date },
-    options?: { subagent?: boolean; seenRow?: ResumeJob | null; stopSeq?: number; preloadedAgent?: PaseoAgent | null },
+    options?: { subagent?: boolean; seenRow?: ResumeJob | null; stopSeq?: number },
     eventProvider?: string,
     timeline?: TimelineTail,
   ): Promise<PendingPlan | null> {
@@ -350,14 +344,12 @@ export function createResumer(options: {
     const seenRow = options && "seenRow" in options ? (options.seenRow ?? null) : (await store.list()).find((job) => job.agentId === agentId) ?? null;
     // An agent that cannot be read only loses the message check; a finished turn still clears. A
     // closed connection says nothing about the agent, so the turn event stops instead.
-    const refreshed = options && "preloadedAgent" in options
-      ? options.preloadedAgent ?? null
-      : seenRow || event === "limit" || event === "overload"
-        ? await loadAgent(api, agentId).catch((error) => {
-          throwIfConnectionClosed(error);
-          return null;
-        })
-        : null;
+    const refreshed = seenRow || event === "limit" || event === "overload"
+      ? await loadAgent(api, agentId).catch((error) => {
+        throwIfConnectionClosed(error);
+        return null;
+      })
+      : null;
     if (eventProvider && refreshed && refreshed.provider === eventProvider) {
       markProviderConfirmed(agentId, eventProvider, options?.stopSeq);
     }
@@ -400,7 +392,7 @@ export function createResumer(options: {
         const isOlderRow = options?.stopSeq !== undefined && originSeq !== undefined && originSeq <= options.stopSeq;
         const targetMatches = !!current && !isNewerRow && (
           (seenRow !== null && current.id === seenRow.id)
-          || (event === "finished" && isOlderRow)
+          || (seenRow === null && event === "finished" && isOlderRow)
         );
         if (!targetMatches) {
           schedules = schedulesWithoutRow();
@@ -607,7 +599,6 @@ export function createResumer(options: {
    * 0.17), end idle with a closing notice.
    */
   async function scan(api: ResumerApi): Promise<void> {
-    const scanSeq = ++turnEndSeq;
     const settings = await readSettings();
     if (!settings) return;
     const { config } = await api.config.get();
@@ -618,6 +609,7 @@ export function createResumer(options: {
       sort: [{ key: "updated_at", direction: "desc" }],
       page: { limit: 200 },
     };
+    const scanSeq = ++turnEndSeq;
     const { entries } = await api.agents.list(query);
     const since = now().getTime() - SCAN_WINDOW_MS;
     for (const { agent } of entries) {
