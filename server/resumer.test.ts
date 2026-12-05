@@ -6520,3 +6520,237 @@ test("a scan waits for an in-flight completion to clear a sent row before planni
   const job = (await store.list()).find((j) => j.agentId === "scanSent");
   assert.equal(job?.attempts, 0, "scan after in-flight completion must start fresh at zero attempts");
 });
+
+test("queued other-provider turn-start confirms switch immediately without reusing a stale snapshot to cancel a fresh replacement", async () => {
+  const tlGate = createGate();
+  const inspectGate = createGate();
+  let pauseTimeline = false;
+  let pauseInspect = false;
+
+  const { api, agents, resumer } = await setup({
+    qStartCancel: { provider: "codex", status: "idle" },
+    qStartConfirm: { provider: "codex", status: "idle" },
+  }, {
+    duringTimelineRead: async (agentId) => {
+      if ((agentId === "qStartCancel" || agentId === "qStartConfirm") && pauseTimeline) {
+        pauseTimeline = false;
+        await tlGate.park();
+      }
+    },
+    readSubscription: async (_api, agent) => {
+      if (agent.id === "qStartConfirm" && pauseInspect) {
+        pauseInspect = false;
+        await inspectGate.park();
+      }
+      return { auth: "subscription", status: "ready", identity: "codex-acct" };
+    },
+  });
+
+  // Case 1 (STANDARDS-37/SPEC-29): Claude turn-start captures Claude snapshot while queue is held;
+  // agent switches back to Codex and scan creates a fresh Codex row; queued Claude start must not cancel it.
+  await resumer.attach(api);
+  pauseTimeline = true;
+  await withTrackedCleanup(() => tlGate.release(), async (_track, trackBg) => {
+    const holder = resumer.onTurnEnded(turnEnded("qStartCancel", "codex", failed("ordinary error")), api);
+    trackBg(holder, "qStartCancel holder");
+    await withDeadline(tlGate.paused, "qStartCancel holder pause");
+    agents.set("qStartCancel", { provider: "claude", status: "idle" });
+    const claudeStart = resumer.onTurnStarted("qStartCancel", api, "claude");
+    trackBg(claudeStart, "qStartCancel queued claude start");
+    // Wait for entry refresh to capture the Claude snapshot before switching back to Codex.
+    await api.agents.ref("qStartCancel").refresh();
+    agents.set("qStartCancel", { provider: "codex", status: "error", lastError: CODEX_LIMIT });
+    // Pre-write a fresh Codex row (as an in-flight scan completing before claudeStart runs would).
+    const scanBefore = resumer.scan(api);
+    trackBg(scanBefore, "qStartCancel scan");
+    tlGate.release();
+    await withDeadline(holder, "qStartCancel holder finishes");
+    await withDeadline(claudeStart, "qStartCancel claude start finishes");
+    await withDeadline(scanBefore, "qStartCancel scan finishes");
+  });
+  // Also test the direct order where a fresh Codex row already exists when queued claudeStart runs.
+  const tlGate2 = createGate();
+  let pauseTimeline2 = false;
+  const { api: api2, agents: agents2, resumer: resumer2 } = await setup({
+    qStartCancel2: { provider: "codex", status: "idle" },
+  }, {
+    duringTimelineRead: async (agentId) => {
+      if (agentId === "qStartCancel2" && pauseTimeline2) {
+        pauseTimeline2 = false;
+        await tlGate2.park();
+      }
+    },
+    readSubscription: async () => ({ auth: "subscription", status: "ready", identity: "codex-acct" }),
+  });
+  pauseTimeline2 = true;
+  await withTrackedCleanup(() => tlGate2.release(), async (_track, trackBg) => {
+    const holder2 = resumer2.onTurnEnded(turnEnded("qStartCancel2", "codex", failed("ordinary error")), api2);
+    trackBg(holder2, "qStartCancel2 holder");
+    await withDeadline(tlGate2.paused, "qStartCancel2 holder pause");
+    agents2.set("qStartCancel2", { provider: "claude", status: "idle" });
+    const claudeStart2 = resumer2.onTurnStarted("qStartCancel2", api2, "claude");
+    trackBg(claudeStart2, "qStartCancel2 queued claude start");
+    await api2.agents.ref("qStartCancel2").refresh();
+    agents2.set("qStartCancel2", { provider: "codex", status: "error", lastError: CODEX_LIMIT });
+    // Fresh Codex row written while claudeStart2 is still queued.
+    await store.update("qStartCancel2", () => ({
+      id: "fresh-codex-row", agentId: "qStartCancel2", provider: "codex", resetAt: "2026-10-06T05:00:00.000Z",
+      dueAt: "2026-10-06T05:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
+      attempts: 0, retries: 0, state: "pending", enabled: true, identity: "codex-acct",
+    }));
+    tlGate2.release();
+    await withDeadline(holder2, "qStartCancel2 holder finishes");
+    await withDeadline(claudeStart2, "qStartCancel2 claude start finishes");
+  });
+  assert.equal((await store.list()).find((j) => j.agentId === "qStartCancel2")?.id, "fresh-codex-row", "queued claude turn-start must not reuse stale Claude snapshot to cancel fresh Codex row");
+
+  // Case 2 (STANDARDS-48/SPEC-29): Claude turn-start confirms switch immediately while queued,
+  // blocking an older Codex check from writing even before the queue drains.
+  const tlGate3 = createGate();
+  let pauseTimeline3 = false;
+  let refreshCount = 0;
+  let onClaudeRefreshed: (() => void) | null = null;
+  const claudeRefreshed = new Promise<void>((resolve) => { onClaudeRefreshed = resolve; });
+  const { api: api3, agents: agents3, resumer: resumer3 } = await setup({
+    qStartConfirm3: { provider: "codex" },
+  }, {
+    duringTimelineRead: async (agentId) => {
+      if (agentId === "qStartConfirm3" && pauseTimeline3) {
+        pauseTimeline3 = false;
+        await tlGate3.park();
+      }
+    },
+    readSubscription: async () => {
+      if (pauseInspect) {
+        pauseInspect = false;
+        await inspectGate.park();
+      }
+      return { auth: "subscription", status: "ready", identity: "codex-acct" };
+    },
+  });
+  const origRef = api3.agents.ref.bind(api3.agents);
+  api3.agents.ref = (id) => {
+    const handle = origRef(id);
+    const origRefresh = handle.refresh.bind(handle);
+    handle.refresh = async () => {
+      const res = await origRefresh();
+      if (id === "qStartConfirm3" && res?.agent?.provider === "claude") {
+        refreshCount += 1;
+        onClaudeRefreshed?.();
+      }
+      return res;
+    };
+    return handle;
+  };
+  pauseInspect = true;
+  await withTrackedCleanup(() => { inspectGate.release(); tlGate3.release(); }, async (_track, trackBg) => {
+    const oldCodex = resumer3.onTurnEnded(turnEnded("qStartConfirm3", "codex", failed(CODEX_LIMIT)), api3);
+    trackBg(oldCodex, "qStartConfirm3 old codex limit");
+    await withDeadline(inspectGate.paused, "qStartConfirm3 inspect pause");
+    // Hold the Phase-1 queue with an ordinary turn while Claude turn-start arrives.
+    pauseTimeline3 = true;
+    const holder3 = resumer3.onTurnEnded(turnEnded("qStartConfirm3", "codex", failed("ordinary error")), api3);
+    trackBg(holder3, "qStartConfirm3 queue holder");
+    await withDeadline(tlGate3.paused, "qStartConfirm3 holder pause");
+    agents3.set("qStartConfirm3", { provider: "claude" });
+    const claudeStart3 = resumer3.onTurnStarted("qStartConfirm3", api3, "claude");
+    trackBg(claudeStart3, "qStartConfirm3 queued claude start");
+    await withDeadline(claudeRefreshed, "qStartConfirm3 claude entry refresh");
+    assert.ok(refreshCount >= 1);
+    // Switch back to Codex and release oldCodex BEFORE tlGate3 drains.
+    agents3.set("qStartConfirm3", { provider: "codex" });
+    inspectGate.release();
+    await withDeadline(oldCodex, "qStartConfirm3 old codex finishes while queue still held");
+    assert.equal((await store.list()).find((j) => j.agentId === "qStartConfirm3"), undefined, "queued claude turn-start must confirm switch immediately before queue drains");
+    tlGate3.release();
+    await withDeadline(holder3, "qStartConfirm3 holder finishes");
+    await withDeadline(claudeStart3, "qStartConfirm3 claude start finishes");
+  });
+});
+
+test("a scan paused before listing agents still schedules a fresh missed limit observed after an intervening completion", async () => {
+  const settingsGate = createGate();
+  let pauseSettings = false;
+
+  const { api, agents, resumer } = await setup({
+    scanFresh: { provider: "codex", status: "idle" },
+  }, {
+    readSettings: async () => {
+      if (pauseSettings) {
+        pauseSettings = false;
+        await settingsGate.park();
+      }
+      return DEFAULT_PROVIDER_SETTINGS;
+    },
+    readSubscription: async () => ({ auth: "subscription", status: "ready", identity: "codex-acct" }),
+  });
+
+  await resumer.attach(api);
+  pauseSettings = true;
+  await withTrackedCleanup(() => settingsGate.release(), async (track, trackBg) => {
+    const scanRun = resumer.scanIfAttached();
+    trackBg(scanRun, "scanFresh scan paused before agents.list");
+    await withDeadline(settingsGate.paused, "scanFresh settings pause");
+    // An intervening turn completes, then a fresh missed limit occurs BEFORE agents.list runs.
+    await track(resumer.onTurnEnded(turnEnded("scanFresh", "codex", { kind: "completed" }, []), api), "scanFresh intervening completion");
+    agents.set("scanFresh", { provider: "codex", status: "error", lastError: CODEX_LIMIT });
+    settingsGate.release();
+    await withDeadline(scanRun, "scanFresh scan finishes");
+  });
+
+  const job = (await store.list()).find((j) => j.agentId === "scanFresh");
+  assert.equal(job?.resetAt, "2026-10-06T04:30:00.000Z", "fresh missed limit observed after intervening completion must be scheduled");
+});
+
+test("a finished turn that saw a reservation never cancels a different replacement reservation ID", async () => {
+  const tlGate = createGate();
+  const inspectGate = createGate();
+  let pauseTimeline = false;
+  let pauseInspect = false;
+
+  const { api, resumer } = await setup({
+    repId: { provider: "codex" },
+  }, {
+    duringTimelineRead: async (agentId) => {
+      if (agentId === "repId" && pauseTimeline) {
+        pauseTimeline = false;
+        await tlGate.park();
+      }
+    },
+    readSubscription: async (_api, agent) => {
+      if (agent.id === "repId" && pauseInspect) {
+        pauseInspect = false;
+        await inspectGate.park();
+      }
+      return { auth: "subscription", status: "ready", identity: "codex-acct" };
+    },
+  });
+
+  // Older limit starts from empty store (seq = 1) and pauses in inspect; another row (R0) is written,
+  // then completion (seq = 2) reads seenRow = R0 and pauses in readTimeline.
+  // While completion waits, R0 is cleared and the older limit (seq = 1) writes a different ID (R1).
+  pauseInspect = true;
+  await withTrackedCleanup(() => { inspectGate.release(); tlGate.release(); }, async (_track, trackBg) => {
+    const olderLimit = resumer.onTurnEnded(turnEnded("repId", "codex", failed(CODEX_LIMIT)), api);
+    trackBg(olderLimit, "repId older limit");
+    await withDeadline(inspectGate.paused, "repId inspect pause");
+    await store.update("repId", () => ({
+      id: "seen-row-r0", agentId: "repId", provider: "codex", resetAt: "2026-10-06T05:00:00.000Z",
+      dueAt: "2026-10-06T05:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
+      attempts: 0, retries: 0, state: "pending", enabled: true, identity: "codex-acct",
+    }));
+    pauseTimeline = true;
+    const comp = resumer.onTurnEnded(turnEnded("repId", "codex", { kind: "completed" }, []), api);
+    trackBg(comp, "repId completion seeing R0");
+    await withDeadline(tlGate.paused, "repId timeline pause");
+    // R0 is removed and replaced by a different ID written by olderLimit.
+    await store.update("repId", () => null);
+    inspectGate.release();
+    await withDeadline(olderLimit, "repId older limit writes R1");
+    const replacement = (await store.list()).find((j) => j.agentId === "repId");
+    assert.ok(replacement && replacement.id !== "seen-row-r0");
+    tlGate.release();
+    await withDeadline(comp, "repId completion finishes");
+    assert.equal((await store.list()).find((j) => j.agentId === "repId")?.id, replacement.id, "completion that saw R0 must never cancel a different replacement ID");
+  });
+});
