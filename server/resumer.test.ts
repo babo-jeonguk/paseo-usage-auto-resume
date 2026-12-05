@@ -4515,6 +4515,26 @@ function withDeadline<T>(promise: Promise<T>, label: string, ms = 5_000): Promis
   ]).finally(() => clearTimeout(timer));
 }
 
+/** Reusable pause/release gate: releasing before park prevents a late hook from ever hanging. */
+function createGate() {
+  let released = false;
+  let resolvePaused!: () => void;
+  let resolveRelease!: () => void;
+  const paused = new Promise<void>((resolve) => { resolvePaused = resolve; });
+  const wait = new Promise<void>((resolve) => { resolveRelease = resolve; });
+  return {
+    paused,
+    async park() {
+      resolvePaused();
+      if (!released) await wait;
+    },
+    release() {
+      released = true;
+      resolveRelease();
+    },
+  };
+}
+
 /** Tracks every in-flight promise in a race test so `finally` unblocks and awaits all of them. */
 async function withTrackedCleanup(
   release: () => void,
@@ -4525,9 +4545,12 @@ async function withTrackedCleanup(
 ): Promise<void> {
   const tracked: Array<{ promise: Promise<unknown>; label: string }> = [];
   const trackBg = (promise: Promise<unknown>, label: string) => {
+    // Attach a handler immediately so an early rejection is never unhandled before cleanup awaits it.
+    promise.catch(() => {});
     tracked.push({ promise, label });
   };
   const track = <T>(promise: Promise<T>, label: string): Promise<T> => {
+    promise.catch(() => {});
     tracked.push({ promise, label });
     return withDeadline(promise, label);
   };
@@ -4550,9 +4573,7 @@ async function withTrackedCleanup(
 }
 
 test("an in-flight old-provider stop never overwrites, schedules on, or retires the new provider's reservation", async () => {
-  let releaseClaudeCheck = null as (() => void) | null;
-  let claudePaused!: () => void;
-  let paused = new Promise<void>((resolve) => { claudePaused = resolve; });
+  let gate = createGate();
   let claudeResult: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "claude-acct" };
 
   const { api, agents, resumer } = await setup({
@@ -4563,8 +4584,7 @@ test("an in-flight old-provider stop never overwrites, schedules on, or retires 
   }, {
     readSubscription: async (_api, _agent, source) => {
       if (source === "claude") {
-        claudePaused();
-        await new Promise<void>((resolve) => { releaseClaudeCheck = resolve; });
+        await gate.park();
         return claudeResult;
       }
       return { auth: "subscription", status: "ready", identity: "codex-acct" };
@@ -4575,11 +4595,10 @@ test("an in-flight old-provider stop never overwrites, schedules on, or retires 
     agentId: string,
     whilePaused: (track: <T>(promise: Promise<T>, label: string) => Promise<T>) => Promise<void>,
   ) => {
-    releaseClaudeCheck = null as (() => void) | null;
-    paused = new Promise<void>((resolve) => { claudePaused = resolve; });
-    await withTrackedCleanup(() => releaseClaudeCheck?.(), async (track, trackBg) => {
+    gate = createGate();
+    await withTrackedCleanup(() => gate.release(), async (track, trackBg) => {
       trackBg(resumer.onTurnEnded(turnEnded(agentId, "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api), `${agentId} inflight`);
-      await withDeadline(paused, `${agentId} pause`);
+      await withDeadline(gate.paused, `${agentId} pause`);
       await whilePaused(track);
     });
   };
@@ -4758,9 +4777,7 @@ test("startup scan retires obsolete old-provider pending and sent rows before sc
 });
 
 test("a delayed old-provider stop never uses or discards the new provider's remembered session launch", async () => {
-  let releaseBeforeSchedule = null as (() => void) | null;
-  let pausedBeforeSchedule!: () => void;
-  const paused = new Promise<void>((resolve) => { pausedBeforeSchedule = resolve; });
+  const gate = createGate();
   let pauseNextSettings = false;
   const seenTokens: Array<{ source: string; claudeSetupToken?: string }> = [];
 
@@ -4770,8 +4787,7 @@ test("a delayed old-provider stop never uses or discards the new provider's reme
     readSettings: async () => {
       if (pauseNextSettings) {
         pauseNextSettings = false;
-        pausedBeforeSchedule();
-        await new Promise<void>((resolve) => { releaseBeforeSchedule = resolve; });
+        await gate.park();
       }
       return DEFAULT_PROVIDER_SETTINGS;
     },
@@ -4784,10 +4800,9 @@ test("a delayed old-provider stop never uses or discards the new provider's reme
 
   // Pause the codex turn-end after loadAgent() (still codex) and right before schedule() runs.
   pauseNextSettings = true;
-  const inflightCodex = resumer.onTurnEnded(turnEnded("launch1", "codex", failed(CODEX_LIMIT)), api);
-  let bodyFailed = false;
-  try {
-    await withDeadline(paused, "launch1 pause");
+  await withTrackedCleanup(() => gate.release(), async (_track, trackBg) => {
+    trackBg(resumer.onTurnEnded(turnEnded("launch1", "codex", failed(CODEX_LIMIT)), api), "launch1 inflight");
+    await withDeadline(gate.paused, "launch1 pause");
 
     // Switch agent to claude and open its session with a claude setup token.
     agents.set("launch1", { provider: "claude" });
@@ -4798,15 +4813,7 @@ test("a delayed old-provider stop never uses or discards the new provider's reme
       reason: "create",
       env: { CLAUDE_CODE_OAUTH_TOKEN: "claude-secret-token" },
     });
-  } catch (error) {
-    bodyFailed = true;
-    throw error;
-  } finally {
-    releaseBeforeSchedule?.();
-    const settled = withDeadline(inflightCodex, "launch1 settle");
-    if (bodyFailed) await settled.catch(() => {});
-    else await settled;
-  }
+  });
   assert.deepEqual(seenTokens, [{ source: "codex", claudeSetupToken: undefined }]);
 
   // Next claude stop must still receive claude's remembered session token.
@@ -4945,9 +4952,7 @@ test("an external recovery session opening during the final Labs read holds an o
 
 test("an in-flight API-billing stop after a provider switch retires the old provider's pending row as provider_changed", async () => {
   let pauseNext = false;
-  let releaseCheck = null as (() => void) | null;
-  let pausedResolve!: () => void;
-  const paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
+  const gate = createGate();
   let nextAuth: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "codex-acct" };
 
   const { api, agents, resumer } = await setup({
@@ -4956,8 +4961,7 @@ test("an in-flight API-billing stop after a provider switch retires the old prov
     readSubscription: async () => {
       if (pauseNext) {
         pauseNext = false;
-        pausedResolve();
-        await new Promise<void>((resolve) => { releaseCheck = resolve; });
+        await gate.park();
       }
       return nextAuth;
     },
@@ -4971,20 +4975,11 @@ test("an in-flight API-billing stop after a provider switch retires the old prov
   // and the codex inspection resolves as API billing.
   pauseNext = true;
   nextAuth = { auth: "api", status: "unknown" };
-  const inflight = resumer.onTurnEnded(turnEnded("apiSwitch", "codex", failed(CODEX_LIMIT)), api);
-  let bodyFailed = false;
-  try {
-    await withDeadline(paused, "apiSwitch pause");
+  await withTrackedCleanup(() => gate.release(), async (_track, trackBg) => {
+    trackBg(resumer.onTurnEnded(turnEnded("apiSwitch", "codex", failed(CODEX_LIMIT)), api), "apiSwitch inflight");
+    await withDeadline(gate.paused, "apiSwitch pause");
     agents.set("apiSwitch", { provider: "claude" });
-  } catch (error) {
-    bodyFailed = true;
-    throw error;
-  } finally {
-    releaseCheck?.();
-    const settled = withDeadline(inflight, "apiSwitch settle");
-    if (bodyFailed) await settled.catch(() => {});
-    else await settled;
-  }
+  });
 
   assert.equal((await store.list()).find((j) => j.agentId === "apiSwitch"), undefined);
   assert.deepEqual(await recorded(), ["apiSwitch canceled/provider_changed"]);
@@ -4992,9 +4987,7 @@ test("an in-flight API-billing stop after a provider switch retires the old prov
 
 test("an in-flight subscription stop after a provider switch retires the old provider's pending and sent rows", async () => {
   let pauseNext = false;
-  let releaseCheck = null as (() => void) | null;
-  let pausedResolve!: () => void;
-  let paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
+  let gate = createGate();
 
   const { api, agents, resumer } = await setup({
     subPending: { provider: "codex" },
@@ -5003,8 +4996,7 @@ test("an in-flight subscription stop after a provider switch retires the old pro
     readSubscription: async () => {
       if (pauseNext) {
         pauseNext = false;
-        pausedResolve();
-        await new Promise<void>((resolve) => { releaseCheck = resolve; });
+        await gate.park();
       }
       return { auth: "subscription", status: "ready", identity: "codex-acct" };
     },
@@ -5013,20 +5005,11 @@ test("an in-flight subscription stop after a provider switch retires the old pro
   // Case 1: pending codex row retired as provider_changed when switched to claude during inspect().
   await resumer.onTurnEnded(turnEnded("subPending", "codex", failed(CODEX_LIMIT)), api);
   pauseNext = true;
-  const inflightPending = resumer.onTurnEnded(turnEnded("subPending", "codex", failed(CODEX_LIMIT)), api);
-  let pendingBodyFailed = false;
-  try {
-    await withDeadline(paused, "subPending pause");
+  await withTrackedCleanup(() => gate.release(), async (_track, trackBg) => {
+    trackBg(resumer.onTurnEnded(turnEnded("subPending", "codex", failed(CODEX_LIMIT)), api), "subPending inflight");
+    await withDeadline(gate.paused, "subPending pause");
     agents.set("subPending", { provider: "claude" });
-  } catch (error) {
-    pendingBodyFailed = true;
-    throw error;
-  } finally {
-    releaseCheck?.();
-    const settled = withDeadline(inflightPending, "subPending settle");
-    if (pendingBodyFailed) await settled.catch(() => {});
-    else await settled;
-  }
+  });
   assert.equal((await store.list()).find((j) => j.agentId === "subPending"), undefined);
   assert.deepEqual(await recorded(), ["subPending canceled/provider_changed"]);
 
@@ -5036,23 +5019,13 @@ test("an in-flight subscription stop after a provider switch retires the old pro
   await resumer.tick();
   assert.equal((await store.list()).find((j) => j.agentId === "subSent")?.state, "sent");
 
-  releaseCheck = null as (() => void) | null;
-  paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
+  gate = createGate();
   pauseNext = true;
-  const inflightSent = resumer.onTurnEnded(turnEnded("subSent", "codex", failed(CODEX_LIMIT)), api);
-  let sentBodyFailed = false;
-  try {
-    await withDeadline(paused, "subSent pause");
+  await withTrackedCleanup(() => gate.release(), async (_track, trackBg) => {
+    trackBg(resumer.onTurnEnded(turnEnded("subSent", "codex", failed(CODEX_LIMIT)), api), "subSent inflight");
+    await withDeadline(gate.paused, "subSent pause");
     agents.set("subSent", { provider: "claude" });
-  } catch (error) {
-    sentBodyFailed = true;
-    throw error;
-  } finally {
-    releaseCheck?.();
-    const settled = withDeadline(inflightSent, "subSent settle");
-    if (sentBodyFailed) await settled.catch(() => {});
-    else await settled;
-  }
+  });
   assert.equal((await store.list()).find((j) => j.agentId === "subSent"), undefined);
   assert.deepEqual(await recorded(), ["subPending canceled/provider_changed", "subSent continued"]);
 });
@@ -5110,9 +5083,7 @@ test("a refresh timeout during API-billing retirement preserves the live launch 
 
 test("a delayed stop that sees a provider switch never retires a replacement reservation written after it started", async () => {
   let pauseNext = false;
-  let releaseCheck = null as (() => void) | null;
-  let pausedResolve!: () => void;
-  const paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
+  const gate = createGate();
 
   const { api, agents, resumer } = await setup({
     swRep: { provider: "codex", lastUserMessageAt: "2026-10-06T02:00:00.000Z" },
@@ -5120,8 +5091,7 @@ test("a delayed stop that sees a provider switch never retires a replacement res
     readSubscription: async () => {
       if (pauseNext) {
         pauseNext = false;
-        pausedResolve();
-        await new Promise<void>((resolve) => { releaseCheck = resolve; });
+        await gate.park();
       }
       return { auth: "subscription", status: "ready", identity: "codex-acct" };
     },
@@ -5135,9 +5105,9 @@ test("a delayed stop that sees a provider switch never retires a replacement res
   // Stop 1 observes r1 and pauses in inspect().
   pauseNext = true;
   let r2: Awaited<ReturnType<typeof store.list>>[number] | undefined;
-  await withTrackedCleanup(() => releaseCheck?.(), async (track, trackBg) => {
+  await withTrackedCleanup(() => gate.release(), async (track, trackBg) => {
     trackBg(resumer.onTurnEnded(turnEnded("swRep", "codex", failed(CODEX_LIMIT)), api), "swRep inflight");
-    await withDeadline(paused, "swRep pause");
+    await withDeadline(gate.paused, "swRep pause");
     // Meanwhile a new user message + codex stop replaces r1 with r2, then the agent switches to claude.
     agents.set("swRep", { provider: "codex", lastUserMessageAt: "2026-10-06T02:10:00.000Z" });
     await track(resumer.onTurnEnded(turnEnded("swRep", "codex", failed(CODEX_LIMIT)), api), "swRep competing stop");
@@ -5257,10 +5227,8 @@ test("an unreadable timeline during delivery holds the reservation instead of tr
 });
 
 test("a recovery turn that starts and finishes during usage inspection still holds Resume now", async () => {
-  let releaseTurnEndTimeline = null as (() => void) | null;
+  const gate = createGate();
   let pauseTurnEndTimeline = false;
-  let turnEndStarted!: () => void;
-  const turnEndPaused = new Promise<void>((resolve) => { turnEndStarted = resolve; });
   let inflightTurnEnd = null as Promise<void> | null;
   let triggerDuringUsage = false;
 
@@ -5270,8 +5238,7 @@ test("a recovery turn that starts and finishes during usage inspection still hol
     duringTimelineRead: async (agentId) => {
       if (agentId === "recMid" && pauseTurnEndTimeline) {
         pauseTurnEndTimeline = false;
-        turnEndStarted();
-        await new Promise<void>((resolve) => { releaseTurnEndTimeline = resolve; });
+        await gate.park();
       }
     },
     duringListUsage: async () => {
@@ -5281,7 +5248,8 @@ test("a recovery turn that starts and finishes during usage inspection still hol
       await resumer.onTurnStarted("recMid", api, "codex");
       pauseTurnEndTimeline = true;
       inflightTurnEnd = resumer.onTurnEnded(turnEnded("recMid", "codex", { kind: "completed" }, []), api);
-      await withDeadline(turnEndPaused, "recMid turn-end timeline pause");
+      inflightTurnEnd.catch(() => {});
+      await withDeadline(gate.paused, "recMid turn-end timeline pause");
     },
   };
   const { api, resumer, sent } = await setup({
@@ -5290,7 +5258,7 @@ test("a recovery turn that starts and finishes during usage inspection still hol
 
   await resumer.onTurnEnded(turnEnded("recMid", "codex", failed(CODEX_LIMIT)), api);
   triggerDuringUsage = true;
-  await withTrackedCleanup(() => releaseTurnEndTimeline?.(), async (track, trackBg) => {
+  await withTrackedCleanup(() => gate.release(), async (track, trackBg) => {
     const pin = await pinOf(store, "recMid");
     try {
       assert.deepEqual(await track(resumer.resumeNow(api, "recMid", pin), "recMid resumeNow 1"), { result: "busy" });
@@ -5490,16 +5458,13 @@ test("an external startup-recovery session opening during a timeline read still 
 
 test("a delayed turn-end after switching away and back never erases a replacement reservation when refresh fails", async () => {
   let pauseNextResumeSettings = false;
-  let releaseOverloadCheck = null as (() => void) | null;
-  let pausedResolve!: () => void;
-  const paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
+  const gate = createGate();
 
   const opts: FakeOptions = {
     readResumeSettings: async () => {
       if (pauseNextResumeSettings) {
         pauseNextResumeSettings = false;
-        pausedResolve();
-        await new Promise<void>((resolve) => { releaseOverloadCheck = resolve; });
+        await gate.park();
       }
       return DEFAULT_RESUME_SETTINGS;
     },
@@ -5512,9 +5477,9 @@ test("a delayed turn-end after switching away and back never erases a replacemen
   opts.timelineAgents = { swBack: { provider: "claude" } };
   pauseNextResumeSettings = true;
   let replacement: Awaited<ReturnType<typeof store.list>>[number] | undefined;
-  await withTrackedCleanup(() => releaseOverloadCheck?.(), async (track, trackBg) => {
+  await withTrackedCleanup(() => gate.release(), async (track, trackBg) => {
     trackBg(resumer.onTurnEnded(turnEnded("swBack", "codex", { kind: "completed" }, []), api), "swBack old completion");
-    await withDeadline(paused, "swBack old completion pause");
+    await withDeadline(gate.paused, "swBack old completion pause");
     // Meanwhile the agent switches back to Codex and a new limit stop creates a replacement reservation.
     opts.timelineAgents = { swBack: { provider: "codex" } };
     agents.set("swBack", { provider: "codex" });
@@ -5555,9 +5520,7 @@ test("turn-end cleanup uses a newer lastUserMessageAt from the timeline snapshot
 
 test("a delayed limit stop never rewrites a replacement reservation created after switching away and back", async () => {
   let pauseNext = false;
-  let releaseCheck = null as (() => void) | null;
-  let pausedResolve!: () => void;
-  const paused = new Promise<void>((resolve) => { pausedResolve = resolve; });
+  const gate = createGate();
 
   const { api, agents, resumer } = await setup({
     swLim: { provider: "codex" },
@@ -5565,8 +5528,7 @@ test("a delayed limit stop never rewrites a replacement reservation created afte
     readSubscription: async () => {
       if (pauseNext) {
         pauseNext = false;
-        pausedResolve();
-        await new Promise<void>((resolve) => { releaseCheck = resolve; });
+        await gate.park();
       }
       return { auth: "subscription", status: "ready", identity: "codex-acct" };
     },
@@ -5575,12 +5537,12 @@ test("a delayed limit stop never rewrites a replacement reservation created afte
   // Delayed Codex limit stop with reset in 4 hours (07:00) pauses in inspect().
   pauseNext = true;
   let replacement: Awaited<ReturnType<typeof store.list>>[number] | undefined;
-  await withTrackedCleanup(() => releaseCheck?.(), async (track, trackBg) => {
+  await withTrackedCleanup(() => gate.release(), async (track, trackBg) => {
     trackBg(
       resumer.onTurnEnded(turnEnded("swLim", "codex", failed("You've hit your usage limit. Upgrade to Pro or try again in 4 hours.")), api),
       "swLim delayed stop",
     );
-    await withDeadline(paused, "swLim pause");
+    await withDeadline(gate.paused, "swLim pause");
     // Switch to Claude and back to Codex, then a new Codex stop creates a replacement with reset in 2 hours (05:00).
     agents.set("swLim", { provider: "claude" });
     agents.set("swLim", { provider: "codex" });
@@ -5590,6 +5552,78 @@ test("a delayed limit stop never rewrites a replacement reservation created afte
   });
 
   assert.deepEqual((await store.list()).find((j) => j.agentId === "swLim"), replacement, "delayed stop must not rewrite replacement reset");
+});
+
+test("two same-provider limit stops sharing a user-message timestamp always keep the newer stop's reset in both write orders", async () => {
+  const olderGate = createGate();
+  const newerGate = createGate();
+  let inspectCount = 0;
+
+  const { api, resumer } = await setup({
+    sameTs: { provider: "codex", lastUserMessageAt: "2026-10-06T02:00:00.000Z" },
+  }, {
+    readSubscription: async () => {
+      inspectCount += 1;
+      if (inspectCount === 1) await olderGate.park();
+      else if (inspectCount === 2) await newerGate.park();
+      return { auth: "subscription", status: "ready", identity: "codex-acct" };
+    },
+  });
+
+  // Both stops start seeing an empty store and the same lastUserMessageAt; stop 1 (07:00) writes BEFORE stop 2 (05:00).
+  await withTrackedCleanup(() => { olderGate.release(); newerGate.release(); }, async (_track, trackBg) => {
+    const olderStop = resumer.onTurnEnded(
+      turnEnded("sameTs", "codex", failed("You've hit your usage limit. Upgrade to Pro or try again in 4 hours.")),
+      api,
+    );
+    trackBg(olderStop, "sameTs older stop");
+    await withDeadline(olderGate.paused, "sameTs older pause");
+
+    const newerStop = resumer.onTurnEnded(turnEnded("sameTs", "codex", failed(CODEX_LIMIT)), api);
+    trackBg(newerStop, "sameTs newer stop");
+    await withDeadline(newerGate.paused, "sameTs newer pause");
+
+    olderGate.release();
+    await withDeadline(olderStop, "sameTs older write");
+    assert.equal((await store.list()).find((j) => j.agentId === "sameTs")?.resetAt, "2026-10-06T07:00:00.000Z");
+
+    newerGate.release();
+    await withDeadline(newerStop, "sameTs newer write");
+  });
+
+  assert.equal(
+    (await store.list()).find((j) => j.agentId === "sameTs")?.resetAt,
+    "2026-10-06T05:00:00.000Z",
+    "newer stop must update the reservation even when both stops saw an empty store and equal baseline",
+  );
+});
+
+test("a completion that settles while send is still awaiting acknowledgment prevents persisting a stale sent record", async () => {
+  const sendGate = createGate();
+  const { api, resumer } = await setup({
+    fastAck: { provider: "codex" },
+  });
+
+  await resumer.onTurnEnded(turnEnded("fastAck", "codex", failed(CODEX_LIMIT)), api);
+  overrideSend(api, async (text, original) => {
+    await sendGate.park();
+    return original(text);
+  });
+
+  const pin = await pinOf(store, "fastAck");
+  await withTrackedCleanup(() => sendGate.release(), async (track, trackBg) => {
+    const delivery = resumer.resumeNow(api, "fastAck", pin);
+    trackBg(delivery, "fastAck delivery");
+    await withDeadline(sendGate.paused, "fastAck send pause");
+    // The turn completes and settles BEFORE send() acknowledges.
+    await track(resumer.onTurnEnded(turnEnded("fastAck", "codex", { kind: "completed" }, []), api), "fastAck completion");
+    sendGate.release();
+    assert.deepEqual(await withDeadline(delivery, "fastAck delivery result"), { result: "sent" });
+  });
+
+  assert.equal((await store.list()).find((j) => j.agentId === "fastAck"), undefined, "completed turn must not leave a stale sent row");
+  await resumer.onTurnEnded(turnEnded("fastAck", "codex", failed(CODEX_LIMIT)), api);
+  assert.equal((await store.list()).find((j) => j.agentId === "fastAck")?.attempts, 0, "next unrelated limit starts at zero attempts");
 });
 
 test("a completed turn clears its sent record even if the row transitioned from sending to sent during timeline read", async () => {

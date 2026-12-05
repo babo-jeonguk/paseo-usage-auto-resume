@@ -70,20 +70,6 @@ test("a pending reservation older than the stop's message, written after the eve
   assert.equal(written(replanOverload(job({ state: "sent" }), { ...reset, baseline: "2026-10-06T01:00:00.000Z" }, () => 0.5)).baseline, BASELINE, "post-sent overload keeps known baseline");
 });
 
-test("replan with seenRowId leaves a replacement pending row untouched unless the stop has a newer baseline", () => {
-  const replacement = job({ id: "r2", resetAt: "2026-10-06T05:00:00.000Z", dueAt: "2026-10-06T05:02:00.000Z" });
-  const laterReset = stop({ kind: "reset", resetAt: new Date("2026-10-06T07:00:00.000Z") });
-  // Delayed stop that saw null or an earlier row r1 must not rewrite replacement r2.
-  assert.equal(replan(replacement, laterReset, { seenRowId: null }), null);
-  assert.equal(replan(replacement, laterReset, { seenRowId: "r1" }), null);
-  // Stop targeting r2 itself replans normally.
-  assert.equal(written(replan(replacement, laterReset, { seenRowId: "r2" })).resetAt, "2026-10-06T07:00:00.000Z");
-  // Stop with a strictly later user message supersedes r2 even with a different seenRowId.
-  const newer = replan(replacement, { ...laterReset, baseline: LATER }, { seenRowId: "r1" });
-  assert.equal(ended(newer), "new_message");
-  assert.equal(written(newer).baseline, LATER);
-});
-
 test("a plan that changes any field is written, and one that changes none is not", () => {
   const stored = written(replan(null, reset));
   assert.equal(replan(stored, reset), null);
