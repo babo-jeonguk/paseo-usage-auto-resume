@@ -86,7 +86,7 @@ export type Replan = { write?: ResumeJob; end?: Outcome } | null;
  *   atomically: a pending one ends with `provider_changed`, a sent one clears quietly, and the new
  *   row is planned fresh. A continue still being sent keeps its claim.
  */
-export function replan(current: ResumeJob | null, stop: Stop, options: { replaceOldProvider?: boolean; seenRowId?: string | null } = {}): Replan {
+export function replan(current: ResumeJob | null, stop: Stop, options: { replaceOldProvider?: boolean } = {}): Replan {
   if (current && current.provider !== stop.provider) {
     if (!options.replaceOldProvider || current.state === "sending") return null;
     const next = replan(null, stop);
@@ -100,9 +100,6 @@ export function replan(current: ResumeJob | null, stop: Stop, options: { replace
   const retry = plan.kind === "retry";
   const pending = current?.state === "pending" ? current : null;
   const superseded = !!pending && isLater(stop.baseline, pending.baseline);
-  // A delayed turn stop must not replan a replacement pending reservation written after it
-  // started, unless this stop itself is for a newer user message than that replacement.
-  if (pending && !superseded && options.seenRowId !== undefined && pending.id !== options.seenRowId) return null;
   const kept = superseded ? null : pending;
   const previous = superseded ? null : current;
   let attempts: number, retries: number;

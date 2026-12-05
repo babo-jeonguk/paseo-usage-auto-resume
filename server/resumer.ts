@@ -136,6 +136,11 @@ export function createResumer(options: {
   const random = options.random ?? Math.random;
   let paseo: ResumerApi | null = null;
   let ticking = false;
+  /** Monotonic sequence for turn-end hooks so an older limit stop never overwrites a newer stop's write. */
+  let turnEndSeq = 0;
+  const writtenStopSeq = new Map<string, number>();
+  /** Send-claim IDs whose turn already finished (or switched provider) before `send()` acknowledged. */
+  const completedSendingIds = new Set<string>();
   const readSubscription = options.readSubscription ?? createSubscriptionReader();
   const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens }: SessionLaunch, mode?: "identity" | "usage") => {
     try { return await readSubscription(api, agent, source, at, launch, mode, tokens); }
@@ -181,6 +186,7 @@ export function createResumer(options: {
     try {
       const { outcome } = event;
       const observedAt = now();
+      const stopSeq = ++turnEndSeq;
       const subagent = isSubagent(event.agent);
       // Read the reservation before the timeline read so a replacement written meanwhile is never
       // mistaken for the row this turn-end saw, and so `timeline.agent` is causally after it.
@@ -199,7 +205,7 @@ export function createResumer(options: {
       }
       const kind = turnEventOf(outcome.kind, !!stop, overloaded);
       await onTurn(api, event.agent.id, kind, stop || overloaded ? { resetAt: stop?.resetAt ?? null, observedAt } : undefined,
-        { subagent, seenRow }, event.agent.provider, timeline ?? undefined);
+        { subagent, seenRow, stopSeq }, event.agent.provider, timeline ?? undefined);
     } catch (error) {
       // A daemon stopping mid-turn decides nothing here; the same turn may be seen after a restart.
       if (isConnectionClosed(error)) return log("turn end stopped: the daemon connection closed");
@@ -245,7 +251,7 @@ export function createResumer(options: {
     agentId: string,
     event: TurnEvent,
     stop?: { resetAt: Date | null; observedAt: Date },
-    options?: { subagent: boolean; seenRow: ResumeJob | null },
+    options?: { subagent: boolean; seenRow: ResumeJob | null; stopSeq?: number },
     eventProvider?: string,
     timeline?: TimelineTail,
   ): Promise<void> {
@@ -286,13 +292,25 @@ export function createResumer(options: {
             schedules = Boolean(!(eventProvider && refreshed && refreshed.provider !== eventProvider) && (event === "limit" || event === "overload"));
             return undefined;
           }
+          if (current.state === "sending") {
+            // Keep the sending claim on disk until `send()` finishes, but note that this turn
+            // already settled so `deliver()` clears it instead of writing a stale `sent` row.
+            if (turnAction({ ...current, state: "sent" }, observeFor(current), event).clearSent) {
+              completedSendingIds.add(current.id);
+            }
+            return undefined;
+          }
           const action = turnAction(current, observeFor(current), event);
           schedules = !!action.schedules;
           if (action.cancel && current.state === "pending") {
+            if (options?.stopSeq !== undefined) writtenStopSeq.set(agentId, Math.max(writtenStopSeq.get(agentId) ?? 0, options.stopSeq));
             canceledRow = { row: current, outcome: action.cancel };
             return null;
           }
-          if (action.clearSent && current.state === "sent") return null;
+          if (action.clearSent && current.state === "sent") {
+            if (options?.stopSeq !== undefined) writtenStopSeq.set(agentId, Math.max(writtenStopSeq.get(agentId) ?? 0, options.stopSeq));
+            return null;
+          }
           return undefined;
         });
         if (canceledRow) {
@@ -309,7 +327,7 @@ export function createResumer(options: {
     const settings = await readSettings();
     const source = settings && (await resumableSource(api, refreshed.provider, settings));
     if (source) await schedule(api, refreshed, source, stop.resetAt, stop.observedAt,
-      { origin: "turn", overload: event === "overload", seenRowId: seenRow?.id ?? null }, timeline?.lastUserMessageAt);
+      { origin: "turn", overload: event === "overload", seenRowId: seenRow?.id ?? null, stopSeq: options?.stopSeq }, timeline?.lastUserMessageAt);
   }
 
   async function schedule(
@@ -318,7 +336,7 @@ export function createResumer(options: {
     source: UsageSource,
     stated: Date | null,
     observedAt: Date,
-    options: { origin: "turn" | "scan"; overload?: boolean; seenRowId?: string | null },
+    options: { origin: "turn" | "scan"; overload?: boolean; seenRowId?: string | null; stopSeq?: number },
     timelineUserMessageAt?: string | null,
   ): Promise<void> {
     const isScan = options.origin === "scan";
@@ -392,10 +410,16 @@ export function createResumer(options: {
     let written = null as ResumeJob | null;
     await store.update(agent.id, (current) => {
       if (isScan && waits(current)) return undefined;
+      // An older turn stop that finishes inspecting late must never overwrite a reservation
+      // already written by a newer turn stop, even if both saw the same user-message baseline.
+      if (options.stopSeq !== undefined && options.stopSeq < (writtenStopSeq.get(agent.id) ?? 0)) {
+        return undefined;
+      }
       const next = options.overload
         ? replanOverload(current, stop, random)
-        : replan(current, stop, isScan ? { replaceOldProvider: true } : { seenRowId: options.seenRowId ?? null });
+        : replan(current, stop, { replaceOldProvider: isScan });
       if (!next) return undefined;
+      if (options.stopSeq !== undefined) writtenStopSeq.set(agent.id, options.stopSeq);
       // A plan only ends the row it found.
       if (next.end && current) {
         log(`${next.end.outcome} ${agent.id}: ${next.end.detail}`);
@@ -514,6 +538,7 @@ export function createResumer(options: {
   /** An archived agent's reservation goes with it; a continue already sent is cleared quietly. */
   async function forget(agentId: string): Promise<void> {
     observer.onAgentArchived(agentId);
+    writtenStopSeq.delete(agentId);
     await retire(agentId, (job) => job.state === "pending", canceled("archived", "agent was archived"), { clearSent: () => true });
   }
 
@@ -675,6 +700,7 @@ export function createResumer(options: {
       // A turn that starts after the last check is steered, not replaced, where the provider can.
       await api.agents.ref(job.agentId).send(continuePrompt({ custom, note, kind: job.kind }), { activeTurnBehavior: "steer" });
     } catch (error) {
+      completedSendingIds.delete(job.id);
       // A send cut by the daemon closing may already have gone, and its claim is what the next
       // start's recover() drops as interrupted. Only a real send failure is reported as one.
       if (isConnectionClosed(error)) throw error;
@@ -685,9 +711,12 @@ export function createResumer(options: {
     } finally {
       endSend();
     }
-    // The sent row stays until the agent's next turn ends, which clears it without a report. The
-    // note went with the continue, so the user's text is not kept any longer.
-    await store.update(job.agentId, (current) => (current?.state === "sending" && current.id === job.id ? sent(current) : undefined));
+    // The sent row stays until the agent's next turn ends, which clears it without a report. If
+    // that turn already completed before `send()` acknowledged, drop the claim instead.
+    await store.update(job.agentId, (current) => (current?.state === "sending" && current.id === job.id
+      ? (completedSendingIds.delete(job.id) ? null : sent(current))
+      : undefined));
+    completedSendingIds.delete(job.id);
     log(`continued ${job.agentId}${manual ? " on request" : ""}`);
     await record(job, { outcome: "continued", title: latestTitle, trigger });
     return { result: "sent" };
