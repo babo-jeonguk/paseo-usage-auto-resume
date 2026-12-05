@@ -1,6 +1,7 @@
 import type { Waiting } from "../shared/rpc";
 import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS, overloadDue, type OverloadStep } from "../shared/schedule";
-import { ACCOUNT_CHANGED, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
+import { ACCOUNT_CHANGED, canceled, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
+import { laterTimestamp } from "./observation";
 import type { ResumeJob } from "./store";
 
 // How a reservation's row changes. Each transition states which fields it keeps, sets or drops,
@@ -81,8 +82,20 @@ export type Replan = { write?: ResumeJob; end?: Outcome } | null;
  *   another account cancels it. Nothing is counted, since no continue was sent: a retry plan stays
  *   on its step of the retry sequence, and any other plan leaves the sequence.
  * - After a sent continue, or one being sent, the stop counts toward giving up.
+ * - With `replaceOldProvider`, a stop on a different provider replaces an obsolete old-provider row
+ *   atomically: a pending one ends with `provider_changed`, a sent one clears quietly, and the new
+ *   row is planned fresh. A continue still being sent keeps its claim.
  */
-export function replan(current: ResumeJob | null, stop: Stop): Replan {
+export function replan(current: ResumeJob | null, stop: Stop, options: { replaceOldProvider?: boolean } = {}): Replan {
+  if (current && current.provider !== stop.provider) {
+    if (!options.replaceOldProvider || current.state === "sending") return null;
+    const next = replan(null, stop);
+    if (!next?.write) return next;
+    return {
+      write: next.write,
+      end: current.state === "pending" ? canceled("provider_changed", `provider changed to ${stop.provider}`) : undefined,
+    };
+  }
   const { plan, at } = stop;
   const retry = plan.kind === "retry";
   const pending = current?.state === "pending" ? current : null;
@@ -110,7 +123,7 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     provider: stop.provider,
     resetAt: plan.kind === "reset" ? plan.resetAt.toISOString() : null,
     dueAt: keepTime ? kept!.dueAt : planned,
-    baseline: stop.baseline,
+    baseline: previous ? laterTimestamp(previous.baseline, stop.baseline) : stop.baseline,
     attempts,
     retries,
     state: "pending",
@@ -178,6 +191,7 @@ export const sent = (current: ResumeJob): ResumeJob => ({ ...current, state: "se
 
 /** A final capacity failure: pending jobs win, otherwise reserve the next bounded stage, which neither advances nor restarts the limit retry sequence. */
 export function replanOverload(current: ResumeJob | null, stop: Omit<Stop, "plan">, random: () => number): Replan {
+  if (current && current.provider !== stop.provider) return null;
   const superseded = current?.state === "pending" && isLater(stop.baseline, current.baseline);
   if (current?.state === "pending" && !superseded) return null;
   const previous = superseded ? null : current;
@@ -192,7 +206,7 @@ export function replanOverload(current: ResumeJob | null, stop: Omit<Stop, "plan
       id: stop.id, agentId: stop.agentId, provider: stop.provider,
       kind: "overload", overloadStep, attempts, retries: previous?.retries ?? 0,
       dueAt: overloadDue(stop.at, overloadStep, random), resetAt: null,
-      baseline: stop.baseline, identity: stop.identity, model: stop.model, launch: stop.launch,
+      baseline: previous ? laterTimestamp(previous.baseline, stop.baseline) : stop.baseline, identity: stop.identity, model: stop.model, launch: stop.launch,
       state: "pending", enabled: true, background: stop.background || undefined,
     },
   };
