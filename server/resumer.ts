@@ -305,8 +305,9 @@ export function createResumer(options: {
   /**
    * Plans a reservation for a stop seen on `agent`. A stop belongs to the provider it happened on:
    * after Paseo 0.19 switches the agent to another provider, that provider has not stopped, so the
-   * stop changes nothing. The account check takes seconds, so the provider is read again just
-   * before either write the stop makes: the plan, or the cleanup for API billing.
+   * stop changes nothing. The account check takes seconds, so the agent is read again just before
+   * either write the stop makes (the plan, or the cleanup for API billing), which an agent archived,
+   * deleted or switched meanwhile does not get.
    */
   async function schedule(
     api: ResumerApi,
@@ -334,7 +335,7 @@ export function createResumer(options: {
       // Only this provider's reservation still waiting is canceled; a continue already sent was
       // reported. The session stays open, so its capture stays too: its next stop must find the
       // same route.
-      if (await hasLeftProvider(api, agent.id, seen.provider)) return;
+      if (!(await stopStillApplies(api, agent.id, seen.provider))) return;
       const own = (current: ResumeJob) => current.provider === seen.provider;
       await retire(agent.id, (current) => own(current) && current.state === "pending",
         { ...API_ROUTE, title: titleOf(agent) }, { clearSent: own });
@@ -347,7 +348,7 @@ export function createResumer(options: {
     const background = await isBackground(api, agent);
     if (background && !settings.resumeBackground) return;
     if (overload && !(await overloadRetry())) return;
-    if (await hasLeftProvider(api, agent.id, seen.provider)) return;
+    if (!(await stopStillApplies(api, agent.id, seen.provider))) return;
     const stop = {
       id: randomUUID(),
       agentId: agent.id, provider: seen.provider, plan, at: overload ? observedAt : at, baseline: agent.lastUserMessageAt ?? null,
@@ -377,15 +378,20 @@ export function createResumer(options: {
   }
 
   /**
-   * Whether the agent, read now, runs another provider than `provider`. An agent that cannot be
-   * read, or is gone, has not been seen to leave it; the due-time checks decide it then.
+   * Whether a stop on `provider` still concerns the agent, read now: it still exists, is not
+   * archived, and runs that provider. Archiving or deleting it, or a Paseo 0.19 switch to another
+   * provider, during the account check would otherwise leave a reservation the archive hook or the
+   * switch never saw. An agent that cannot be read is left to the due-time checks.
    */
-  async function hasLeftProvider(api: ResumerApi, agentId: string, provider: string): Promise<boolean> {
-    const agent = await loadAgent(api, agentId).catch((error) => {
+  async function stopStillApplies(api: ResumerApi, agentId: string, provider: string): Promise<boolean> {
+    let agent: PaseoAgent | null;
+    try {
+      agent = await loadAgent(api, agentId);
+    } catch (error) {
       throwIfConnectionClosed(error);
-      return null;
-    });
-    return !!agent && agent.provider !== provider;
+      return true;
+    }
+    return !!agent && !agent.archivedAt && agent.provider === provider;
   }
 
   /**
