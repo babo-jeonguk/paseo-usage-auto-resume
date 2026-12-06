@@ -164,10 +164,6 @@ export function createResumer(options: {
     if (remembered?.provider === provider) return { launch: remembered.context, tokens: remembered.tokens };
     return { launch: saved?.provider === provider ? saved.launch : undefined, tokens: undefined };
   };
-  /** Drops the agent's session when it was opened on `provider`. */
-  const forgetLaunch = (agentId: string, provider: string) => {
-    if (launches.get(agentId)?.provider === provider) launches.delete(agentId);
-  };
   const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens }: ReturnType<typeof launchOf>, mode?: "identity" | "usage") => {
     try { return await readSubscription(api, agent, source, at, launch, mode, tokens); }
     catch (error) {
@@ -335,9 +331,10 @@ export function createResumer(options: {
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
     const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage");
     if (check.auth === "api") {
-      // Only this provider's reservation still waiting is canceled; a continue already sent was reported.
+      // Only this provider's reservation still waiting is canceled; a continue already sent was
+      // reported. The session stays open, so its capture stays too: its next stop must find the
+      // same route.
       if (await hasLeftProvider(api, agent.id, seen.provider)) return;
-      forgetLaunch(agent.id, seen.provider);
       const own = (current: ResumeJob) => current.provider === seen.provider;
       await retire(agent.id, (current) => own(current) && current.state === "pending",
         { ...API_ROUTE, title: titleOf(agent) }, { clearSent: own });
