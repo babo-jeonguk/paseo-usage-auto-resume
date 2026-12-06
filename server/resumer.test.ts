@@ -750,6 +750,27 @@ test("a limit whose agent switches provider while the stop is being planned plan
   assert.deepEqual(await store.list(), []);
 });
 
+test("a limit whose agent is archived or deleted while the stop is being planned plans nothing", async () => {
+  // The account check takes seconds; archiving during it runs the archive hook before the plan is
+  // written, so the plan itself must see that the agent is gone.
+  for (const change of ["archived", "deleted"] as const) {
+    let armed = false;
+    let live: Map<string, Partial<PaseoAgent>> | undefined;
+    const { api, resumer, agents } = await setup({ a1: { provider: "codex" } }, {
+      readSubscription: async () => {
+        if (armed && change === "archived") live!.set("a1", { provider: "codex", archivedAt: "2026-10-06T03:00:01.000Z" });
+        if (armed && change === "deleted") live!.delete("a1");
+        armed = false;
+        return { auth: "subscription", status: "unknown", identity: `codex:${CODEX_EMAIL}` };
+      },
+    });
+    live = agents;
+    armed = true;
+    await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+    assert.deepEqual(await store.list(), [], change);
+  }
+});
+
 test("a stop that finds API billing after its agent switched provider leaves the new provider's reservation", async () => {
   // Paseo 0.19 switches a conversation's provider under the same agent ID, here while the Codex
   // stop's account is read; the Claude turn has meanwhile stopped at its own limit.
