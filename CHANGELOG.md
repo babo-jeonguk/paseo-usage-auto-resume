@@ -2,6 +2,17 @@
 
 All notable user-facing changes to Usage Auto Resume are documented in this file.
 
+## 1.4.3 - 2026-12-07
+
+### Changed
+
+- Changed the plugin to build against the Paseo 0.19 SDK; Paseo `>=0.16.0` hosts are still supported (#50)
+
+### Fixed
+
+- Fixed a second continue being sent to a conversation after a Paseo 0.19 daemon crash, when the prompt sent before the crash was recorded only in the conversation's timeline (#50)
+- Fixed a conversation that switched provider on Paseo 0.19 getting a reservation from a late limit of the provider it left, or carrying over that provider's reservation, retry count or session (#50)
+
 ## 1.4.2 - 2026-11-28
 
 ### Added
