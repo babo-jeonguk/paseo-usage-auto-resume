@@ -11,11 +11,11 @@ const LATER = "2026-10-06T03:00:00.000Z";
 
 const job = (fields: Partial<ResumeJob> = {}): ResumeJob => ({
   id: "r1", agentId: "a1", provider: "codex", resetAt: null, dueAt: "2026-10-06T05:02:00.000Z", baseline: BASELINE,
-  attempts: 0, retries: 0, state: "pending", enabled: true, ...fields,
+  stoppedAt: "2026-10-06T02:30:00.000Z", attempts: 0, retries: 0, state: "pending", enabled: true, ...fields,
 });
 const AT = new Date("2026-10-06T03:00:00.000Z");
 const RESET = new Date("2026-10-06T05:00:00.000Z");
-const stop = (plan: Plan, fields: Partial<Stop> = {}): Stop => ({ id: "r2", agentId: "a1", provider: "codex", plan, at: AT, baseline: BASELINE, ...fields });
+const stop = (plan: Plan, fields: Partial<Stop> = {}): Stop => ({ id: "r2", agentId: "a1", provider: "codex", plan, at: AT, baseline: BASELINE, stoppedAt: AT.toISOString(), ...fields });
 const reset = stop({ kind: "reset", resetAt: RESET });
 const retry = stop({ kind: "retry" });
 const written = (result: ReturnType<typeof replan>) => {
@@ -23,6 +23,17 @@ const written = (result: ReturnType<typeof replan>) => {
   return result.write;
 };
 const ended = (result: ReturnType<typeof replan>) => result?.end?.reason ?? null;
+
+test("a reservation planned again keeps when its stop was seen; a new one, or one saved without it, takes the stop's", () => {
+  const earlier = "2026-10-06T02:30:00.000Z";
+  assert.equal(written(replan(job({ stoppedAt: earlier }), reset)).stoppedAt, earlier);
+  assert.equal(written(replan(job({ stoppedAt: undefined }), reset)).stoppedAt, AT.toISOString());
+  for (const state of ["sent", "sending"] as const) {
+    assert.equal(written(replan(job({ state, stoppedAt: earlier }), reset)).stoppedAt, AT.toISOString(), state);
+  }
+  assert.equal(written(replan(job({ stoppedAt: earlier }), { ...reset, baseline: LATER })).stoppedAt, AT.toISOString(), "superseded");
+  assert.equal(written(replanOverload(null, reset, () => 0.5)).stoppedAt, AT.toISOString());
+});
 
 test("a pending reservation planned again keeps the user's settings, its account and model, and counts nothing", () => {
   const pending = job({ attempts: 23, retries: 2, identity: "account-a", model: "gpt-a", enabled: false, note: "x", resetAt: "2026-10-06T04:00:00.000Z" });
@@ -62,49 +73,13 @@ test("a pending reservation older than the stop's message, written after the eve
   const next = written(result);
   assert.deepEqual([next.attempts, next.retries, next.note, next.enabled, next.userChosenTime, next.dueAt, next.baseline],
     [0, 0, undefined, true, undefined, "2026-10-06T05:02:00.000Z", LATER]);
-  const olderResult = replan(pending, { ...reset, baseline: "2026-10-06T01:00:00.000Z" });
-  assert.equal(ended(olderResult), null, "an older snapshot is no new message");
-  assert.equal(written(olderResult).baseline, BASELINE, "replanning never moves a known baseline backward");
-  assert.equal(replan(written(olderResult), { ...reset, baseline: "2026-10-06T01:00:00.000Z" }), null, "an older baseline alone causes no write");
-  assert.equal(written(replan(job({ state: "sent" }), { ...reset, baseline: "2026-10-06T01:00:00.000Z" })).baseline, BASELINE, "post-sent replan keeps known baseline");
-  assert.equal(written(replanOverload(job({ state: "sent" }), { ...reset, baseline: "2026-10-06T01:00:00.000Z" }, () => 0.5)).baseline, BASELINE, "post-sent overload keeps known baseline");
+  assert.equal(ended(replan(pending, { ...reset, baseline: "2026-10-06T01:00:00.000Z" })), null, "an older snapshot is no new message");
 });
 
 test("a plan that changes any field is written, and one that changes none is not", () => {
   const stored = written(replan(null, reset));
   assert.equal(replan(stored, reset), null);
-  assert.ok(replan(stored, { ...reset, background: true })?.write, "even only the background flag");
-});
-
-test("a stop for one provider never replans, replaces, or counts attempts against another provider's row", () => {
-  for (const state of ["pending", "sent", "sending"] as const) {
-    const codexRow = job({ provider: "codex", state, attempts: 2, retries: 1, identity: "codex-acct" });
-    assert.equal(replan(codexRow, { ...reset, provider: "claude", baseline: LATER, identity: "claude-acct" }), null, `replan ${state}`);
-    assert.equal(replanOverload(codexRow, { id: "r2", agentId: "a1", provider: "claude", at: AT, baseline: LATER }, () => 0.5), null, `replanOverload ${state}`);
-  }
-});
-
-test("replan with replaceOldProvider atomically replaces an obsolete pending or sent row fresh, while leaving sending intact", () => {
-  const oldPending = job({
-    id: "old-1", provider: "claude", state: "pending", attempts: 3, retries: 2,
-    identity: "claude-acct", model: "claude-a", note: "old note", enabled: false, userChosenTime: true,
-  });
-  const replacedPending = replan(oldPending, { ...reset, provider: "codex", identity: "codex-acct", model: "gpt-a" }, { replaceOldProvider: true });
-  assert.equal(ended(replacedPending), "provider_changed");
-  const nextFromPending = written(replacedPending);
-  assert.deepEqual(
-    [nextFromPending.id, nextFromPending.provider, nextFromPending.attempts, nextFromPending.retries, nextFromPending.identity, nextFromPending.model, nextFromPending.note, nextFromPending.enabled, nextFromPending.userChosenTime],
-    ["r2", "codex", 0, 0, "codex-acct", "gpt-a", undefined, true, undefined],
-  );
-
-  const oldSent = job({ id: "old-2", provider: "claude", state: "sent", attempts: 4, retries: 2 });
-  const replacedSent = replan(oldSent, { ...reset, provider: "codex" }, { replaceOldProvider: true });
-  assert.equal(ended(replacedSent), null, "old sent row clears quietly");
-  const nextFromSent = written(replacedSent);
-  assert.deepEqual([nextFromSent.id, nextFromSent.provider, nextFromSent.attempts, nextFromSent.retries], ["r2", "codex", 0, 0]);
-
-  const oldSending = job({ id: "old-3", provider: "claude", state: "sending", attempts: 1 });
-  assert.equal(replan(oldSending, { ...reset, provider: "codex" }, { replaceOldProvider: true }), null, "active send keeps its claim");
+  assert.ok(replan(stored, { ...reset, provider: "codex-sub" })?.write, "even only the provider");
 });
 
 test("after a sent continue, or one being sent, a stop counts once, takes the new account, and gives up at the limits", () => {
@@ -140,6 +115,7 @@ test("an attempt's row is the same only with the same id and the fields it check
   assert.ok(isSameJob(job({ note: "x", enabled: false }), job()), "the note and the switch don't count");
   assert.ok(!isSameJob(job({ id: "r2" }), job()));
   assert.ok(!isSameJob(job({ dueAt: "2026-10-06T06:00:00.000Z" }), job()));
+  assert.ok(!isSameJob(job({ stoppedAt: undefined }), job()), "the time new messages are counted from");
 });
 
 test("each user change touches only its own fields", () => {

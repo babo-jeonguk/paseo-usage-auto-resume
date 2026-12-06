@@ -25,6 +25,11 @@ const JobSchema = z.object({
   dueAt: z.string(),
   /** The agent's `lastUserMessageAt` when its limited turn ended; any later message cancels. */
   baseline: z.string().nullable(),
+  /**
+   * When the plugin saw the stop. A prompt Paseo recorded in the timeline after it, as it was
+   * submitted, is a new message too. Rows written before it existed go by `baseline` alone.
+   */
+  stoppedAt: z.string().optional(),
   /** Consecutive automatic continues that stopped again, at a limit or an overload. */
   attempts: z.number().int().nonnegative(),
   state: z.enum(["pending", "sending", "sent"]),

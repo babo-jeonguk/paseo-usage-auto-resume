@@ -8,4 +8,5 @@ export type PaseoAgent = NonNullable<
 // A turn's end no longer carries a timeline, so take the item type from the timeline read the
 // plugin uses instead.
 type TimelineRead = Awaited<ReturnType<ReturnType<PaseoApi["agents"]["ref"]>["timeline"]["refetch"]>>;
-export type AgentTimelineItem = TimelineRead["entries"][number]["item"];
+export type AgentTimelineEntry = TimelineRead["entries"][number];
+export type AgentTimelineItem = AgentTimelineEntry["item"];

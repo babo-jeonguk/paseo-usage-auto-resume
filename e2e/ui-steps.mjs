@@ -18,6 +18,12 @@ export async function uiPhase(ctx) {
   const { expect } = createRequire(pwRoot)('playwright/test');
   const browser = await chromium.launch({ headless: true, ...browserAt });
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 960 }, locale: 'en-US' })).newPage();
+  // Paseo 0.19 and later ask once per app whether to run an external plugin's client code, and show
+  // none of the plugin's UI until it is allowed. Playwright answers the dialog whenever it covers a
+  // step, as a user installing the plugin would; older hosts never show it.
+  await page.addLocatorHandler(page.getByText('Allow plugin in this app?', { exact: true }), async () => {
+    await page.getByRole('button', { name: 'Allow', exact: true }).click();
+  });
   const pageErrors = [];
   page.on('pageerror', (e) => pageErrors.push(e.message));
   const shot = (name) => page.screenshot({ path: join(out, name + '.png'), fullPage: false }).catch(() => {});
