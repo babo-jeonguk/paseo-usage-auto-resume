@@ -142,10 +142,10 @@ test("overload events keep pending rows, schedule after sends, and yield to a ne
   assert.deepEqual(turnAction(null, agent(), "overload", "codex"), { schedules: true });
 });
 
-test("a turn of a provider the agent has left settles nothing of another provider's row, but a new message still cancels it", () => {
+test("a finished turn or a new message ends another provider's row too; only a stop is per provider", () => {
   // Paseo 0.19 switches a conversation's provider under the same agent ID.
-  assert.deepEqual(turnAction(job(), agent(), "finished", "claude"), { schedules: false });
-  assert.deepEqual(turnAction(job({ state: "sent" }), agent(), "finished", "claude"), { schedules: false });
+  assert.equal(reason(turnAction(job(), agent(), "finished", "claude")), "turn_finished");
+  assert.deepEqual(turnAction(job({ state: "sent" }), agent(), "finished", "claude"), { clearSent: true });
   assert.equal(reason(turnAction(job(), agent({ lastUserMessageAt: LATER }), "started", "claude")), "new_message");
   assert.deepEqual(turnAction(job(), agent(), "overload", "claude"), { schedules: true }, "the stop replaces the row it left");
 });

@@ -800,21 +800,40 @@ test("a stop on the provider the agent switched to replaces the reservation it l
   assert.deepEqual(await recorded(), ["a1 canceled/provider_changed"]);
 });
 
-test("a turn end from the provider the agent has left settles nothing of the new provider's reservation", async () => {
-  // Paseo 0.19 switches a conversation's provider under the same agent ID; a Claude turn's end can
-  // be handled after the agent moved to Codex and Codex stopped at its limit.
-  const { api, resumer } = await setup({ a1: { provider: "codex" } });
+test("a finished turn on either provider ends the chain, so switching back starts a fresh one", async () => {
+  // Paseo 0.19 switches a conversation's provider under the same agent ID. A finished turn shows the
+  // conversation went on, whichever provider ran it; only a stop is planned per provider.
+  const { api, sent, resumer, agents } = await setup({ a1: { provider: "codex" } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
-  const [pending] = await store.list();
-  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }), api);
-  assert.deepEqual(await store.list(), [pending], "a finished turn of another provider does not cancel it");
-
   advance(3 * 60 * MINUTE);
   await resumer.tick();
-  assert.equal((await store.list())[0]?.state, "sent");
+  assert.equal(sent.length, 1);
+  agents.set("a1", { provider: "claude" });
   await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }), api);
-  assert.equal((await store.list())[0]?.state, "sent", "nor clear the record of its continue");
-  assert.deepEqual(await recorded(), ["a1 continued"]);
+  assert.deepEqual(await store.list(), [], "the sent record is cleared");
+
+  agents.set("a1", { provider: "codex" });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  const [job] = await store.list();
+  assert.deepEqual([job?.provider, job?.attempts, job?.retries], ["codex", 0, 0]);
+});
+
+test("a stop that finds API billing keeps the session it checked, so a later stop checks the same route", async () => {
+  // Only a session-open hook gives a Claude session an API gateway; the session stays open after the
+  // first stop finds API billing, and its next stop must find the same route.
+  const launches: Array<Record<string, boolean> | undefined> = [];
+  const { api, resumer } = await setup({ m1: { provider: "claude" } }, {
+    readSubscription: async (_api, _agent, _source, _at, launch) => {
+      launches.push(launch?.authEnv);
+      return { auth: "api", status: "unknown" };
+    },
+  });
+  resumer.rememberSession({ agentId: "m1", provider: "claude", purpose: "interactive", env: { ANTHROPIC_BASE_URL: "https://gateway.example" } });
+  for (let stop = 0; stop < 2; stop += 1) {
+    await resumer.onTurnEnded(turnEnded("m1", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
+  }
+  assert.deepEqual(launches, [{ ANTHROPIC_BASE_URL: true }, { ANTHROPIC_BASE_URL: true }]);
+  assert.deepEqual(await store.list(), []);
 });
 
 test("a stop that finds API billing touches only its own provider's rows", async () => {
