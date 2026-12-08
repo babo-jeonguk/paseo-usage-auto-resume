@@ -2,6 +2,12 @@
 
 All notable user-facing changes to Usage Auto Resume are documented in this file.
 
+## 1.4.4 - 2026-12-08
+
+### Fixed
+
+- Fixed the extra instructions **Save** button in a conversation's **Auto Resume** panel being cut off and unreachable on short windows in Paseo 0.20 (#52)
+
 ## 1.4.3 - 2026-12-07
 
 ### Changed
