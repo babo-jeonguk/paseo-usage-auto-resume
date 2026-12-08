@@ -46,6 +46,24 @@ export async function uiPhase(ctx) {
   };
   const dump = async (name) => { await shot('fail-' + name); await writeFile(join(out, 'fail-' + name + '.txt'), page.url() + '\n' + (await page.locator('body').ariaSnapshot().catch(() => ''))).catch(() => {}); };
   const guarded = (item, name, fn) => step(item, S, name, async () => { try { return await fn(); } catch (e) { await dump(`${item}-${name.slice(0, 12).replace(/\W+/g, '_')}`); throw e; } });
+  // Scrolls the open popover with the mouse wheel and clicks the control where it is on top, as a
+  // user would. Playwright's own click scrolls even a clipped container, so it would hide a body
+  // that cannot scroll.
+  const wheelAndClick = async (panel, control) => {
+    const top = await panel.boundingBox();
+    await page.mouse.move(top.x + top.width / 2, Math.max(top.y, 0) + 24);
+    await page.mouse.wheel(0, 1500);
+    let at = null;
+    await waitFor(async () => {
+      at = await control.evaluate((el) => {
+        const b = el.getBoundingClientRect(), x = b.x + b.width / 2, y = b.y + b.height / 2;
+        const onTop = document.elementFromPoint(x, y);
+        return onTop && el.contains(onTop) ? { x, y } : null;
+      });
+      return !!at;
+    }, 'control reachable by scrolling the popover', 10000, 200);
+    await page.mouse.click(at.x, at.y);
+  };
   // Paseo 0.16.0 opens the installed plugin's row as a detail page that renders its settings; there
   // is no Settings button in the row. An "Updates" row with the same name can sit above the
   // installed one, so take the last match.
@@ -158,11 +176,18 @@ export async function uiPhase(ctx) {
       const j2 = await hit(u2, 'claude');
       const NOTE = 'UI-NOTE-' + Math.random().toString(36).slice(2, 7), CUSTOM = 'UI-CUSTOM-' + Math.random().toString(36).slice(2, 7) + ' go on.';
       await openConversation(u2);
-      const panel = await openPanel(u2);
-      await panel.getByRole('button', { name: 'Add extra instructions' }).click();
-      await panel.getByRole('textbox', { name: /^Extra instructions for / }).fill(NOTE);
-      await panel.getByRole('button', { name: 'Save extra instructions' }).click();
-      await waitFor(async () => (await jobOf(u2.id))?.note === NOTE, 'note saved', 20000, 300);
+      // A short window: the open editor is taller than the popover, so Save is reached by scrolling.
+      await page.setViewportSize({ width: 1280, height: 360 });
+      try {
+        const panel = await openPanel(u2);
+        await panel.getByRole('button', { name: 'Add extra instructions' }).click();
+        await panel.getByRole('textbox', { name: /^Extra instructions for / }).fill(NOTE);
+        await wheelAndClick(panel, panel.getByRole('button', { name: 'Save extra instructions' }));
+        await waitFor(async () => (await jobOf(u2.id))?.note === NOTE, 'note saved', 20000, 300);
+        await shot('ui-2-note-short-window');
+      } finally {
+        await page.setViewportSize({ width: 1440, height: 960 });
+      }
       await openSettings();
       await shot('ui-3-settings');
       await writeFile(join(out, 'ui-3-plugin-row.txt'), pluginRowSnapshot).catch(() => {});
