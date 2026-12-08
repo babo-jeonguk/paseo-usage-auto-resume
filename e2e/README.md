@@ -67,7 +67,7 @@ Each run writes `results.json` (one row per checked item), `daemon.log` and `mod
 | 2 | Update to `--to`, keeping reservations and history |
 | 3 | A real limit stop schedules the stated reset plus two minutes |
 | 4 | Time presets and Change time |
-| 5 | Extra instructions and a changed continue prompt are sent together |
+| 5 | Extra instructions and a changed continue prompt are sent together; with `--ui 1` the instructions are saved in a 1280×360 window, by scrolling the composer popover with the mouse wheel |
 | 6 | Resume now: blocked while used up or unverified, otherwise sent once |
 | 7 | The tick continues the same agent once |
 | 8 | A reservation turned off is skipped |
