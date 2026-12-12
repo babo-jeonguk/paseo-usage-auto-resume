@@ -1472,6 +1472,48 @@ test("startup scan schedules a Codex agent that hit its limit before the plugin 
   assert.deepEqual(sent, [{ agentId: "c1", text: CONTINUE_PROMPT }]);
 });
 
+test("startup scan schedules a closed agent whose saved error is a limit notice", async () => {
+  // Paseo 0.21 releases the runtime of an agent left in `error` for an hour: the status becomes
+  // `closed` and the error stays on the record.
+  clock = new Date("2026-10-06T04:10:00.000Z");
+  const { sent, resumer, listCalls } = await setup({
+    c1: { provider: "codex", status: "closed", lastError: CODEX_LIMIT, updatedAt: "2026-10-06T02:30:00.000Z" },
+  });
+  assert.deepEqual(listCalls[0]?.filter?.statuses, ["idle", "error", "closed"]);
+
+  const [job] = await store.list();
+  assert.equal(job?.agentId, "c1");
+  assert.equal(job?.resetAt, "2026-10-06T04:30:00.000Z", "the reset counts from the stop, not from the scan");
+  assert.equal(job?.stoppedAt, "2026-10-06T02:30:00.000Z");
+
+  clock = new Date("2026-10-06T04:32:00.000Z");
+  await resumer.tick();
+  assert.deepEqual(sent, [{ agentId: "c1", text: CONTINUE_PROMPT }]);
+});
+
+test("startup scan leaves closed agents without a saved limit error, and never reads their timelines", async () => {
+  clock = new Date("2026-10-06T03:10:00.000Z");
+  const recent = "2026-10-06T03:05:00.000Z";
+  const waiting = {
+    id: "k1-waiting", agentId: "k1", provider: "codex", resetAt: null, dueAt: "2026-10-06T09:00:00.000Z",
+    baseline: "2026-10-06T02:00:00.000Z", attempts: 1, enabled: true, retries: 0, state: "pending" as const,
+  };
+  await store.update("k1", () => waiting);
+  const { timelineReads } = await setup(
+    {
+      // A closed agent that ended idle keeps no error; reading its timeline would reopen it on older Paseo.
+      m1: { provider: "claude", status: "closed", updatedAt: recent },
+      e1: { provider: "codex", status: "closed", lastError: "Codex turn failed", updatedAt: recent },
+      a1: { provider: "codex", status: "closed", lastError: CODEX_LIMIT, updatedAt: recent, archivedAt: recent },
+      o1: { provider: "codex", status: "closed", lastError: CODEX_LIMIT, updatedAt: "2026-10-05T15:05:00.000Z" },
+      k1: { provider: "codex", status: "closed", lastError: CODEX_LIMIT, updatedAt: recent },
+    },
+    { timelines: { m1: claudeNotice(CLAUDE_LIMIT) } },
+  );
+  assert.deepEqual(await store.list(), [waiting], "only the reservation that already existed remains");
+  assert.deepEqual(timelineReads, []);
+});
+
 test("startup scan plans a stop after a sent continue, counting it, but not over a pending reservation", async () => {
   clock = new Date("2026-10-06T07:10:00.000Z");
   const row = { agentId: "c1", provider: "codex", resetAt: null, dueAt: "2026-10-06T05:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z", attempts: 1, enabled: true, retries: 0 };

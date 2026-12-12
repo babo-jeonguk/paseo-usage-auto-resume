@@ -437,14 +437,16 @@ export function createResumer(options: {
    * Finds agents that a limit stopped while this plugin was not running (before install, or
    * during a reload), whose turn_ended was therefore never seen. Codex failures leave the
    * agent in `error` with the notice as `lastError`; Claude, and Antigravity over ACP (Paseo
-   * 0.17), end idle with a closing notice.
+   * 0.17), end idle with a closing notice. An agent whose runtime Paseo released since is `closed`
+   * and keeps that error until its next turn, so it is judged by the error alone: its timeline is
+   * not read, which would load the agent again on Paseo 0.18 and earlier.
    */
   async function scan(api: ResumerApi): Promise<void> {
     const settings = await readSettings();
     if (!settings) return;
     const { config } = await api.config.get();
     // Visibility does not opt an agent out of recovery, so background work is scanned too.
-    const filter = { statuses: ["idle", "error"] satisfies PaseoAgent["status"][], includeBackground: true };
+    const filter = { statuses: ["idle", "error", "closed"] satisfies PaseoAgent["status"][], includeBackground: true };
     const query: NonNullable<Parameters<ResumerApi["agents"]["list"]>[0]> = {
       filter,
       sort: [{ key: "updated_at", direction: "desc" }],
@@ -464,9 +466,9 @@ export function createResumer(options: {
       // Paseo moves updatedAt when a turn ends, so a prompt recorded after it is a new message.
       const observedAt = new Date(agent.updatedAt);
       let stop = null;
-      if (agent.status === "error" && agent.lastError) {
+      if (agent.status !== "idle" && agent.lastError) {
         stop = detectLimitStop({ kind: "failed", error: { message: agent.lastError } }, [], observedAt);
-      } else if (source === "claude" || source === "antigravity") {
+      } else if (agent.status !== "closed" && (source === "claude" || source === "antigravity")) {
         stop = detectLimitStop({ kind: "completed" }, itemsOf(await timelineTail(api, agent.id)), observedAt);
       }
       if (stop) await schedule(api, agent, source, { provider: agent.provider, resetAt: stop.resetAt, at: observedAt }, { onlyIfNone: true });
