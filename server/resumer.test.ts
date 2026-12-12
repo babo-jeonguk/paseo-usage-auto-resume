@@ -1514,6 +1514,18 @@ test("startup scan leaves closed agents without a saved limit error, and never r
   assert.deepEqual(timelineReads, []);
 });
 
+test("startup scan leaves a closed agent whose last prompt is older than the window", async () => {
+  // Paseo moves a closed agent's updatedAt when it is opened and read, renamed, labelled or
+  // restored, and keeps the error, so that time alone does not show the stop is recent.
+  clock = new Date("2026-10-06T03:10:00.000Z");
+  const { timelineReads } = await setup({
+    c1: { provider: "codex", status: "closed", lastError: CODEX_LIMIT, lastUserMessageAt: "2026-10-04T02:00:00.000Z", updatedAt: "2026-10-06T03:05:00.000Z" },
+    c2: { provider: "codex", status: "closed", lastError: CODEX_LIMIT, lastUserMessageAt: null, updatedAt: "2026-10-06T03:05:00.000Z" },
+  });
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(timelineReads, []);
+});
+
 test("startup scan plans a stop after a sent continue, counting it, but not over a pending reservation", async () => {
   clock = new Date("2026-10-06T07:10:00.000Z");
   const row = { agentId: "c1", provider: "codex", resetAt: null, dueAt: "2026-10-06T05:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z", attempts: 1, enabled: true, retries: 0 };
