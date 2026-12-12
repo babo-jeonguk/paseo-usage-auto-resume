@@ -439,7 +439,8 @@ export function createResumer(options: {
    * agent in `error` with the notice as `lastError`; Claude, and Antigravity over ACP (Paseo
    * 0.17), end idle with a closing notice. An agent whose runtime Paseo released since is `closed`
    * and keeps that error until its next turn, so it is judged by the error alone: its timeline is
-   * not read, which would load the agent again on Paseo 0.18 and earlier.
+   * not read, which would load the agent again on Paseo 0.18 and earlier. Its stop is counted from
+   * updatedAt, which is the stop or a later change to the closed agent, never earlier.
    */
   async function scan(api: ResumerApi): Promise<void> {
     const settings = await readSettings();
@@ -460,6 +461,9 @@ export function createResumer(options: {
       const source = isProviderOn(agent.provider, settings) ? cliFor(config, agent.provider) : null;
       if (!source || agent.archivedAt) continue;
       if (Date.parse(agent.updatedAt) < since) continue;
+      // Paseo also moves a closed agent's updatedAt when it is marked read, renamed, labelled or restored,
+      // so its error is recent only if the prompt of the turn that failed is.
+      if (agent.status === "closed" && !(Date.parse(agent.lastUserMessageAt ?? "") >= since)) continue;
       if (agent.activeTurn || agent.pendingPermissions.length > 0 || agent.attentionReason === "permission") continue;
       // Read the workspace only for agents that could be scheduled; it is not needed to filter.
       if (!settings.resumeBackground && (await isBackground(api, agent))) continue;

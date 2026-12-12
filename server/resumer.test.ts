@@ -1515,7 +1515,7 @@ test("startup scan leaves closed agents without a saved limit error, and never r
 });
 
 test("startup scan leaves a closed agent whose last prompt is older than the window", async () => {
-  // Paseo moves a closed agent's updatedAt when it is opened and read, renamed, labelled or
+  // Paseo moves a closed agent's updatedAt when it is marked read, renamed, labelled or
   // restored, and keeps the error, so that time alone does not show the stop is recent.
   clock = new Date("2026-10-06T03:10:00.000Z");
   const { timelineReads } = await setup({
