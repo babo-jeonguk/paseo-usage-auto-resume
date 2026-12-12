@@ -30,6 +30,8 @@ export type ChangeFeed = ReturnType<typeof createChangeFeed>;
 /**
  * One feed listener per open subscription. Aborting a subscription, or the plugin's own cleanup,
  * releases its listener, so reconnects cannot leave stale entries in the plugin's cleanup.
+ * A subscription is told the current revision as it opens: the app reopens one on a new connection
+ * without telling the client, which then refetches what was written while it was away.
  */
 export function createChangeSubscriptions(feed: ChangeFeed) {
   const listeners = new Set<() => void>();
@@ -41,6 +43,7 @@ export function createChangeSubscriptions(feed: ChangeFeed) {
         unsubscribe();
         listeners.delete(unsubscribe);
       }, { once: true });
+      push(feed.revision());
     },
     /** Releases every listener still open; safe to call when none are. */
     clear(): void {
