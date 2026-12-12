@@ -35,6 +35,21 @@ test("a listener that throws does not stop the others", () => {
   assert.match(String(errors[0]![0]), /change listener failed/);
 });
 
+test("a subscription is told the current revision as it opens", () => {
+  // The app reopens a subscription on a new connection without telling the client, so a write
+  // made while it was away would otherwise show only after the next one.
+  const feed = createChangeFeed();
+  const subscriptions = createChangeSubscriptions(feed);
+  feed.notify();
+  feed.notify();
+  const seen: number[] = [];
+  subscriptions.listen((revision) => seen.push(revision), new AbortController().signal);
+  assert.deepEqual(seen, [2]);
+  feed.notify();
+  assert.deepEqual(seen, [2, 3]);
+  subscriptions.clear();
+});
+
 test("a change listener is released on abort and the rest on cleanup", () => {
   const feed = createChangeFeed();
   const subscriptions = createChangeSubscriptions(feed);
@@ -43,18 +58,18 @@ test("a change listener is released on abort and the rest on cleanup", () => {
   subscriptions.listen((revision) => first.push(revision), one.signal);
   subscriptions.listen((revision) => second.push(revision), two.signal);
   feed.notify();
-  assert.deepEqual([first, second], [[1], [1]]);
+  assert.deepEqual([first, second], [[0, 1], [0, 1]]);
 
   one.abort();
   one.abort();
   feed.notify();
-  assert.deepEqual([first, second], [[1], [1, 2]], "the aborted subscription is released once");
+  assert.deepEqual([first, second], [[0, 1], [0, 1, 2]], "the aborted subscription is released once");
 
   subscriptions.clear();
   feed.notify();
-  assert.deepEqual([first, second], [[1], [1, 2]], "cleanup releases the remaining listener");
+  assert.deepEqual([first, second], [[0, 1], [0, 1, 2]], "cleanup releases the remaining listener");
   // An abort after cleanup must not touch another subscription's listener.
   two.abort();
   feed.notify();
-  assert.deepEqual(second, [1, 2]);
+  assert.deepEqual(second, [0, 1, 2]);
 });
