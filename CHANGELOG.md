@@ -2,6 +2,17 @@
 
 All notable user-facing changes to Usage Auto Resume are documented in this file.
 
+## 1.4.5 - 2026-12-13
+
+### Changed
+
+- Changed the plugin to build against the Paseo 0.21 SDK; Paseo `>=0.16.0` hosts are still supported (#54)
+
+### Fixed
+
+- Fixed a limit stop missed while the plugin was not running being lost when Paseo 0.21 had closed the agent before the plugin started again; the startup scan now also recovers a closed agent from its saved limit error (#54)
+- Fixed the **Auto Resume** screen and the conversation's **Auto Resume** button showing an outdated schedule after Paseo 0.21 reconnected to the same host, until the next change or the two-minute refresh (#54)
+
 ## 1.4.4 - 2026-12-08
 
 ### Fixed
