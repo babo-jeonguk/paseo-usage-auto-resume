@@ -81,7 +81,8 @@ export async function uiPhase(ctx) {
   const openScreen = async () => {
     await page.goto(origin);
     await page.getByRole('button', { name: 'Auto Resume', exact: true }).first().click({ timeout: 60000 });
-    await expect(page.getByRole('button', { name: /^Turn all (off|on)$/ })).toBeVisible({ timeout: 60000 });
+    // An empty list has no Turn all button; its empty state also shows that the screen loaded.
+    await expect(page.getByRole('button', { name: /^Turn all (off|on)$/ }).or(page.getByText('Nothing scheduled', { exact: true }))).toBeVisible({ timeout: 60000 });
   };
   // The section heading the screen files a reservation under, as client/format.ts dayLabel writes it.
   const dayLabel = (ms) => {
