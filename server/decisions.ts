@@ -42,7 +42,7 @@ export const isLater = (message: string | null | undefined, baseline: string | n
   message != null && (baseline === null || Date.parse(message) > Date.parse(baseline));
 
 /** How a turn event reads in the table: a stop is `limit` only when a limit notice ended it. */
-export type TurnEvent = "started" | "finished" | "failed" | "stopped" | "limit" | "overload";
+export type TurnEvent = "started" | "finished" | "failed" | "stopped" | "limit" | "overload" | "notification-only";
 
 /** A turn's end, as the table reads it. */
 export const turnEventOf = (outcome: "completed" | "failed" | "canceled", limited: boolean, overloaded = false): TurnEvent =>
@@ -59,8 +59,8 @@ export interface TurnAction {
 
 /**
  * The table's turn events, for a turn of `provider`. Only a new message or a finished turn ends a
- * pending reservation; a turn the agent started on its own, failed or was stopped leaves it to the
- * due time. Both concern the conversation, whichever provider runs it: Paseo 0.19 switches a
+ * pending reservation; a turn start, failure, interruption or notification-only end leaves it to
+ * the due time. Both concern the conversation, whichever provider runs it: Paseo 0.19 switches a
  * conversation's provider under the same agent, and a turn finished on either provider ends the
  * chain of continues. Only a stop is per provider: a pending reservation outranks an overload of
  * its own provider, while a stop on another replaces the row the agent left (`replan`).
