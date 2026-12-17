@@ -221,19 +221,18 @@ export function createResumer(options: {
       const observedAt = now();
       let stop = null;
       let overloaded = false;
-      let kind: TurnEvent = "stopped";
+      let notificationOnly = false;
       if (outcome.kind !== "canceled") {
         // The event carries an empty timeline, so the agent's own tail is read instead.
         const entries = await timelineTail(api, event.agent.id);
-        if (outcome.kind === "completed" && isNotificationOnlyTurn(entries, event.turnId)) {
-          kind = "notification-only";
-        } else {
+        notificationOnly = outcome.kind === "completed" && isNotificationOnlyTurn(entries, event.turnId);
+        if (!notificationOnly) {
           const timeline = itemsOf(entries);
           stop = detectLimitStop(outcome, timeline, observedAt);
           if (!stop) overloaded = await isOverloadStop(api, event, timeline);
-          kind = turnEventOf(outcome.kind, !!stop, overloaded);
         }
       }
+      const kind = notificationOnly ? "notification-only" : turnEventOf(outcome.kind, !!stop, overloaded);
       const { provider } = event.agent;
       const seen = stop || overloaded ? { provider, resetAt: stop?.resetAt ?? null, at: observedAt, overload: overloaded } : undefined;
       await onTurn(api, event.agent.id, provider, kind, seen, subagent ? { subagent, seenRow } : undefined);
