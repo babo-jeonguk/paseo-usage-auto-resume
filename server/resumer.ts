@@ -17,7 +17,7 @@ import { continuePrompt, DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
-import { promptRecordedAfter } from "./timeline";
+import { isNotificationOnlyTurn, promptRecordedAfter } from "./timeline";
 
 /** Kept for callers that compare against the built-in prompt; sends go through `continuePrompt`. */
 export const CONTINUE_PROMPT = DEFAULT_CONTINUE_PROMPT;
@@ -221,13 +221,18 @@ export function createResumer(options: {
       const observedAt = now();
       let stop = null;
       let overloaded = false;
+      let notificationOnly = false;
       if (outcome.kind !== "canceled") {
         // The event carries an empty timeline, so the agent's own tail is read instead.
-        const timeline = itemsOf(await timelineTail(api, event.agent.id));
-        stop = detectLimitStop(outcome, timeline, observedAt);
-        if (!stop) overloaded = await isOverloadStop(api, event, timeline);
+        const entries = await timelineTail(api, event.agent.id);
+        notificationOnly = outcome.kind === "completed" && isNotificationOnlyTurn(entries, event.turnId);
+        if (!notificationOnly) {
+          const timeline = itemsOf(entries);
+          stop = detectLimitStop(outcome, timeline, observedAt);
+          if (!stop) overloaded = await isOverloadStop(api, event, timeline);
+        }
       }
-      const kind = turnEventOf(outcome.kind, !!stop, overloaded);
+      const kind = notificationOnly ? "notification-only" : turnEventOf(outcome.kind, !!stop, overloaded);
       const { provider } = event.agent;
       const seen = stop || overloaded ? { provider, resetAt: stop?.resetAt ?? null, at: observedAt, overload: overloaded } : undefined;
       await onTurn(api, event.agent.id, provider, kind, seen, subagent ? { subagent, seenRow } : undefined);

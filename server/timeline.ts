@@ -1,5 +1,15 @@
 import type { AgentTimelineEntry, AgentTimelineItem } from "./paseo-types";
 
+/** A preceding provider row shows the notification turn starts within the tail. */
+export function isNotificationOnlyTurn(timeline: readonly AgentTimelineEntry[], turnId: string | null): boolean {
+  if (!turnId?.trim()) return false;
+  const providerRows = timeline.filter(({ item }) => item.type !== "plugin");
+  const start = providerRows.findIndex((entry) => entry.turnId === turnId);
+  return start > 0 && providerRows.slice(start).every(({ turnId: rowTurnId, item }) =>
+    rowTurnId === turnId && item.type === "tool_call" && item.name === "task_notification" &&
+    item.metadata?.synthetic === true && item.metadata?.source === "claude_task_notification");
+}
+
 /**
  * Read the final provider message, ignoring rows appended by other plugins. Join only
  * chunks with the same non-empty message ID; provider activity still ends the message.
