@@ -76,6 +76,7 @@ test("a provider's CLI is found by following extends to a supported built-in", (
   } as unknown as DaemonConfig;
   assert.equal(cliFor(config, "claude"), "claude");
   assert.equal(cliFor(config, "antigravity"), "antigravity");
+  assert.equal(cliFor(config, "better-paseo-antigravity"), "antigravity");
   assert.equal(cliFor(config, "claude-deep"), "claude");
   assert.equal(cliFor(config, "codex-reserve"), "codex");
   assert.equal(cliFor(config, "opencode"), "opencode");

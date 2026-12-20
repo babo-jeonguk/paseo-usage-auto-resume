@@ -2287,6 +2287,22 @@ test("Antigravity 5h limit: schedules reset + 2 minutes and continues the same a
   assert.deepEqual(sent, [{ agentId: "g1", text: CONTINUE_PROMPT }]);
 });
 
+test("an agent of the better-paseo-antigravity plugin provider continues after its limit", async () => {
+  const { api, sent, resumer } = await setup({ g1: { provider: "better-paseo-antigravity" } });
+  await resumer.onTurnEnded(turnEnded("g1", "better-paseo-antigravity", failed(ANTIGRAVITY_LIMIT)), api);
+  const [job] = await store.list();
+  assert.equal(job?.dueAt, "2026-10-06T05:02:00.000Z");
+  assert.equal(job?.resetAt, "2026-10-06T05:00:00.000Z");
+
+  advance(2 * 60 * MINUTE);
+  await resumer.tick();
+  assert.deepEqual(sent, []);
+
+  advance(2 * MINUTE);
+  await resumer.tick();
+  assert.deepEqual(sent, [{ agentId: "g1", text: CONTINUE_PROMPT }]);
+});
+
 test("Antigravity limit without a reset in the notice retries the continue in 15 minutes", async () => {
   const usage = [
     {

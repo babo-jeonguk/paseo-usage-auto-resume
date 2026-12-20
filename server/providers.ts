@@ -6,6 +6,9 @@ import { throwIfConnectionClosed } from "./connection";
 
 type ProvidersApi = Pick<PaseoApi, "config" | "providers">;
 
+/** Provider plugins that run a supported CLI under their own ID, with no `extends` to follow. */
+const PLUGIN_PROVIDERS: ReadonlyMap<string, UsageSource> = new Map([["better-paseo-antigravity", "antigravity"]]);
+
 /** The supported CLI a provider runs, following `extends` to the built-in it starts from. */
 export function cliFor(config: DaemonConfig, provider: string): UsageSource | null {
   const visited = new Set<string>();
@@ -14,7 +17,7 @@ export function cliFor(config: DaemonConfig, provider: string): UsageSource | nu
     if (visited.has(id)) return null;
     visited.add(id);
     const parent = (config.providers[id] as { extends?: string } | undefined)?.extends;
-    if (!parent) return (USAGE_SOURCES as readonly string[]).includes(id) ? (id as UsageSource) : null;
+    if (!parent) return (USAGE_SOURCES as readonly string[]).includes(id) ? (id as UsageSource) : PLUGIN_PROVIDERS.get(id) ?? null;
     id = parent;
   }
 }
