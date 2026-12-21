@@ -1,4 +1,4 @@
-import type { AgentTimelineItem } from "./paseo-types";
+import type { AgentTimelineEntry, AgentTimelineItem } from "./paseo-types";
 import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
 import { closingAssistantText } from "./timeline";
 
@@ -26,6 +26,8 @@ const NOT_A_LIMIT = [
   /credit_balance_exhausted|prepaid|prepay|payment[_ ]required|insufficient (?:funds|credits)/i,
 ];
 
+const TEMPORARY_SERVER_THROTTLE = /\bserver\s+is\s+temporarily\s+limiting\s+requests\s*\(\s*not\s+your\s+usage\s+limit\s*\)/i;
+
 // Credits and spending notices are limit stops too; the usage windows decide when to continue.
 const CREDIT_NOTICE = /your workspace is out of credits|you(?:'|’)?re out of usage credits|your AI credits balance is too low|(?:you hit|you(?:'|’)?ve (?:hit|reached)) your .{0,60}(?:spend(?:ing)? (?:cap|limit)|budget)|(?:spend(?:ing)? (?:cap|limit)|shared budget) (?:has been )?(?:reached|exceeded|exhausted)/i;
 
@@ -34,7 +36,7 @@ const NOTICE_MAX_CHARS = 800;
 
 /** Explicit renewable-limit codes; a generic HTTP 429 can also mean a billing stop. */
 const LIMIT_CODES = new Set([
-  "rate_limit", "rate_limit_exceeded", "rate_limit_error", "usage_limit_reached", "usage_limit_exceeded",
+  "rate_limit", "rate_limit_exceeded", "rate_limit_error", "usage_limit_reached", "usage_limit_exceeded", "usagelimitexceeded",
 ]);
 
 export interface LimitStop {
@@ -45,6 +47,7 @@ export interface LimitStop {
 export function isLimitNotice(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > NOTICE_MAX_CHARS) return false;
+  if (TEMPORARY_SERVER_THROTTLE.test(trimmed)) return false;
   if (NOT_A_LIMIT.some((pattern) => pattern.test(trimmed))) return false;
   return LIMIT_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
@@ -57,17 +60,39 @@ function latestTurn(timeline: readonly AgentTimelineItem[]): readonly AgentTimel
   return timeline;
 }
 
-/** Texts that can carry a limit notice for this turn, most authoritative first. */
-function notices(outcome: PluginTurnOutcome, timeline: readonly AgentTimelineItem[]): string[] {
+function errorAndWarningTexts(items: readonly AgentTimelineItem[]): string[] {
   const texts: string[] = [];
-  if (outcome.kind === "failed") texts.push(outcome.error.message);
-  const turn = latestTurn(timeline);
-  for (const item of turn) {
+  for (const item of items) {
     if (item.type === "error") texts.push(item.message);
     else if (item.type === "notification" && item.level !== "info") texts.push(item.message);
   }
-  texts.push(closingAssistantText(turn));
   return texts;
+}
+
+interface EndedTurn {
+  entries: readonly AgentTimelineEntry[];
+  turnId: string | null;
+}
+
+/** A code already established the limit. A matching notice can supply the missing reset. */
+function resetFromTurn({ entries, turnId }: EndedTurn, observedAt: Date): Date | null {
+  if (!turnId?.trim()) return null;
+  const promptIndex = entries.findLastIndex(({ item }) => item.type === "user_message");
+  const turn = entries.slice(promptIndex + 1);
+  const texts = errorAndWarningTexts(turn.filter((entry) => entry.turnId === turnId).map(({ item }) => item));
+  // Keep later provider activity from another turn from making an earlier message look final.
+  const otherTurnIndex = turn.findLastIndex((entry) => entry.item.type !== "plugin" && entry.turnId !== turnId);
+  texts.push(closingAssistantText(turn.slice(otherTurnIndex + 1).map(({ item }) => item)));
+
+  let reset: Date | null = null;
+  for (const text of texts) {
+    if (!isLimitNotice(text)) continue;
+    const candidate = parseResetAt(text, observedAt);
+    if (!candidate || !Number.isFinite(candidate.getTime())) continue;
+    if (reset && candidate.getTime() !== reset.getTime()) return null;
+    reset = candidate;
+  }
+  return reset;
 }
 
 /** Detects a turn stopped by a usage/rate limit. Canceled turns and ordinary failures are null. */
@@ -75,10 +100,14 @@ export function detectLimitStop(
   outcome: PluginTurnOutcome,
   timeline: readonly AgentTimelineItem[],
   observedAt: Date,
+  endedTurn?: EndedTurn,
 ): LimitStop | null {
   if (outcome.kind === "canceled") return null;
   if (outcome.kind === "failed" && /insufficient_quota|credit_balance_exhausted|billing_error|payment_required|context_length_exceeded/i.test(outcome.error.code ?? "")) return null;
-  const texts = notices(outcome, timeline);
+  if (outcome.kind === "failed" && TEMPORARY_SERVER_THROTTLE.test(outcome.error.message)) return null;
+  const turn = latestTurn(timeline);
+  const texts = [...errorAndWarningTexts(turn), closingAssistantText(turn)];
+  if (outcome.kind === "failed") texts.unshift(outcome.error.message);
   const creditNotices = texts.filter((text) => text.trim().length <= NOTICE_MAX_CHARS && CREDIT_NOTICE.test(text));
   if (creditNotices.length) {
     return { resetAt: creditNotices.map((text) => parseResetAt(text, observedAt)).find((resetAt) => resetAt !== null) ?? null };
@@ -87,7 +116,8 @@ export function detectLimitStop(
     // Provider codes are more authoritative than wording or notice length. Billing and
     // context errors still take precedence over generic provider rate-limit classification.
     if (NOT_A_LIMIT.some((pattern) => pattern.test(outcome.error.message))) return null;
-    return { resetAt: parseResetAt(outcome.error.message, observedAt) };
+    const resetAt = parseResetAt(outcome.error.message, observedAt);
+    return { resetAt: resetAt ?? (endedTurn ? resetFromTurn(endedTurn, observedAt) : null) };
   }
   const matched = texts.filter(isLimitNotice);
   if (matched.length === 0) return null;

@@ -317,6 +317,33 @@ test("Codex 5h limit: schedules reset + 2 minutes and continues the same agent",
   assert.deepEqual(await recorded(), ["a1 continued"], "clearing a sent continue adds nothing");
 });
 
+test("a structured limit takes a missing reset only from unambiguous notices in the ended turn", async () => {
+  const notice = (message = CLAUDE_LIMIT): AgentTimelineItem => ({ type: "notification", level: "warning", message });
+  const current = (item: AgentTimelineItem) => {
+    rowTurns.set(item, "turn-1");
+    return item;
+  };
+  const old = notice(CODEX_LIMIT);
+  rowTurns.set(old, "turn-0");
+  const cases: [string, AgentTimelineItem[], string | null][] = [
+    ["warning", [old, current(notice())], "2026-10-06T06:00:00.000Z"],
+    ["closing", [current({ type: "assistant_message", text: CLAUDE_LIMIT }), pluginRow], "2026-10-06T06:00:00.000Z"],
+    ["before-prompt", [current(notice()), replayedPrompt(EARLY_ROW)], null],
+    ["not-closing", [current({ type: "assistant_message", text: CLAUDE_LIMIT }), { type: "assistant_message", text: "Done" }], null],
+    ["unknown", [notice()], null],
+    ["old", [old], null],
+    ["conflict", [current(notice()), current({ type: "error", message: CODEX_LIMIT })], null],
+    ["unrelated", [current(notice("Retry in 2 hours")), current({ type: "notification", level: "info", message: CLAUDE_LIMIT })], null],
+    ["authoritative", [current(notice())], "2026-10-06T05:00:00.000Z"],
+  ];
+  const { api, resumer } = await setup(Object.fromEntries(cases.map(([id]) => [id, { provider: "claude" }])));
+  for (const [id, items, expected] of cases) {
+    const message = id === "authoritative" ? "Retry in 2 hours" : "Request rejected";
+    await resumer.onTurnEnded(turnEnded(id, "claude", { kind: "failed", error: { code: "rate_limit", message } }, items), api);
+    assert.equal((await store.list()).find((job) => job.agentId === id)?.resetAt, expected, id);
+  }
+});
+
 test("claude limit: continues after the reset in the notice", async () => {
   const { api, sent, resumer } = await setup({ m1: { provider: "claude" } });
   await resumer.onTurnEnded(turnEnded("m1", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
