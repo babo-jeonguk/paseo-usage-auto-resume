@@ -893,6 +893,68 @@ test("a matching prompt gaining its turn ID during inspection confirms a standal
   assert.equal((await store.list())[0]?.resetAt, "2026-10-06T05:00:00.000Z");
 });
 
+test("two unavailable snapshots cannot turn the original prompt into evidence of a successor", async () => {
+  let failures = 0;
+  const { api, resumer } = await setup({ a1: { provider: "codex" } }, {
+    duringAgentRefresh: async () => {
+      if (failures > 0) {
+        failures--;
+        throw new Error("snapshot unavailable");
+      }
+    },
+  });
+  failures = 2;
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [
+    inTurn("turn-1", recordedPrompt(EARLY_ROW)),
+  ]), api);
+  assert.equal((await store.list())[0]?.baseline, "2026-10-06T02:00:00.000Z");
+});
+
+test("an observed null message time still detects a first prompt arriving during the read", async () => {
+  let armed = false;
+  const { api, resumer, agents } = await setup({ a1: { provider: "codex", lastUserMessageAt: null } }, {
+    duringTimelineRead: async () => {
+      if (armed) agents.set("a1", { provider: "codex", lastUserMessageAt: "2026-10-06T02:59:00.000Z" });
+    },
+  });
+  armed = true;
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [
+    inTurn("turn-1", { type: "error", message: CODEX_LIMIT }),
+  ]), api);
+  assert.deepEqual(await store.list(), []);
+});
+
+test("a matching ordinary row cannot validate an untagged warning once turn IDs appear", async () => {
+  const rows: AgentTimelineItem[] = [{ type: "notification", level: "warning", message: CLAUDE_LIMIT }];
+  const { api, resumer } = await setup({ a1: { provider: "claude" } }, {
+    readSubscription: async () => {
+      rows.push(inTurn("turn-1", { type: "assistant_message", text: "Done" }));
+      return { auth: "subscription", status: "ready", identity: "account" };
+    },
+  });
+  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+  assert.deepEqual(await store.list(), []);
+});
+
+test("newly scoped output must still show a limit before a live stop cleans up for API billing", async () => {
+  const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: CLAUDE_LIMIT }];
+  let checking = false;
+  const { api, resumer } = await setup({ a1: { provider: "claude" } }, {
+    readSubscription: async () => {
+      if (!checking) return { auth: "subscription", status: "ready", identity: "account" };
+      rows.push(inTurn("turn-1", { type: "assistant_message", text: "Done" }));
+      return { auth: "api", status: "unknown" };
+    },
+  });
+  await resumer.onTurnEnded(turnEnded("a1", "claude", failed(CLAUDE_LIMIT)), api);
+  const before = await store.list();
+  assert.equal(before.length, 1);
+  checking = true;
+  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+  assert.deepEqual(await store.list(), before);
+  assert.deepEqual(await recorded(), []);
+});
+
 test("a prompt the timeline recorded after the stop cancels at the due time though the agent's message time lags", async () => {
   // Paseo 0.19.0 and 0.19.1 save the prompt's timeline row first; a crash before the agent record
   // is saved again leaves its lastUserMessageAt at the stop's prompt.
