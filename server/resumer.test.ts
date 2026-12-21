@@ -5410,3 +5410,24 @@ for (const phase of ["before", "during"] as const) {
     assert.deepEqual(await store.list(), []);
   });
 }
+
+test("an archived snapshot invalidates an API result before the archive hook arrives", async () => {
+  const agent = {
+    provider: "codex", runtimeInfo: { provider: "codex", sessionId: "same", model: "gpt-a" },
+  } as Partial<PaseoAgent>;
+  let archive: (() => void) | undefined;
+  const { api, resumer, agents } = await setup({ a1: agent }, {
+    readSubscription: async () => {
+      if (!archive) return ready;
+      archive();
+      return { auth: "api", status: "unknown" };
+    },
+  });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  archive = () => agents.set("a1", { ...agent, archivedAt: clock.toISOString() });
+  const before = await store.list();
+  assert.deepEqual(await resumer.resumeNow(api, "a1", await pinOf(store, "a1")), { result: "changed" });
+  assert.deepEqual(await store.list(), before);
+  await resumer.forget("a1");
+  assert.deepEqual(await recorded(), ["a1 canceled/archived"]);
+});

@@ -1023,7 +1023,8 @@ export function createResumer(options: {
       if (!observationCurrent(observation)) return false;
       if (!observation.sessionId) return true;
       const refreshed = await refreshAgent(api, job.agentId);
-      return observationCurrent(observation) && !refreshed.unreadable && sessionCompatible(observation, refreshed.agent);
+      return observationCurrent(observation) && !refreshed.unreadable &&
+        eligibleAgent(refreshed.agent, job.provider) && sessionCompatible(observation, refreshed.agent);
     };
     const session = routeOf(observation, job.provider, job);
     const check = await inspect(api, agent, source, at, session);
@@ -1044,7 +1045,7 @@ export function createResumer(options: {
       // Only the account's own usage holds a continue the user asked for; the notice may be outdated.
       const hold = usageHold(effective, at);
       if (hold.kind !== "ready") {
-        if (!(await earlySessionValid())) return staleDelivery();
+        if (!(await earlySessionValid()) || !observationCurrent(observation)) return staleDelivery();
         // Blocked, it keeps its time and switch, but the account and the session that verified it are still saved.
         const update = { identity: check.identity, launch: verifiedLaunch(check, session.launch) };
         if (verified(job, update)) {
