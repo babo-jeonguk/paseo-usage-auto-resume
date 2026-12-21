@@ -2,6 +2,21 @@
 
 All notable user-facing changes to Usage Auto Resume are documented in this file.
 
+## 1.4.6 - 2026-12-21
+
+### Changed
+
+- Changed limits identified by a provider error code to leave the reset unknown when the error states conflicting renewal times, instead of picking one of them (#60)
+- Changed the plugin to build against the Paseo 0.22 SDK; Paseo `>=0.16.0` hosts are still supported (#60)
+
+### Fixed
+
+- Fixed a pending reservation being canceled when a Claude background command or task finished after the limit stop and Claude only delivered its notification (#56)
+- Fixed agents of the `better-paseo-antigravity` plugin provider never getting a reservation after a usage limit; the provider starts on and has its own switch in settings (#59 by @karbono)
+- Fixed a reservation being made on Paseo 0.22 when Claude reports a temporary server limit that is not a usage limit (#60)
+- Fixed a Codex usage limit being missed when its wording is not recognized but its error code is `usageLimitExceeded` (#60)
+- Fixed the reset time being lost when a limit is identified by an error code and only another limit notice of the same turn states the time (#60)
+
 ## 1.4.5 - 2026-12-13
 
 ### Changed
