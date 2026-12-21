@@ -228,7 +228,7 @@ export function createResumer(options: {
         notificationOnly = outcome.kind === "completed" && isNotificationOnlyTurn(entries, event.turnId);
         if (!notificationOnly) {
           const timeline = itemsOf(entries);
-          stop = detectLimitStop(outcome, timeline, observedAt);
+          stop = detectLimitStop(outcome, timeline, observedAt, { entries, turnId: event.turnId });
           if (!stop) overloaded = await isOverloadStop(api, event, timeline);
         }
       }
