@@ -81,8 +81,9 @@ export function detectLimitStop(
   if (outcome.kind === "failed" && TEMPORARY_SERVER_THROTTLE.test(outcome.error.message)) return null;
   const turn = view ? view.items : latestTurn(timeline);
   const closing = view ? view.closing : closingAssistantText(turn);
-  const texts = [...errorAndWarningTexts(turn), closing];
-  if (outcome.kind === "failed") texts.unshift(outcome.error.message);
+  const timelineTexts = [...errorAndWarningTexts(turn), closing];
+  const outcomeText = outcome.kind === "failed" ? outcome.error.message : null;
+  const texts = outcomeText !== null ? [outcomeText, ...timelineTexts] : timelineTexts;
   const creditNotices = texts.filter((text) => text.trim().length <= NOTICE_MAX_CHARS && CREDIT_NOTICE.test(text));
   if (creditNotices.length) {
     return { resetAt: creditNotices.map((text) => parseResetAt(text, observedAt)).find((resetAt) => resetAt !== null) ?? null };
@@ -94,7 +95,7 @@ export function detectLimitStop(
     const resetAt = statedRenewal([outcome.error.message], observedAt);
     if (resetAt === undefined && view) {
       const fromView = view.identified
-        ? statedRenewal([...errorAndWarningTexts(view.items), view.closing].filter(isLimitNotice), observedAt) ?? null
+        ? statedRenewal(timelineTexts.filter(isLimitNotice), observedAt) ?? null
         : null;
       return { resetAt: fromView };
     }

@@ -44,7 +44,6 @@ interface TurnState {
   /** The agent's last message time captured before the async timeline read, also the frozen baseline. */
   initialMarker: string | null;
   identified: boolean;
-  retiredOwn: boolean;
 }
 
 const activeTurnId = (agent: PaseoAgent | null): string | null => {
@@ -255,7 +254,14 @@ export function createResumer(options: {
       if (subagent && (!seenRow || seenRow.state === "sending")) return;
       const observedAt = now();
       const needsInitialAgent = outcome.kind !== "canceled" || seenRow?.state === "pending";
-      const initialAgent = needsInitialAgent ? await loadAgentAtTurn(api, event.agent.id) : null;
+      let initialAgent: PaseoAgent | null = null;
+      if (needsInitialAgent) {
+        // An ordinary failed read is retried once; an absent agent, a null marker or a closed
+        // connection is already an observation and is not retried.
+        let observed = await refreshAgent(api, event.agent.id);
+        if (observed.unreadable) observed = await refreshAgent(api, event.agent.id);
+        initialAgent = observed.agent;
+      }
       const initialMarker = initialAgent?.lastUserMessageAt ?? null;
       let stop = null;
       let overloaded = false;
@@ -280,7 +286,6 @@ export function createResumer(options: {
         seenRow,
         initialMarker,
         identified: view?.identified ?? false,
-        retiredOwn: false,
       };
       await onTurn(api, event.agent.id, provider, kind, seen, { subagent, seenRow, initialAgent, view, turn });
     } catch (error) {
@@ -351,7 +356,7 @@ export function createResumer(options: {
     const markerAdvanced = isLater(agent?.lastUserMessageAt, state.initialMarker);
     const stale = !!view?.stale || activeConflict || markerAdvanced;
     if (stale) {
-      await retireSeenForNewerMarker(agentId, state, agent?.lastUserMessageAt ?? state.initialMarker);
+      await retireNewer(agentId, state.seenRow, agent?.lastUserMessageAt ?? state.initialMarker);
       return;
     }
     const action = turnAction(row, agent, event, provider);
@@ -360,7 +365,7 @@ export function createResumer(options: {
       !!current && !!row && current.id === row.id && current.state === stateName && current.baseline === row.baseline;
     if (action.cancel) {
       if (action.cancel.reason === "new_message") {
-        await retireSeenForNewerMarker(agentId, state, agent?.lastUserMessageAt ?? null);
+        await retireNewer(agentId, state.seenRow, agent?.lastUserMessageAt ?? null);
       } else {
         await retire(agentId, (current) => stillSeen(current, "pending"), action.cancel);
       }
@@ -465,12 +470,16 @@ export function createResumer(options: {
   /** A turn-event stop still belongs to the row it saw, unless that row was replaced or replanned newer. */
   function canWriteTurn(current: ResumeJob | null, turn: TurnState): boolean {
     if (!turn.seenRow) return current === null;
-    if (!current) return turn.retiredOwn;
+    if (!current) {
+      // A stop for a strictly later prompt owns a fresh plan even when another hook already
+      // retired the seen pending row for that same prompt.
+      return turn.seenRow.state === "pending" && isLater(turn.initialMarker, turn.seenRow.baseline);
+    }
     return samePinnedRow(current, turn);
   }
 
   /**
-   * Rechecks the bounded tail for an identified turn, refreshes the agent at the mutation, and
+   * Rechecks the bounded tail for every live stop, refreshes the agent at the mutation, and
    * refuses a stale turn while still retiring a seen pending row for a strictly newer marker.
    */
   async function admitAtMutation(
@@ -480,10 +489,16 @@ export function createResumer(options: {
     turn?: TurnState,
   ): Promise<{ allowed: boolean }> {
     let tailStale = false;
-    if (turn?.identified) {
+    if (turn) {
       const entries = await timelineTail(api, agentId);
       const finalView = liveTurnView(entries, turn.turnId);
-      tailStale = !finalView.identified || finalView.stale;
+      // Retained IDs are required only when the initial tail had them. An initially untagged
+      // timeline notice cannot be borrowed once identified foreign output contradicts it.
+      const lostIds = turn.identified && !finalView.identified;
+      const matchesTurn = !!turn.turnId?.trim() && entries.some(({ item, turnId: rowId }) =>
+        item.type !== "plugin" && rowId === turn.turnId);
+      const foreignContradiction = !turn.identified && finalView.identified && !matchesTurn;
+      tailStale = finalView.stale || lostIds || foreignContradiction;
     }
     const refreshed = await refreshAgent(api, agentId);
     const latest = refreshed.agent;
@@ -491,18 +506,13 @@ export function createResumer(options: {
       const stale = tailStale || activeTurnConflicts(latest, turn.turnId) ||
         isLater(latest?.lastUserMessageAt, turn.initialMarker);
       if (stale) {
-        await retireSeenForNewerMarker(agentId, turn, latest?.lastUserMessageAt ?? turn.initialMarker);
+        await retireNewer(agentId, turn.seenRow, latest?.lastUserMessageAt ?? turn.initialMarker);
         return { allowed: false };
       }
     }
     if (refreshed.unreadable) return { allowed: !turn?.identified };
     if (!latest || latest.archivedAt || latest.provider !== provider) return { allowed: false };
     return { allowed: true };
-  }
-
-  /** Retires the reservation seen for a strictly newer marker than its actual baseline, once. */
-  async function retireSeenForNewerMarker(agentId: string, turn: TurnState, marker: string | null): Promise<void> {
-    if (await retireNewer(agentId, turn.seenRow, marker)) turn.retiredOwn = true;
   }
 
   /** A pending row seen by this event is retired for a marker newer than its stored baseline, once. */
