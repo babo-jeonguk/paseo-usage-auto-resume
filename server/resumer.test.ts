@@ -1045,6 +1045,41 @@ test("a legacy subagent's provisional limit can settle as a finish without inspe
   assert.deepEqual(await recorded(), ["a1 canceled/turn_finished"]);
 });
 
+for (const observation of ["stable", "initial only", "final only", "older second", "replacement", "sending"] as const) {
+  test(`a later prompt retires only its old pending reservation across incomplete reads (${observation})`, async () => {
+    const marker = "2026-10-06T02:59:00.000Z";
+    const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: CLAUDE_LIMIT }];
+    let armed = false;
+    let reads = 0;
+    const { api, agents, resumer } = await setup({ a1: { provider: "claude" } }, {
+      duringTimelineRead: async () => {
+        if (!armed) return;
+        if (++reads === 1) {
+          if (observation === "replacement") await store.update("a1", (job) => job && { ...job, id: "replacement" });
+          if (observation === "sending") await store.update("a1", (job) => job && { ...job, state: "sending" });
+          if (observation === "older second") agents.set("a1", { provider: "claude" });
+        } else {
+          rows.push(taskNotification("turn-1"));
+        }
+      },
+      duringAgentRefresh: async () => {
+        if (!armed) return;
+        if (reads === 1 && observation !== "older second") throw new Error("snapshot unavailable");
+        if (reads === 0 && observation === "final only") throw new Error("initial snapshot unavailable");
+        if (reads === 2 && observation === "initial only") throw new Error("final snapshot unavailable");
+      },
+    });
+    const job = await seedTurnRow("pending");
+    agents.set("a1", { provider: "claude", lastUserMessageAt: marker });
+    armed = true;
+    await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+    const protectedRow = observation === "replacement" ? { ...job, id: "replacement" }
+      : observation === "sending" ? { ...job, state: "sending" } : null;
+    assert.deepEqual(await store.list(), protectedRow ? [protectedRow] : []);
+    assert.deepEqual(await recorded(), protectedRow ? [] : ["a1 canceled/new_message"]);
+  });
+}
+
 test("a message arriving while checking Labs outranks a recovered finish", async () => {
   const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: CLAUDE_LIMIT }];
   let inspected = false;
