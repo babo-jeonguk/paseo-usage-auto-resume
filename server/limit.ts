@@ -1,6 +1,6 @@
-import type { AgentTimelineEntry, AgentTimelineItem } from "./paseo-types";
+import type { AgentTimelineItem } from "./paseo-types";
 import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
-import { closingAssistantText } from "./timeline";
+import { closingAssistantText, type LiveTurnView } from "./timeline";
 
 // Reset-time parsing follows panrafal/paseo-plugins chat-resume (shared/usage.ts, MIT) and
 // keefeere/paseo-continuity (server/classify.ts, MIT); detection is narrowed to limits that renew.
@@ -69,37 +69,21 @@ function errorAndWarningTexts(items: readonly AgentTimelineItem[]): string[] {
   return texts;
 }
 
-interface EndedTurn {
-  entries: readonly AgentTimelineEntry[];
-  turnId: string | null;
-}
-
-/** A code already established the limit. A matching notice can supply the missing reset. */
-function resetFromTurn({ entries, turnId }: EndedTurn, observedAt: Date): Date | null {
-  if (!turnId?.trim()) return null;
-  const promptIndex = entries.findLastIndex(({ item }) => item.type === "user_message");
-  const turn = entries.slice(promptIndex + 1);
-  const texts = errorAndWarningTexts(turn.filter((entry) => entry.turnId === turnId).map(({ item }) => item));
-  // Keep later provider activity from another turn from making an earlier message look final.
-  const otherTurnIndex = turn.findLastIndex((entry) => entry.item.type !== "plugin" && entry.turnId !== turnId);
-  texts.push(closingAssistantText(turn.slice(otherTurnIndex + 1).map(({ item }) => item)));
-
-  return statedRenewal(texts.filter(isLimitNotice), observedAt) ?? null;
-}
-
 /** Detects a turn stopped by a usage/rate limit. Canceled turns and ordinary failures are null. */
 export function detectLimitStop(
   outcome: PluginTurnOutcome,
   timeline: readonly AgentTimelineItem[],
   observedAt: Date,
-  endedTurn?: EndedTurn,
+  view?: LiveTurnView,
 ): LimitStop | null {
   if (outcome.kind === "canceled") return null;
   if (outcome.kind === "failed" && /insufficient_quota|credit_balance_exhausted|billing_error|payment_required|context_length_exceeded/i.test(outcome.error.code ?? "")) return null;
   if (outcome.kind === "failed" && TEMPORARY_SERVER_THROTTLE.test(outcome.error.message)) return null;
-  const turn = latestTurn(timeline);
-  const texts = [...errorAndWarningTexts(turn), closingAssistantText(turn)];
-  if (outcome.kind === "failed") texts.unshift(outcome.error.message);
+  const turn = view ? view.items : latestTurn(timeline);
+  const closing = view ? view.closing : closingAssistantText(turn);
+  const timelineTexts = [...errorAndWarningTexts(turn), closing];
+  const outcomeText = outcome.kind === "failed" ? outcome.error.message : null;
+  const texts = outcomeText !== null ? [outcomeText, ...timelineTexts] : timelineTexts;
   const creditNotices = texts.filter((text) => text.trim().length <= NOTICE_MAX_CHARS && CREDIT_NOTICE.test(text));
   if (creditNotices.length) {
     return { resetAt: creditNotices.map((text) => parseResetAt(text, observedAt)).find((resetAt) => resetAt !== null) ?? null };
@@ -109,7 +93,12 @@ export function detectLimitStop(
     // context errors still take precedence over generic provider rate-limit classification.
     if (NOT_A_LIMIT.some((pattern) => pattern.test(outcome.error.message))) return null;
     const resetAt = statedRenewal([outcome.error.message], observedAt);
-    if (resetAt === undefined && endedTurn) return { resetAt: resetFromTurn(endedTurn, observedAt) };
+    if (resetAt === undefined && view) {
+      const fromView = view.identified
+        ? statedRenewal(timelineTexts.filter(isLimitNotice), observedAt) ?? null
+        : null;
+      return { resetAt: fromView };
+    }
     return { resetAt: resetAt ?? null };
   }
   const matched = texts.filter(isLimitNotice);

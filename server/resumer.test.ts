@@ -328,7 +328,7 @@ test("a structured limit takes a missing reset only from unambiguous notices in 
   const cases: [string, AgentTimelineItem[], string | null][] = [
     ["warning", [old, current(notice())], "2026-10-06T06:00:00.000Z"],
     ["closing", [current({ type: "assistant_message", text: CLAUDE_LIMIT }), pluginRow], "2026-10-06T06:00:00.000Z"],
-    ["before-prompt", [current(notice()), replayedPrompt(EARLY_ROW)], null],
+    ["before-prompt", [current(notice()), current(replayedPrompt(EARLY_ROW))], null],
     ["not-closing", [current({ type: "assistant_message", text: CLAUDE_LIMIT }), { type: "assistant_message", text: "Done" }], null],
     ["unknown", [notice()], null],
     ["old", [old], null],
@@ -501,7 +501,8 @@ test("a turn end reads the Claude notice from the agent's latest timeline", asyn
   timelineReads.length = 0;
   await resumer.onTurnEnded(turnEnded("m1", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
 
-  assert.deepEqual(timelineReads, [{ agentId: "m1", query: { direction: "tail", limit: 20 } }]);
+  const tail = { agentId: "m1", query: { direction: "tail", limit: 20 } };
+  assert.deepEqual(timelineReads, [tail, tail], "classify the stop and check for a successor before writing");
   assert.equal((await store.list())[0]?.dueAt, "2026-10-06T06:02:00.000Z");
   clock = new Date("2026-10-06T06:02:00.000Z");
   await resumer.tick();
@@ -515,7 +516,8 @@ test("a turn end carries no timeline, so the agent's timeline read classifies it
   assert.deepEqual(Object.keys(event).sort(), ["agent", "outcome", "turnId"]);
   await resumer.onTurnEnded(event, api);
 
-  assert.deepEqual(timelineReads, [{ agentId: "m1", query: { direction: "tail", limit: 20 } }]);
+  const tail = { agentId: "m1", query: { direction: "tail", limit: 20 } };
+  assert.deepEqual(timelineReads, [tail, tail], "classify the stop and check for a successor before writing");
   assert.equal((await store.list())[0]?.dueAt, "2026-10-06T06:02:00.000Z");
 });
 
@@ -697,6 +699,461 @@ test("a turn the user stopped still cancels for a message recorded after it star
   assert.deepEqual(await store.list(), []);
   assert.deepEqual(await recorded(), ["a1 canceled/new_message"]);
 });
+
+function inTurn(turnId: string, item: AgentTimelineItem): AgentTimelineItem {
+  rowTurns.set(item, turnId);
+  return item;
+}
+
+test("a queued prompt submitted before the failed turn's hook cancels the pending job without replacing it", async () => {
+  const { agents, api, resumer } = await setup({ a1: { provider: "codex" } });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  const submitted = "2026-10-06T03:00:01.000Z";
+  advance(MINUTE);
+  agents.set("a1", { provider: "codex", lastUserMessageAt: submitted, activeTurn: { turnId: "turn-2", startedAt: submitted } });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [
+    inTurn("turn-1", { type: "error", message: CODEX_LIMIT }),
+    inTurn("turn-2", recordedPrompt(submitted)),
+  ]), api);
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(await recorded(), ["a1 canceled/new_message"]);
+});
+
+test("a delayed failure cannot adopt a later prompt after the next turn has already ended", async () => {
+  const submitted = "2026-10-06T02:59:00.000Z";
+  const { api, resumer } = await setup({ a1: { provider: "codex", lastUserMessageAt: submitted } });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [
+    inTurn("turn-1", recordedPrompt(EARLY_ROW)),
+    inTurn("turn-2", recordedPrompt(submitted)),
+    inTurn("turn-2", { type: "assistant_message", text: "Done" }),
+  ]), api);
+  assert.deepEqual(await store.list(), []);
+});
+
+test("the next turn's provider notices cannot schedule a completed turn", async () => {
+  const { api, resumer } = await setup({ m1: { provider: "claude" } }, { readResumeSettings: async () => labs });
+  for (const item of [
+    { type: "assistant_message", text: CLAUDE_LIMIT },
+    { type: "notification", level: "warning", message: CLAUDE_LIMIT },
+    { type: "error", message: CLAUDE_LIMIT },
+    { type: "assistant_message", text: "API Error: 529 Overloaded" },
+  ] as const) {
+    await resumer.onTurnEnded(turnEnded("m1", "claude", { kind: "completed" }, [
+      inTurn("turn-1", { type: "assistant_message", text: "Done" }),
+      inTurn("turn-2", item),
+    ]), api);
+    assert.deepEqual(await store.list(), [], item.type);
+  }
+});
+
+test("a later prompt appearing during the timeline read cannot become the failed turn's baseline", async () => {
+  let armed = false;
+  const { api, resumer, agents } = await setup({ a1: { provider: "codex" } }, {
+    duringTimelineRead: async () => {
+      if (armed) agents.set("a1", { provider: "codex", lastUserMessageAt: "2026-10-06T02:59:00.000Z" });
+    },
+  });
+  armed = true;
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [
+    inTurn("turn-1", recordedPrompt(EARLY_ROW)),
+  ]), api);
+  assert.deepEqual(await store.list(), []);
+});
+
+test("a late completion leaves the next turn's reservation intact", async () => {
+  const { api, resumer } = await setup({ a1: { provider: "codex" } });
+  const rows = [
+    inTurn("turn-1", { type: "assistant_message", text: "Done" }),
+    inTurn("turn-2", recordedPrompt(EARLY_ROW)),
+  ];
+  await resumer.onTurnEnded({ ...turnEnded("a1", "codex", failed(CODEX_LIMIT), rows), turnId: "turn-2" }, api);
+  const before = await store.list();
+  assert.equal(before.length, 1);
+  await resumer.onTurnEnded(turnEnded("a1", "codex", { kind: "completed" }, rows), api);
+  assert.deepEqual(await store.list(), before);
+  assert.deepEqual(await recorded(), []);
+});
+
+test("a prompt between matching rows needs its own turn ID to count as steering", async () => {
+  const { api, resumer } = await setup({ a1: { provider: "codex" } });
+  const prompt = recordedPrompt("2026-10-06T01:59:59.999Z");
+  const event = turnEnded("a1", "codex", failed(CODEX_LIMIT), [
+    inTurn("turn-1", { type: "assistant_message", text: "Working" }),
+    prompt,
+    inTurn("turn-1", { type: "error", message: CODEX_LIMIT }),
+  ]);
+  await resumer.onTurnEnded(event, api);
+  assert.deepEqual(await store.list(), []);
+  rowTurns.set(prompt, "turn-1");
+  await resumer.onTurnEnded(event, api);
+  assert.equal((await store.list())[0]?.resetAt, "2026-10-06T05:00:00.000Z");
+});
+
+test("a live stop finding API billing cannot retire a replacement installed during the account check", async () => {
+  const { api, resumer } = await setup({ a1: { provider: "codex" } }, {
+    readSubscription: async () => {
+      await store.update("a1", () => ({
+        id: "replacement", agentId: "a1", provider: "codex", resetAt: null, dueAt: CODEX_DUE,
+        baseline: "2026-10-06T02:00:00.000Z", attempts: 0, retries: 0, state: "pending", enabled: true,
+      }));
+      return { auth: "api", status: "unknown" };
+    },
+  });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [inTurn("turn-1", recordedPrompt(EARLY_ROW))]), api);
+  assert.equal((await store.list())[0]?.id, "replacement");
+  assert.deepEqual(await recorded(), []);
+});
+
+test("a later prompt without client or turn IDs after identified output blocks a stale stop", async () => {
+  const { api, resumer } = await setup({ a1: { provider: "codex" } });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [
+    inTurn("turn-1", { type: "error", message: CODEX_LIMIT }),
+    { type: "user_message", text: "New request" },
+  ]), api);
+  assert.deepEqual(await store.list(), []);
+});
+
+test("a newer turn visible only on the last timeline read prevents a stale write", async () => {
+  const rows = [inTurn("turn-1", recordedPrompt(EARLY_ROW))];
+  const { api, resumer } = await setup({ a1: { provider: "codex" } }, {
+    readSubscription: async () => {
+      rows.push(inTurn("turn-2", recordedPrompt("2026-10-06T02:59:00.000Z")));
+      return { auth: "subscription", status: "ready", identity: "account" };
+    },
+  });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), rows), api);
+  assert.deepEqual(await store.list(), []);
+});
+
+test("a new stop still schedules when the previous end cancels the old reservation during its read", async () => {
+  let duringRead: (() => Promise<void>) | undefined;
+  const { api, resumer, agents } = await setup({ a1: { provider: "codex" } }, {
+    duringTimelineRead: async () => {
+      const run = duringRead;
+      duringRead = undefined;
+      await run?.();
+    },
+  });
+  const rows = [inTurn("turn-1", recordedPrompt(EARLY_ROW))];
+  const previous = turnEnded("a1", "codex", failed(CODEX_LIMIT), rows);
+  await resumer.onTurnEnded(previous, api);
+  const [old] = await store.list();
+  assert.ok(old);
+  const marker = "2026-10-06T02:59:00.000Z";
+  agents.set("a1", { provider: "codex", lastUserMessageAt: marker });
+  rows.push(inTurn("turn-2", recordedPrompt(marker)));
+  duringRead = () => resumer.onTurnEnded(previous, api);
+  await resumer.onTurnEnded({ ...previous, turnId: "turn-2" }, api);
+  const [next] = await store.list();
+  assert.equal(next?.baseline, marker);
+  assert.notEqual(next?.id, old.id);
+  assert.deepEqual(await recorded(), ["a1 canceled/new_message"]);
+  await resumer.onTurnEnded(previous, api);
+  assert.deepEqual(await store.list(), [next]);
+});
+
+test("an unavailable first snapshot is distinct from an observed empty message time", async () => {
+  let fail = false;
+  const { api, resumer } = await setup({ a1: { provider: "codex" } }, {
+    duringAgentRefresh: async () => {
+      if (!fail) return;
+      fail = false;
+      throw new Error("snapshot unavailable");
+    },
+  });
+  fail = true;
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [
+    inTurn("turn-1", recordedPrompt(EARLY_ROW)),
+  ]), api);
+  assert.equal((await store.list())[0]?.baseline, "2026-10-06T02:00:00.000Z");
+});
+
+test("an initially empty tail can reveal the next prompt during the account check", async () => {
+  const rows: AgentTimelineItem[] = [];
+  const marker = "2026-10-06T02:59:00.000Z";
+  const { api, resumer } = await setup({ a1: { provider: "codex", lastUserMessageAt: marker } }, {
+    readSubscription: async () => {
+      rows.push(inTurn("turn-2", recordedPrompt(marker)));
+      return { auth: "subscription", status: "ready", identity: "account" };
+    },
+  });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), rows), api);
+  assert.deepEqual(await store.list(), []);
+});
+
+test("a matching prompt gaining its turn ID during inspection confirms a standalone failure", async () => {
+  const prompt = recordedPrompt(EARLY_ROW);
+  const { api, resumer } = await setup({ a1: { provider: "codex" } }, {
+    readSubscription: async () => {
+      rowTurns.set(prompt, "turn-1");
+      return { auth: "subscription", status: "ready", identity: "account" };
+    },
+  });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [prompt]), api);
+  assert.equal((await store.list())[0]?.resetAt, "2026-10-06T05:00:00.000Z");
+});
+
+test("two unavailable snapshots cannot turn the original prompt into evidence of a successor", async () => {
+  let failures = 0;
+  const { api, resumer } = await setup({ a1: { provider: "codex" } }, {
+    duringAgentRefresh: async () => {
+      if (failures > 0) {
+        failures--;
+        throw new Error("snapshot unavailable");
+      }
+    },
+  });
+  failures = 2;
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [
+    inTurn("turn-1", recordedPrompt(EARLY_ROW)),
+  ]), api);
+  assert.equal((await store.list())[0]?.baseline, "2026-10-06T02:00:00.000Z");
+});
+
+test("an observed null message time still detects a first prompt arriving during the read", async () => {
+  let armed = false;
+  const { api, resumer, agents } = await setup({ a1: { provider: "codex", lastUserMessageAt: null } }, {
+    duringTimelineRead: async () => {
+      if (armed) agents.set("a1", { provider: "codex", lastUserMessageAt: "2026-10-06T02:59:00.000Z" });
+    },
+  });
+  armed = true;
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [
+    inTurn("turn-1", { type: "error", message: CODEX_LIMIT }),
+  ]), api);
+  assert.deepEqual(await store.list(), []);
+});
+
+test("a matching ordinary row cannot validate an untagged warning once turn IDs appear", async () => {
+  const rows: AgentTimelineItem[] = [{ type: "notification", level: "warning", message: CLAUDE_LIMIT }];
+  const { api, resumer } = await setup({ a1: { provider: "claude" } }, {
+    readSubscription: async () => {
+      rows.push(inTurn("turn-1", { type: "assistant_message", text: "Done" }));
+      return { auth: "subscription", status: "ready", identity: "account" };
+    },
+  });
+  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+  assert.deepEqual(await store.list(), []);
+});
+
+for (const auth of ["api", "subscription"] as const) {
+  for (const state of ["pending", "sent", "sending"] as const) {
+    test(`late turn IDs establish ordinary completion during ${auth} inspection with a ${state} row`, async () => {
+      const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: CLAUDE_LIMIT }];
+      const { api, resumer } = await setup({ a1: { provider: "claude" } }, {
+        readSubscription: async () => {
+          rows.push(inTurn("turn-1", { type: "assistant_message", text: "Done" }));
+          return auth === "api" ? { auth, status: "unknown" } : { auth, status: "ready", identity: "account" };
+        },
+      });
+      const job = await seedTurnRow(state);
+      await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+      assert.deepEqual(await store.list(), state === "sending" ? [job] : []);
+      assert.deepEqual(await recorded(), state === "pending" ? ["a1 canceled/turn_finished"] : []);
+    });
+  }
+}
+
+async function seedTurnRow(state: "pending" | "sending" | "sent") {
+  const row = {
+    id: "original", agentId: "a1", provider: "claude", resetAt: null, dueAt: "2026-10-06T04:00:00.000Z",
+    baseline: "2026-10-06T02:00:00.000Z", attempts: 0, retries: 0, state, enabled: true,
+  };
+  await store.update("a1", () => row);
+  return row;
+}
+
+for (const scenario of ["notification", "failed", "successor", "replacement", "new message", "unrelated turn", "prompt only", "other stop", "active turn", "new baseline", "state change", "unknown close"] as const) {
+  test(`late turn IDs respect ${scenario} before settling a provisional limit`, async () => {
+    const rows: AgentTimelineItem[] = [{ type: "notification", level: "warning", message: CLAUDE_LIMIT }];
+    const { api, resumer, agents } = await setup({ a1: { provider: "claude" } }, {
+      readResumeSettings: async () => labs,
+      readSubscription: async () => {
+        rows.push(scenario === "notification" ? taskNotification("turn-1")
+          : scenario === "prompt only" ? inTurn("turn-1", recordedPrompt(EARLY_ROW))
+          : inTurn(scenario === "unrelated turn" ? "turn-2" : "turn-1", {
+              type: "assistant_message", text: scenario === "other stop" ? "API Error: 529 Overloaded" : "Done",
+            }));
+        if (scenario === "unknown close") rows.push({ type: "assistant_message", text: "Another answer" });
+        if (scenario === "active turn") agents.set("a1", { provider: "claude", activeTurn: { turnId: "turn-2", startedAt: null } });
+        if (scenario === "new baseline") await store.update("a1", (job) => job && { ...job, baseline: START.toISOString() });
+        if (scenario === "state change") await store.update("a1", (job) => job && { ...job, state: "sent" });
+        if (scenario === "successor") rows.push(inTurn("turn-2", recordedPrompt(EARLY_ROW)));
+        if (scenario === "replacement") await store.update("a1", (job) => job && { ...job, id: "new" });
+        if (scenario === "new message") agents.set("a1", { provider: "claude", lastUserMessageAt: "2026-10-06T03:01:00.000Z" });
+        return { auth: "api", status: "unknown" };
+      },
+    });
+    const job = await seedTurnRow("pending");
+    const outcome: PluginTurnOutcome = scenario === "failed" ? failed("Connection lost") : { kind: "completed" };
+    await resumer.onTurnEnded(turnEnded("a1", "claude", outcome, rows), api);
+    const expected = scenario === "replacement" ? { ...job, id: "new" }
+      : scenario === "new baseline" ? { ...job, baseline: START.toISOString() }
+      : scenario === "state change" ? { ...job, state: "sent" } : job;
+    assert.deepEqual(await store.list(), scenario === "new message" ? [] : [expected]);
+    assert.deepEqual(await recorded(), scenario === "new message" ? ["a1 canceled/new_message"] : []);
+  });
+}
+
+for (const final of ["ordinary", "overload", "notification", "limit"] as const) {
+  test(`a pending job outranks provisional overload without hiding late ${final} evidence`, async () => {
+    const overload = "API Error: 529 Overloaded";
+    const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: overload }];
+    let armed = false;
+    let reads = 0;
+    let inspections = 0;
+    const { api, resumer } = await setup({ a1: { provider: "claude" } }, {
+      readResumeSettings: async () => labs,
+      duringTimelineRead: async () => {
+        if (!armed || ++reads !== 2) return;
+        const text = final === "overload" ? overload : final === "limit" ? CLAUDE_LIMIT : "Done";
+        rows.push(final === "notification" ? taskNotification("turn-1") : inTurn("turn-1", { type: "assistant_message", text }));
+      },
+      readSubscription: async () => {
+        inspections++;
+        return { auth: "api", status: "unknown" };
+      },
+    });
+    const job = await seedTurnRow("pending");
+    armed = true;
+    await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+    assert.equal(reads, 2);
+    assert.equal(inspections, 0);
+    assert.deepEqual(await store.list(), final === "ordinary" ? [] : [job]);
+    assert.deepEqual(await recorded(), final === "ordinary" ? ["a1 canceled/turn_finished"] : []);
+  });
+}
+
+test("a legacy subagent's provisional limit can settle as a finish without inspecting its account", async () => {
+  const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: CLAUDE_LIMIT }];
+  let reads = 0;
+  let inspections = 0;
+  const { api, resumer } = await setup({ a1: { provider: "claude" } }, {
+    duringTimelineRead: async () => {
+      if (++reads === 2) rows.push(inTurn("turn-1", { type: "assistant_message", text: "Done" }));
+    },
+    readSubscription: async () => {
+      inspections++;
+      return { auth: "api", status: "unknown" };
+    },
+  });
+  await seedTurnRow("pending");
+  reads = 0;
+  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows, "parent"), api);
+  assert.equal(inspections, 0);
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(await recorded(), ["a1 canceled/turn_finished"]);
+});
+
+for (const observation of ["stable", "initial only", "final only", "older second", "replacement", "sending"] as const) {
+  test(`a later prompt retires only its old pending reservation across incomplete reads (${observation})`, async () => {
+    const marker = "2026-10-06T02:59:00.000Z";
+    const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: CLAUDE_LIMIT }];
+    let armed = false;
+    let reads = 0;
+    const { api, agents, resumer } = await setup({ a1: { provider: "claude" } }, {
+      duringTimelineRead: async () => {
+        if (!armed) return;
+        if (++reads === 1) {
+          if (observation === "replacement") await store.update("a1", (job) => job && { ...job, id: "replacement" });
+          if (observation === "sending") await store.update("a1", (job) => job && { ...job, state: "sending" });
+          if (observation === "older second") agents.set("a1", { provider: "claude" });
+        } else {
+          rows.push(taskNotification("turn-1"));
+        }
+      },
+      duringAgentRefresh: async () => {
+        if (!armed) return;
+        if (reads === 1 && observation !== "older second") throw new Error("snapshot unavailable");
+        if (reads === 0 && observation === "final only") throw new Error("initial snapshot unavailable");
+        if (reads === 2 && observation === "initial only") throw new Error("final snapshot unavailable");
+      },
+    });
+    const job = await seedTurnRow("pending");
+    agents.set("a1", { provider: "claude", lastUserMessageAt: marker });
+    armed = true;
+    await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+    const protectedRow = observation === "replacement" ? { ...job, id: "replacement" }
+      : observation === "sending" ? { ...job, state: "sending" } : null;
+    assert.deepEqual(await store.list(), protectedRow ? [protectedRow] : []);
+    assert.deepEqual(await recorded(), protectedRow ? [] : ["a1 canceled/new_message"]);
+  });
+}
+
+test("an older second snapshot cannot restore pending priority over a newer prompt's overload", async () => {
+  const marker = "2026-10-06T02:59:00.000Z";
+  let armed = false;
+  const { api, agents, resumer } = await setup({ a1: { provider: "claude" } }, {
+    readResumeSettings: async () => labs,
+    duringTimelineRead: async () => {
+      if (armed) agents.set("a1", { provider: "claude" });
+    },
+  });
+  const original = await seedTurnRow("pending");
+  agents.set("a1", { provider: "claude", lastUserMessageAt: marker });
+  armed = true;
+  await resumer.onTurnEnded(turnEnded("a1", "claude", failed("API Error: 529 Overloaded"), [
+    inTurn("turn-1", recordedPrompt(marker)),
+  ]), api);
+  const [next] = await store.list();
+  assert.equal(next?.kind, "overload");
+  assert.notEqual(next.id, original.id);
+  assert.equal(next.baseline, marker);
+  assert.deepEqual(await recorded(), ["a1 canceled/new_message"]);
+});
+
+test("a message arriving while checking Labs outranks a recovered finish", async () => {
+  const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: CLAUDE_LIMIT }];
+  let inspected = false;
+  const { api, resumer, agents } = await setup({ a1: { provider: "claude" } }, {
+    readSubscription: async () => {
+      inspected = true;
+      rows.push(inTurn("turn-1", { type: "assistant_message", text: "Done" }));
+      return { auth: "subscription", status: "ready", identity: "account" };
+    },
+    readResumeSettings: async () => {
+      if (inspected) agents.set("a1", { provider: "claude", lastUserMessageAt: "2026-10-06T03:01:00.000Z" });
+      return labs;
+    },
+  });
+  await seedTurnRow("pending");
+  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(await recorded(), ["a1 canceled/new_message"]);
+});
+
+test("a background stop excluded from planning can still clear a sent record on confirmed completion", async () => {
+  const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: CLAUDE_LIMIT }];
+  const { api, resumer } = await setup({ a1: { provider: "claude", background: true } }, {
+    readSubscription: async () => {
+      rows.push(inTurn("turn-1", { type: "assistant_message", text: "Done" }));
+      return { auth: "subscription", status: "ready", identity: "account" };
+    },
+  });
+  await seedTurnRow("sent");
+  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(await recorded(), []);
+});
+
+for (const unreadable of [false, true]) {
+  test(`new turn IDs replace the untagged reset even if the final refresh fails (unreadable: ${unreadable})`, async () => {
+    let inspected = false;
+    const rows: AgentTimelineItem[] = [{ type: "notification", level: "warning", message: CLAUDE_LIMIT }];
+    const { api, resumer } = await setup({ a1: { provider: "claude" } }, {
+      duringAgentRefresh: async () => {
+        if (unreadable && inspected) throw new Error("snapshot unavailable");
+      },
+      readSubscription: async () => {
+        inspected = true;
+        rows.push(inTurn("turn-1", { type: "notification", level: "warning", message: CODEX_LIMIT }));
+        return { auth: "subscription", status: "ready", identity: "account" };
+      },
+    });
+    await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+    assert.equal((await store.list())[0]?.resetAt, "2026-10-06T05:00:00.000Z");
+  });
+}
 
 test("a prompt the timeline recorded after the stop cancels at the due time though the agent's message time lags", async () => {
   // Paseo 0.19.0 and 0.19.1 save the prompt's timeline row first; a crash before the agent record
