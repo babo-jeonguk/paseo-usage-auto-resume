@@ -48,6 +48,10 @@ interface TurnState {
   seenRow: ResumeJob | null;
   /** The agent's last message time captured before the async timeline read; undefined when unobserved. */
   initialMarker: string | null | undefined;
+  /** The latest verified marker by timestamp across all observations; undefined when none was observed. */
+  latestMarker: string | null | undefined;
+  /** Undefined before an attempt, the last attempted marker, or null once the pending row was retired. */
+  retiredMarker: string | null | undefined;
   identified: boolean;
   outcome: TurnEnded["outcome"];
   observedAt: Date;
@@ -275,6 +279,7 @@ export function createResumer(options: {
       const needsInitialAgent = outcome.kind !== "canceled" || seenRow?.state === "pending";
       let initialAgent: PaseoAgent | null = null;
       let initialMarker: string | null | undefined = null;
+      let latestMarker: string | null | undefined = undefined;
       if (needsInitialAgent) {
         // An ordinary failed read is retried once; an absent agent, a null marker or a closed
         // connection is already an observation and is not retried.
@@ -282,9 +287,11 @@ export function createResumer(options: {
         if (observed.unreadable) observed = await refreshAgent(api, event.agent.id);
         if (observed.unreadable) {
           initialMarker = undefined;
+          latestMarker = undefined;
         } else {
           initialAgent = observed.agent;
           initialMarker = initialAgent?.lastUserMessageAt ?? null;
+          latestMarker = initialMarker;
         }
       }
       let stop = null;
@@ -317,6 +324,8 @@ export function createResumer(options: {
         turnId: event.turnId ?? null,
         seenRow,
         initialMarker,
+        latestMarker,
+        retiredMarker: undefined,
         identified: view?.identified ?? false,
         outcome,
         observedAt,
@@ -390,23 +399,24 @@ export function createResumer(options: {
     const row = state.seenRow;
     // The timeline read is async; a canceled turn has no tail to read. Read the agent again after
     // a tail read to see a marker or active turn that changed meanwhile.
-    const agent = view ? await loadAgentAtTurn(api, agentId) : initialAgent;
+    let agent = initialAgent;
+    if (view) {
+      const refreshed = await refreshAgent(api, agentId);
+      agent = refreshed.agent;
+      if (!refreshed.unreadable) observeMarker(state, agent ? agent.lastUserMessageAt ?? null : null);
+    }
     if (view && state.initialMarker === undefined && agent) {
       state.initialMarker = agent.lastUserMessageAt ?? null;
     }
+    await retireObservedNewer(agentId, state);
+    const newer = hasVerifiedNewer(state);
     const activeConflict = activeTurnConflicts(initialAgent, state.turnId) || activeTurnConflicts(agent, state.turnId);
-    const markerAdvanced = state.initialMarker !== undefined && isLater(agent?.lastUserMessageAt, state.initialMarker);
+    const markerAdvanced = state.initialMarker !== undefined && isLater(state.latestMarker, state.initialMarker);
     const stale = !!view?.stale || activeConflict || markerAdvanced;
-    if (stale) {
-      const marker = agent?.lastUserMessageAt ?? state.initialMarker ?? null;
-      if (row?.state === "pending" && isLater(marker, row.baseline)) {
-        await retireNewer(agentId, row, marker);
-      }
-      return;
-    }
-    const action = await applyOrdinaryAction(agentId, row, agent, event, provider);
+    if (stale) return;
+    const action = await applyOrdinaryAction(agentId, newer ? null : row, agent, event, provider);
     const settleRecovered = async () => {
-      if (action.cancel?.reason === "new_message") return;
+      if (newer) return;
       await settleAttributionOnly(api, agentId, provider, state);
     };
     // A subagent is planned by its parent: a legacy row above is settled, but nothing new is made.
@@ -441,12 +451,8 @@ export function createResumer(options: {
     provider: string,
   ) {
     const action = turnAction(row, agent, event, provider);
-    if (action.cancel) {
-      if (action.cancel.reason === "new_message") {
-        await retireNewer(agentId, row, agent?.lastUserMessageAt ?? null);
-      } else {
-        await retire(agentId, (current) => pinMatches(current, row, "pending"), action.cancel);
-      }
+    if (action.cancel && action.cancel.reason !== "new_message") {
+      await retire(agentId, (current) => pinMatches(current, row, "pending"), action.cancel);
     }
     if (action.clearSent) await store.update(agentId, (current) => (pinMatches(current, row, "sent") ? null : undefined));
     return action;
@@ -491,12 +497,10 @@ export function createResumer(options: {
       : null;
     const refreshed = await refreshAgent(api, agentId);
     const latest = refreshed.agent;
-    if (turn.initialMarker === undefined && latest) {
-      turn.initialMarker = latest.lastUserMessageAt ?? null;
-    }
+    if (!refreshed.unreadable) observeMarker(turn, latest ? latest.lastUserMessageAt ?? null : null);
+    await retireObservedNewer(agentId, turn);
     const markerAdvanced = turn.initialMarker !== undefined &&
-      isLater(latest?.lastUserMessageAt, turn.initialMarker);
-    if (markerAdvanced) await retireNewer(agentId, turn.seenRow, latest?.lastUserMessageAt ?? null);
+      isLater(turn.latestMarker, turn.initialMarker);
     const stale = tailStale || activeTurnConflicts(latest, turn.turnId) || markerAdvanced;
     const decision = transition && !stale && turn.provisional
       ? resolveLiveSettlement({
@@ -516,7 +520,7 @@ export function createResumer(options: {
   ): Promise<void> {
     if (observation.decision?.kind !== "ordinary" || observation.decision.outcome !== "finished") return;
     if (observation.unreadable || !eligibleAgent(observation.agent, provider)) return;
-    await applyOrdinaryAction(agentId, turn.seenRow, observation.agent, "finished", provider);
+    await applyOrdinaryAction(agentId, hasVerifiedNewer(turn) ? null : turn.seenRow, observation.agent, "finished", provider);
   }
 
   /**
@@ -687,6 +691,35 @@ export function createResumer(options: {
       return { allowed: false };
     }
     return admitObserved(observation, !turn.identified);
+  }
+
+  /** Keeps the latest verified marker by timestamp; an observed null stays distinct from unobserved. */
+  function observeMarker(turn: TurnState, marker: string | null): void {
+    if (marker === null) {
+      if (turn.latestMarker === undefined) turn.latestMarker = null;
+      return;
+    }
+    if (turn.latestMarker === undefined || turn.latestMarker === null || isLater(marker, turn.latestMarker)) {
+      turn.latestMarker = marker;
+    }
+  }
+
+  /** Whether a verified marker is strictly newer than the original pending row's baseline. */
+  function hasVerifiedNewer(turn: TurnState): boolean {
+    const row = turn.seenRow;
+    return !!row && row.state === "pending" && typeof turn.latestMarker === "string" &&
+      isLater(turn.latestMarker, row.baseline);
+  }
+
+  /** Independently retires the pending row seen for the latest verified newer marker, without rechecking unchanged markers. */
+  async function retireObservedNewer(agentId: string, turn: TurnState): Promise<void> {
+    if (turn.retiredMarker === null) return;
+    const row = turn.seenRow;
+    const marker = turn.latestMarker;
+    if (!row || row.state !== "pending" || typeof marker !== "string") return;
+    if (!isLater(marker, row.baseline) || turn.retiredMarker === marker) return;
+    turn.retiredMarker = marker;
+    if (await retireNewer(agentId, row, marker)) turn.retiredMarker = null;
   }
 
   /** A pending row seen by this event is retired for a marker newer than its stored baseline, once. */
