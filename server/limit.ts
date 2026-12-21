@@ -142,19 +142,25 @@ const UNIT_MS: Record<string, number> = {
 };
 
 const UNIT = "(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|[smh])";
+const DURATION = new RegExp("^(?:\\s*(?:,|and)?\\s*\\d+(?:\\.\\d+)?\\s*" + UNIT + "(?![a-z]))+", "i");
 
 const ISO_INSTANT = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})\b/i;
 const CLOCK_TIME = /(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b(?:\s*\(([^)]+)\))?/i;
 const STATED_ISO_INSTANT = new RegExp("^" + ISO_INSTANT.source, "i");
 const STATED_CLOCK_TIME = new RegExp("^" + CLOCK_TIME.source, "i");
+const STATED_DATE = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*|\s+)\d{4}(?:\s+\d{1,2}:\d{2}(?:\s*[ap]m)?)?\b/i;
 const CLOCK_RESET = new RegExp(/(?:resets?|renews?|try again|available again)(?:\s+(?:at|after|until))?\s+/.source + CLOCK_TIME.source, "i");
+const RENEWAL_CUE = /\b(try again|resets?|retry|available again|renews?)\b(?:\s*:\s*|\s+)/gi;
+const REPEATED_CUE = new RegExp("^" + RENEWAL_CUE.source, "i");
+const RENEWAL_ALTERNATIVE = /^[ \t]+or[ \t]+/i;
+const RENEWAL_END = /^[ \t]*(?:$|\r?\n|[!?;·"]|\.(?!\d))/;
 
 /** Missing is undefined so a conflicting final error (null) cannot fall back to a timeline notice. */
 function statedRenewal(texts: readonly string[], observedAt: Date): Date | null | undefined {
   let reset: Date | undefined;
   for (const text of texts) {
     for (const candidate of renewalTimes(text, observedAt)) {
-      if (!Number.isFinite(candidate.getTime())) continue;
+      if (!candidate || !Number.isFinite(candidate.getTime())) return null;
       if (reset && candidate.getTime() !== reset.getTime()) return null;
       reset = candidate;
     }
@@ -162,33 +168,54 @@ function statedRenewal(texts: readonly string[], observedAt: Date): Date | null 
   return reset;
 }
 
-function* renewalTimes(text: string, observedAt: Date): Generator<Date> {
+function* renewalTimes(text: string, observedAt: Date): Generator<Date | null> {
   for (const [, value] of text.matchAll(/\bClaude AI usage limit reached\|(\d{10,13})\b/gi)) {
     yield epochInstant(Number(value));
   }
-  for (const marker of text.matchAll(/\b(?:try again|resets?|retry|available again|renews?)\b(?:\s*:\s*|\s+)/gi)) {
+  for (const marker of text.matchAll(RENEWAL_CUE)) {
+    // "Retry in 2 hours" is an instruction. "Last retry at …" can describe diagnostics.
+    let allowAbsolute = marker[1]!.toLowerCase() !== "retry";
     const following = text.slice(marker.index + marker[0].length);
-    const relative = /^(?:in|after)\s+/i.exec(following);
-    const duration = relative && durationResetAt(following.slice(relative[0].length), observedAt);
-    if (duration) {
-      yield duration;
-      continue;
+    let time = renewalValue(following, observedAt, allowAbsolute, false);
+    while (time) {
+      const alternative = RENEWAL_ALTERNATIVE.exec(time.rest);
+      if (!alternative && !RENEWAL_END.test(time.rest)) {
+        yield null;
+        break;
+      }
+      yield time.instant;
+      if (!alternative) break;
+      const next = time.rest.slice(alternative[0].length);
+      const cue = REPEATED_CUE.exec(next);
+      if (cue) allowAbsolute = cue[1]!.toLowerCase() !== "retry";
+      time = renewalValue(next.slice(cue?.[0].length ?? 0), observedAt, allowAbsolute, !cue && time.relative);
+      if (!time) yield null;
     }
-    const value = following.replace(/^(?:at|on|after|until)\s+/i, "");
-    const iso = STATED_ISO_INSTANT.exec(value);
-    if (iso) {
-      yield new Date(iso[0]);
-      continue;
-    }
-    const clock = STATED_CLOCK_TIME.exec(value);
-    if (clock) {
-      const time = clockInstant(clock, observedAt);
-      if (time) yield time;
-      continue;
-    }
-    const dated = /^[a-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*|\s+)\d{4}(?:\s+\d{1,2}:\d{2}\s*[ap]m)?\b/i.exec(value);
-    if (dated) yield datedInstant(dated[0]);
   }
+}
+
+function renewalValue(text: string, observedAt: Date, allowAbsolute: boolean, inheritDuration: boolean) {
+  const relative = /^(in|after)\s+/i.exec(text);
+  const durationText = relative ? text.slice(relative[0].length) : text;
+  if (relative || inheritDuration) {
+    const duration = DURATION.exec(durationText);
+    if (duration) {
+      return { instant: durationInstant(duration[0], observedAt), rest: durationText.slice(duration[0].length), relative: true };
+    }
+  }
+  if (!allowAbsolute || relative?.[1]?.toLowerCase() === "in") return null;
+  const value = text.replace(/^(?:at|on|after|until)\s+/i, "");
+  const iso = STATED_ISO_INSTANT.exec(value);
+  if (iso) return { instant: new Date(iso[0]), rest: value.slice(iso[0].length), relative: false };
+  const clock = STATED_CLOCK_TIME.exec(value);
+  if (clock) {
+    const hour = Number(clock[1]);
+    const zone = clock[4];
+    const instant = hour >= 1 && hour <= 12 && (!zone || isValidTimeZone(zone.trim())) ? clockInstant(clock, observedAt) : null;
+    return { instant, rest: value.slice(clock[0].length), relative: false };
+  }
+  const date = STATED_DATE.exec(value);
+  return date ? { instant: datedInstant(date[0]), rest: value.slice(date[0].length), relative: false } : null;
 }
 
 /** Extracts the renewal instant from a limit notice. */
@@ -214,13 +241,14 @@ function relativeResetAt(text: string, observedAt: Date): Date | null {
 function durationResetAt(text: string, observedAt: Date): Date | null {
   // Only the duration right after the marker ("2 hours 13 minutes", "6h53m44s"); later digits,
   // such as a request ID, are not part of it.
-  const duration = new RegExp(`^(?:\\s*(?:,|and)?\\s*\\d+(?:\\.\\d+)?\\s*${UNIT}(?![a-z]))+`, "i").exec(
-    text,
-  );
-  if (!duration) return null;
+  const duration = DURATION.exec(text);
+  return duration ? durationInstant(duration[0], observedAt) : null;
+}
+
+function durationInstant(duration: string, observedAt: Date): Date | null {
   const units = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*${UNIT}`, "gi");
   let totalMs = 0;
-  for (let match = units.exec(duration[0]); match; match = units.exec(duration[0])) {
+  for (let match = units.exec(duration); match; match = units.exec(duration)) {
     totalMs += Number(match[1]) * (UNIT_MS[match[2]!.toLowerCase()] ?? 0);
   }
   return totalMs > 0 ? new Date(observedAt.getTime() + totalMs) : null;
