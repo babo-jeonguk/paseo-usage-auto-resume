@@ -936,23 +936,113 @@ test("a matching ordinary row cannot validate an untagged warning once turn IDs 
   assert.deepEqual(await store.list(), []);
 });
 
-test("newly scoped output must still show a limit before a live stop cleans up for API billing", async () => {
+for (const auth of ["api", "subscription"] as const) {
+  for (const state of ["pending", "sent", "sending"] as const) {
+    test(`late turn IDs establish ordinary completion during ${auth} inspection with a ${state} row`, async () => {
+      const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: CLAUDE_LIMIT }];
+      const { api, resumer } = await setup({ a1: { provider: "claude" } }, {
+        readSubscription: async () => {
+          rows.push(inTurn("turn-1", { type: "assistant_message", text: "Done" }));
+          return auth === "api" ? { auth, status: "unknown" } : { auth, status: "ready", identity: "account" };
+        },
+      });
+      const job = await seedTurnRow(state);
+      await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+      assert.deepEqual(await store.list(), state === "sending" ? [job] : []);
+      assert.deepEqual(await recorded(), state === "pending" ? ["a1 canceled/turn_finished"] : []);
+    });
+  }
+}
+
+async function seedTurnRow(state: "pending" | "sending" | "sent") {
+  const row = {
+    id: "original", agentId: "a1", provider: "claude", resetAt: null, dueAt: "2026-10-06T04:00:00.000Z",
+    baseline: "2026-10-06T02:00:00.000Z", attempts: 0, retries: 0, state, enabled: true,
+  };
+  await store.update("a1", () => row);
+  return row;
+}
+
+for (const scenario of ["notification", "failed", "successor", "replacement", "new message", "unrelated turn", "prompt only", "other stop", "active turn", "new baseline", "state change", "unknown close"] as const) {
+  test(`late turn IDs respect ${scenario} before settling a provisional limit`, async () => {
+    const rows: AgentTimelineItem[] = [{ type: "notification", level: "warning", message: CLAUDE_LIMIT }];
+    const { api, resumer, agents } = await setup({ a1: { provider: "claude" } }, {
+      readResumeSettings: async () => labs,
+      readSubscription: async () => {
+        rows.push(scenario === "notification" ? taskNotification("turn-1")
+          : scenario === "prompt only" ? inTurn("turn-1", recordedPrompt(EARLY_ROW))
+          : inTurn(scenario === "unrelated turn" ? "turn-2" : "turn-1", {
+              type: "assistant_message", text: scenario === "other stop" ? "API Error: 529 Overloaded" : "Done",
+            }));
+        if (scenario === "unknown close") rows.push({ type: "assistant_message", text: "Another answer" });
+        if (scenario === "active turn") agents.set("a1", { provider: "claude", activeTurn: { turnId: "turn-2", startedAt: null } });
+        if (scenario === "new baseline") await store.update("a1", (job) => job && { ...job, baseline: START.toISOString() });
+        if (scenario === "state change") await store.update("a1", (job) => job && { ...job, state: "sent" });
+        if (scenario === "successor") rows.push(inTurn("turn-2", recordedPrompt(EARLY_ROW)));
+        if (scenario === "replacement") await store.update("a1", (job) => job && { ...job, id: "new" });
+        if (scenario === "new message") agents.set("a1", { provider: "claude", lastUserMessageAt: "2026-10-06T03:01:00.000Z" });
+        return { auth: "api", status: "unknown" };
+      },
+    });
+    const job = await seedTurnRow("pending");
+    const outcome: PluginTurnOutcome = scenario === "failed" ? failed("Connection lost") : { kind: "completed" };
+    await resumer.onTurnEnded(turnEnded("a1", "claude", outcome, rows), api);
+    const expected = scenario === "replacement" ? { ...job, id: "new" }
+      : scenario === "new baseline" ? { ...job, baseline: START.toISOString() }
+      : scenario === "state change" ? { ...job, state: "sent" } : job;
+    assert.deepEqual(await store.list(), scenario === "new message" ? [] : [expected]);
+    assert.deepEqual(await recorded(), scenario === "new message" ? ["a1 canceled/new_message"] : []);
+  });
+}
+
+for (const final of ["ordinary", "overload", "notification", "limit"] as const) {
+  test(`a pending job outranks provisional overload without hiding late ${final} evidence`, async () => {
+    const overload = "API Error: 529 Overloaded";
+    const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: overload }];
+    let armed = false;
+    let reads = 0;
+    let inspections = 0;
+    const { api, resumer } = await setup({ a1: { provider: "claude" } }, {
+      readResumeSettings: async () => labs,
+      duringTimelineRead: async () => {
+        if (!armed || ++reads !== 2) return;
+        const text = final === "overload" ? overload : final === "limit" ? CLAUDE_LIMIT : "Done";
+        rows.push(final === "notification" ? taskNotification("turn-1") : inTurn("turn-1", { type: "assistant_message", text }));
+      },
+      readSubscription: async () => {
+        inspections++;
+        return { auth: "api", status: "unknown" };
+      },
+    });
+    const job = await seedTurnRow("pending");
+    armed = true;
+    await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+    assert.equal(reads, 2);
+    assert.equal(inspections, 0);
+    assert.deepEqual(await store.list(), final === "ordinary" ? [] : [job]);
+    assert.deepEqual(await recorded(), final === "ordinary" ? ["a1 canceled/turn_finished"] : []);
+  });
+}
+
+test("a legacy subagent's provisional limit can settle as a finish without inspecting its account", async () => {
   const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: CLAUDE_LIMIT }];
-  let checking = false;
+  let reads = 0;
+  let inspections = 0;
   const { api, resumer } = await setup({ a1: { provider: "claude" } }, {
+    duringTimelineRead: async () => {
+      if (++reads === 2) rows.push(inTurn("turn-1", { type: "assistant_message", text: "Done" }));
+    },
     readSubscription: async () => {
-      if (!checking) return { auth: "subscription", status: "ready", identity: "account" };
-      rows.push(inTurn("turn-1", { type: "assistant_message", text: "Done" }));
+      inspections++;
       return { auth: "api", status: "unknown" };
     },
   });
-  await resumer.onTurnEnded(turnEnded("a1", "claude", failed(CLAUDE_LIMIT)), api);
-  const before = await store.list();
-  assert.equal(before.length, 1);
-  checking = true;
-  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
-  assert.deepEqual(await store.list(), before);
-  assert.deepEqual(await recorded(), []);
+  await seedTurnRow("pending");
+  reads = 0;
+  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows, "parent"), api);
+  assert.equal(inspections, 0);
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(await recorded(), ["a1 canceled/turn_finished"]);
 });
 
 for (const unreadable of [false, true]) {
