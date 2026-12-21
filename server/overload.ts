@@ -13,10 +13,15 @@ const CLAUDE_OVERLOAD = /^API Error: (?:529\b|Repeated 529 Overloaded errors\b|.
 const EXCLUDED = /context[ _-](?:length|window)|(?:prompt|input) is too long|maximum context|too many (?:input )?tokens|insufficient[_ ]quota|credit[_ ]balance|billing|payment|prepaid|prepay|insufficient (?:funds|credits)|authentication|unauthorized|invalid[_ ]api[_ ]key|permission[_ ]denied/i;
 
 /** Only final provider capacity failures; see the real-CLI, fake-API fixtures in server/fixtures/overload-*.json. */
-export function detectOverloadStop(outcome: PluginTurnOutcome, timeline: readonly AgentTimelineItem[], source: UsageSource): boolean {
+export function detectOverloadStop(
+  outcome: PluginTurnOutcome,
+  timeline: readonly AgentTimelineItem[],
+  source: UsageSource,
+  closing?: string,
+): boolean {
   if (outcome.kind === "canceled") return false;
   const code = outcome.kind === "failed" ? outcome.error.code ?? "" : "";
-  const text = outcome.kind === "failed" ? outcome.error.message.trim() : source === "claude" ? closingAssistantText(timeline).trim() : "";
+  const text = outcome.kind === "failed" ? outcome.error.message.trim() : source === "claude" ? (closing ?? closingAssistantText(timeline)).trim() : "";
   if ((!text && !code) || EXCLUDED.test(`${code} ${text}`)) return false;
   switch (source) {
     case "codex": return outcome.kind === "failed" && text === CODEX_CAPACITY;
