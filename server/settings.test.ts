@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PaseoApi } from "./paseo-types";
-import { cliFor } from "./providers";
+import { cliFor, discoverProviders } from "./providers";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, PROMPT_MAX_CHARS, providerSettings, ProviderSettingsSchema, ResumeSettingsSchema } from "../shared/settings";
 
 type DaemonConfig = Awaited<ReturnType<PaseoApi["config"]["get"]>>["config"];
@@ -15,6 +15,22 @@ test("every provider is on until it is turned off", () => {
   const settings = ProviderSettingsSchema.parse({ disabledProviders: ["codex-reserve"] });
   assert.equal(isProviderOn("codex-reserve", settings), false);
   assert.equal(isProviderOn("codex", settings), true);
+});
+
+test("Better Paseo Antigravity has its own switch and a matching prefix alone does not enable a profile", async () => {
+  const plugin = "better-paseo-antigravity";
+  const entries = ["antigravity", plugin, plugin + "-work"].map((provider) => ({ provider }));
+  const api = {
+    config: { get: async () => ({ config: { providers: {} } }) },
+    providers: { snapshot: async () => ({ entries }) },
+  } as unknown as PaseoApi;
+  const found = await discoverProviders(api);
+  assert.deepEqual(found.map(({ id, cli }) => [id, cli]), [["antigravity", "antigravity"], [plugin, "antigravity"]]);
+  for (const { id } of found) {
+    assert.equal(isProviderOn(id, DEFAULT_PROVIDER_SETTINGS), true);
+    const settings = ProviderSettingsSchema.parse({ disabledProviders: [id] });
+    assert.deepEqual(found.filter((p) => !isProviderOn(p.id, settings)).map((p) => p.id), [id]);
+  }
 });
 
 test("background agents stay off by default, including in files saved before the switch", () => {
