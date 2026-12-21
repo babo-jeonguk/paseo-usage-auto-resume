@@ -2271,21 +2271,41 @@ test("a provider's own CLI home takes precedence over the base home", async () =
   assert.equal((await store.list())[0]?.resetAt, "2026-10-06T04:30:00.000Z");
 });
 
-test("Antigravity 5h limit: schedules reset + 2 minutes and continues the same agent", async () => {
-  const { api, sent, resumer } = await setup({ g1: { provider: "antigravity" } });
-  await resumer.onTurnEnded(turnEnded("g1", "antigravity", failed(ANTIGRAVITY_LIMIT)), api);
-  const [job] = await store.list();
-  assert.equal(job?.dueAt, "2026-10-06T05:02:00.000Z");
-  assert.equal(job?.resetAt, "2026-10-06T05:00:00.000Z");
+for (const provider of ["antigravity", "better-paseo-antigravity"]) {
+  test(`${provider} 5h limit: schedules reset + 2 minutes and continues the same agent`, async () => {
+    const { api, sent, resumer } = await setup({ g1: { provider } });
+    await resumer.onTurnEnded(turnEnded("g1", provider, failed(ANTIGRAVITY_LIMIT)), api);
+    const [job] = await store.list();
+    assert.equal(job?.provider, provider);
+    assert.equal(job?.dueAt, "2026-10-06T05:02:00.000Z");
+    assert.equal(job?.resetAt, "2026-10-06T05:00:00.000Z");
 
-  advance(2 * 60 * MINUTE);
-  await resumer.tick();
-  assert.deepEqual(sent, []);
+    advance(2 * 60 * MINUTE);
+    await resumer.tick();
+    assert.deepEqual(sent, []);
 
-  advance(2 * MINUTE);
-  await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "g1", text: CONTINUE_PROMPT }]);
-});
+    advance(2 * MINUTE);
+    await resumer.tick();
+    assert.deepEqual(sent, [{ agentId: "g1", text: CONTINUE_PROMPT }]);
+  });
+}
+
+for (const key of ["GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_GEMINI_BASE_URL"]) {
+  test(`better-paseo-antigravity excludes the ${key} API route`, async () => {
+    const provider = "better-paseo-antigravity";
+    const { api, resumer } = await setup({ g1: { provider } }, { readSubscription: createSubscriptionReader() });
+    const env = { GEMINI_API_KEY: "", AGY_ADC_AUTH: "", GOOGLE_GEMINI_BASE_URL: "" };
+    const session = { agentId: "g1", provider, purpose: "interactive" as const };
+    resumer.rememberSession({ ...session, env });
+    await resumer.onTurnEnded(turnEnded("g1", provider, failed(ANTIGRAVITY_LIMIT)), api);
+    assert.equal((await store.list())[0]?.state, "pending");
+
+    resumer.rememberSession({ ...session, env: { ...env, [key]: "fixture" } });
+    await resumer.onTurnEnded(turnEnded("g1", provider, failed(ANTIGRAVITY_LIMIT)), api);
+    assert.deepEqual(await store.list(), []);
+    assert.deepEqual(await recorded(), ["g1 canceled/api_route"]);
+  });
+}
 
 test("Antigravity limit without a reset in the notice retries the continue in 15 minutes", async () => {
   const usage = [
