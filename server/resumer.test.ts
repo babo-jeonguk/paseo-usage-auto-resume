@@ -333,12 +333,18 @@ test("a structured limit takes a missing reset only from unambiguous notices in 
     ["unknown", [notice()], null],
     ["old", [old], null],
     ["conflict", [current(notice()), current({ type: "error", message: CODEX_LIMIT })], null],
+    ["two-windows", [current(notice("5-hour limit reached. Resets in 1 hour. Weekly limit reached. Resets in 2 days."))], null],
+    ["same-time", [current(notice("Usage limit reached. Retry in 1 hour. Resets in 60 minutes."))], "2026-10-06T04:00:00.000Z"],
+    ["log-time", [current(notice("Too Many Requests. Request logged at 2026-10-06T06:00:00Z"))], null],
+    ["iso-reset", [current(notice("Usage limit reached. Resets at 2026-10-06T07:00:00Z"))], "2026-10-06T07:00:00.000Z"],
+    ["logged-error", [current(notice())], "2026-10-06T06:00:00.000Z"],
     ["unrelated", [current(notice("Retry in 2 hours")), current({ type: "notification", level: "info", message: CLAUDE_LIMIT })], null],
     ["authoritative", [current(notice())], "2026-10-06T05:00:00.000Z"],
   ];
   const { api, resumer } = await setup(Object.fromEntries(cases.map(([id]) => [id, { provider: "claude" }])));
   for (const [id, items, expected] of cases) {
-    const message = id === "authoritative" ? "Retry in 2 hours" : "Request rejected";
+    const message = id === "authoritative" ? "Retry in 2 hours"
+      : id === "logged-error" ? "Request logged at 2026-10-06T07:00:00Z" : "Request rejected";
     await resumer.onTurnEnded(turnEnded(id, "claude", { kind: "failed", error: { code: "rate_limit", message } }, items), api);
     assert.equal((await store.list()).find((job) => job.agentId === id)?.resetAt, expected, id);
   }
