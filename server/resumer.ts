@@ -616,8 +616,12 @@ export function createResumer(options: {
     const waits = (row: ResumeJob | null | undefined) => !!row && (row.state === "sending" || (row.state === "pending" && row.provider === seen.provider));
     if (options.onlyIfNone && waits(previous)) return;
     // The session may have closed or been replaced while the stop was being observed; never read
-    // credentials for a route that no longer matches this observation.
-    if (!observationCurrent(observation) || !sessionCompatible(observation, agent)) return;
+    // credentials for a route that no longer matches this observation, but still settle an
+    // independently proven ordinary finish.
+    if (!observationCurrent(observation) || !sessionCompatible(observation, agent)) {
+      await options.fallback?.();
+      return;
+    }
     const session = routeOf(observation, seen.provider, previous);
     const { launch } = session;
     const at = now();
@@ -738,17 +742,23 @@ export function createResumer(options: {
     }
     const final = await observeFinalTurn(api, agentId, provider, source, turn);
     if (final.stale) return { allowed: false, agent: final.agent };
-    if (sessionStale(final.agent)) return { allowed: false, agent: final.agent };
     if (final.decision) {
       const decision = final.decision;
       if (decision.kind === "ignore") return { allowed: false, agent: final.agent };
       if (decision.kind === "confirmedLimit") {
+        if (sessionStale(final.agent)) return { allowed: false, agent: final.agent };
         return admitObserved(final, !turn.identified, { resetAt: decision.resetAt });
       }
-      if (decision.kind === "confirmedOverload") return admitObserved(final, !turn.identified);
+      if (decision.kind === "confirmedOverload") {
+        if (sessionStale(final.agent)) return { allowed: false, agent: final.agent };
+        return admitObserved(final, !turn.identified);
+      }
+      // An independently proven ordinary finish settles even when the session changed; stale
+      // evidence can still never authorize a plan or API cleanup.
       await settleFinalOrdinary(agentId, provider, turn, final);
       return { allowed: false, agent: final.agent };
     }
+    if (sessionStale(final.agent)) return { allowed: false, agent: final.agent };
     return admitObserved(final, !turn.identified);
   }
 
@@ -918,11 +928,12 @@ export function createResumer(options: {
    * A used-up window, or a stated reset still ahead, moves a due job to when it renews; unverified
    * auth or usage moves it to the next check. Stale when the observed session was invalidated.
    */
-  async function postpone(job: ResumeJob, check: SubscriptionCheck, at: Date, launch: ResumeJob["launch"], valid: () => boolean): Promise<"postponed" | "stale" | "continue"> {
+  async function postpone(job: ResumeJob, check: SubscriptionCheck, at: Date, launch: ResumeJob["launch"], valid: () => boolean, precheck?: () => Promise<boolean>): Promise<"postponed" | "stale" | "continue"> {
     const hold = usageHold(check, at);
     const stated = job.resetAt && Date.parse(job.resetAt) > at.getTime() ? new Date(job.resetAt) : null;
     const renewsAt = renewalFor(hold, stated);
     if (hold.kind === "ready" && !renewsAt) return "continue";
+    if (precheck && !(await precheck())) return "stale";
     if (!valid()) return "stale";
     const waiting = hold.kind === "unverified" ? hold.waiting : "usage";
     let stale = false;
@@ -1007,11 +1018,22 @@ export function createResumer(options: {
     const agent = await checkAgent(preAgent, settings, source, title);
     if ("result" in agent) return agent;
     if (!observationCurrent(observation)) return staleDelivery();
+    // Early inspection-derived results must not outlive a runtime session replacement either.
+    const earlySessionValid = async (): Promise<boolean> => {
+      if (!observationCurrent(observation)) return false;
+      if (!observation.sessionId) return true;
+      const refreshed = await refreshAgent(api, job.agentId);
+      return observationCurrent(observation) && !refreshed.unreadable && sessionCompatible(observation, refreshed.agent);
+    };
     const session = routeOf(observation, job.provider, job);
     const check = await inspect(api, agent, source, at, session);
     if (!observationCurrent(observation)) return staleDelivery();
-    if (check.auth === "api") return cancel({ ...API_ROUTE, title }, () => observationCurrent(observation));
+    if (check.auth === "api") {
+      if (!(await earlySessionValid())) return staleDelivery();
+      return cancel({ ...API_ROUTE, title }, () => observationCurrent(observation));
+    }
     if (job.identity && check.identity && job.identity !== check.identity) {
+      if (!(await earlySessionValid())) return staleDelivery();
       return cancel({ ...ACCOUNT_CHANGED, title }, () => observationCurrent(observation));
     }
     // A pinned identity that the check cannot confirm cannot authorize a ready continue.
@@ -1022,6 +1044,7 @@ export function createResumer(options: {
       // Only the account's own usage holds a continue the user asked for; the notice may be outdated.
       const hold = usageHold(effective, at);
       if (hold.kind !== "ready") {
+        if (!(await earlySessionValid())) return staleDelivery();
         // Blocked, it keeps its time and switch, but the account and the session that verified it are still saved.
         const update = { identity: check.identity, launch: verifiedLaunch(check, session.launch) };
         if (verified(job, update)) {
@@ -1039,7 +1062,7 @@ export function createResumer(options: {
       if (hold.kind === "used_up") return { result: "used_up", until: hold.renews?.toISOString() ?? null };
       if (hold.kind === "unverified") return { result: "unverified", waiting: hold.waiting };
     } else {
-      const held = await postpone(job, effective, at, session.launch, () => observationCurrent(observation));
+      const held = await postpone(job, effective, at, session.launch, () => observationCurrent(observation), earlySessionValid);
       if (held === "stale") return staleDelivery();
       if (held === "postponed") return { result: "postponed" };
     }

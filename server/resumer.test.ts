@@ -5256,21 +5256,34 @@ test("a stale API result cannot remove a reservation, even when a session reopen
   assert.deepEqual(sent, []);
 });
 
-test("a different runtime session ID at the second read requires a fresh check", async () => {
-  const snapshot = (sessionId: string) => ({
-    provider: "codex", runtimeInfo: { provider: "codex", sessionId, model: "gpt-a" },
-  }) as Partial<PaseoAgent>;
-  let switchRuntime: (() => void) | undefined;
-  const { resumer, agents, api, sent } = await setup({ a1: snapshot("first") }, {
-    readSubscription: async () => { switchRuntime?.(); return ready; },
+for (const result of ["ready", "api", "limited", "manual hold"] as const) {
+  test(`a different runtime session ID invalidates the ${result} result`, async () => {
+    const snapshot = (sessionId: string) => ({
+      provider: "codex", runtimeInfo: { provider: "codex", sessionId, model: "gpt-a" },
+    }) as Partial<PaseoAgent>;
+    let switchRuntime: (() => void) | undefined;
+    const { resumer, agents, api, sent } = await setup({ a1: snapshot("first") }, {
+      readSubscription: async () => {
+        if (!switchRuntime) return ready;
+        switchRuntime();
+        if (result === "api") return { auth: "api", status: "unknown" };
+        if (result === "limited" || result === "manual hold") return { ...ready, status: "limited" };
+        return ready;
+      },
+    });
+    await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+    switchRuntime = () => agents.set("a1", snapshot("second"));
+    clock = new Date(CODEX_DUE);
+    const before = await store.list();
+    if (result === "manual hold") {
+      assert.deepEqual(await resumer.resumeNow(api, "a1", await pinOf(store, "a1")), { result: "changed" });
+    } else {
+      await resumer.tick();
+    }
+    assert.deepEqual(sent, []);
+    assert.deepEqual(await store.list(), before);
   });
-  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
-  switchRuntime = () => agents.set("a1", snapshot("second"));
-  clock = new Date(CODEX_DUE);
-  await resumer.tick();
-  assert.deepEqual(sent, []);
-  assert.equal((await store.list())[0]?.state, "pending");
-});
+}
 
 test("a session change invalidates a stop plan and a due usage hold only for that agent", async () => {
   let reopen: (() => void) | undefined;
@@ -5364,3 +5377,36 @@ test("a stale attempt cannot restore its pending row over another claim of the s
   assert.deepEqual(sent, []);
   assert.deepEqual(await recorded(), []);
 });
+
+for (const phase of ["before", "during"] as const) {
+  test(`a session change ${phase} inspection still settles an independently confirmed ordinary finish`, async () => {
+    const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: CLAUDE_LIMIT }];
+    let reads = 0;
+    let armed = false;
+    let opened = false;
+    const change = () => {
+      if (opened) return;
+      opened = true;
+      resumer.rememberSession({ ...codexOpen, provider: "claude" });
+      rows.push(inTurn("turn-1", { type: "assistant_message", text: "Done" }));
+    };
+    const { api, resumer } = await setup({ a1: { provider: "claude" } }, {
+      duringTimelineRead: async () => {
+        if (armed && phase === "before") {
+          if (++reads === 1) resumer.sessionClosed("a1");
+          else change();
+        }
+      },
+      readSubscription: async () => {
+        change();
+        return { auth: "api", status: "unknown" };
+      },
+    });
+    await seedTurnRow("pending");
+    const event = turnEnded("a1", "claude", { kind: "completed" }, rows);
+    armed = true;
+    await resumer.onTurnEnded(event, api);
+    assert.deepEqual(await recorded(), ["a1 canceled/turn_finished"]);
+    assert.deepEqual(await store.list(), []);
+  });
+}
