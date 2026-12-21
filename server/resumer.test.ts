@@ -955,6 +955,25 @@ test("newly scoped output must still show a limit before a live stop cleans up f
   assert.deepEqual(await recorded(), []);
 });
 
+for (const unreadable of [false, true]) {
+  test(`new turn IDs replace the untagged reset even if the final refresh fails (unreadable: ${unreadable})`, async () => {
+    let inspected = false;
+    const rows: AgentTimelineItem[] = [{ type: "notification", level: "warning", message: CLAUDE_LIMIT }];
+    const { api, resumer } = await setup({ a1: { provider: "claude" } }, {
+      duringAgentRefresh: async () => {
+        if (unreadable && inspected) throw new Error("snapshot unavailable");
+      },
+      readSubscription: async () => {
+        inspected = true;
+        rows.push(inTurn("turn-1", { type: "notification", level: "warning", message: CODEX_LIMIT }));
+        return { auth: "subscription", status: "ready", identity: "account" };
+      },
+    });
+    await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+    assert.equal((await store.list())[0]?.resetAt, "2026-10-06T05:00:00.000Z");
+  });
+}
+
 test("a prompt the timeline recorded after the stop cancels at the due time though the agent's message time lags", async () => {
   // Paseo 0.19.0 and 0.19.1 save the prompt's timeline row first; a crash before the agent record
   // is saved again leaves its lastUserMessageAt at the stop's prompt.
