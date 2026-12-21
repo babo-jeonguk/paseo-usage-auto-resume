@@ -161,6 +161,9 @@ test("structured failures use stated renewals and ignore diagnostic timestamps",
     code: "usageLimitExceeded", message,
   } }, [], observedAt);
   assert.deepEqual(reset("Request logged at 2026-10-06T07:00:00Z"), { resetAt: null });
+  assert.deepEqual(reset("Last retry at 2026-10-06T07:00:00Z failed"), { resetAt: null });
+  assert.deepEqual(reset("Usage limit reached. Resets at 3pm or 5pm."), { resetAt: null });
+  assert.deepEqual(reset("Try again at Oct 9th, 2026 16:13."), { resetAt: new Date(2026, 9, 9, 16, 13) });
   assert.deepEqual(reset("Retry in 1 hour. Retry in 2 hours."), { resetAt: null });
   assert.deepEqual(reset("Retry in 1 hour 30 minutes. Request logged at 2026-10-06T07:00:00Z"),
     { resetAt: new Date("2026-10-06T04:30:00Z") });
