@@ -1,6 +1,6 @@
 import type { ResumeNowResult, Waiting } from "../shared/rpc";
 import { continuePrompt } from "../shared/prompt";
-import { isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
+import { isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways, type UsageSource } from "../shared/settings";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { isConnectionClosed } from "./connection";
 import { titleOf, type PaseoAgent, type ResumerApi } from "./paseo-types";
@@ -25,6 +25,7 @@ type InspectSubscription = (
   at: Date,
   route: ReturnType<Observation["route"]>,
   mode?: "identity" | "usage",
+  trustedGateways?: TrustedGateways,
 ) => Promise<SubscriptionCheck>;
 
 type UsageDecision =
@@ -161,7 +162,7 @@ export function createReservationDelivery(deps: {
     // Early inspection-derived results must not outlive a runtime session replacement either.
     const earlySessionValid = () => observation.beforeEarlyResult(job.provider, () => paseoResumeReads(api).agent(job.agentId));
     const session = observation.route(job.provider, job);
-    const check = await inspect(api, agent, source, at, session);
+    const check = await inspect(api, agent, source, at, session, undefined, settings.trustedGateways);
     if (!observation.current()) return stale();
     const usage = decideUsage(job, mode, at, check);
     if (usage.kind === "cancel") {
@@ -204,6 +205,21 @@ export function createReservationDelivery(deps: {
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
+    if (check.trustedGateway) {
+      const routeCheck = await inspect(api, rechecked, source, at, session, "identity", currentSettings.trustedGateways);
+      if (!observation.current()) return stale();
+      if (routeCheck.auth === "api") {
+        if (!(await earlySessionValid())) return stale();
+        return cancel({ ...API_ROUTE, title: latestTitle }, observation.current);
+      }
+      if (routeCheck.auth === "subscription" && routeCheck.identity && routeCheck.identity !== check.identity) {
+        if (!(await earlySessionValid())) return stale();
+        return cancel({ ...ACCOUNT_CHANGED, title: latestTitle }, observation.current);
+      }
+      if (routeCheck.auth !== "subscription" || routeCheck.identity !== check.identity) {
+        return manual ? { result: "unverified", waiting: "auth" } : { result: "postponed" };
+      }
+    }
     // Claim before sending so a crash mid-send, or a tick and Resume now at once, never delivers
     // a second continue. The current row decides: the job may have been turned off while the
     // agent was being checked, which only stops the tick.

@@ -1,6 +1,6 @@
 import type { SettingsState } from "@getpaseo/plugin/client";
 import type { DiscoveredProvider } from "../shared/rpc";
-import { switchProvider, type ProviderSettingsSchema, type ResumeSettingsSchema } from "../shared/settings";
+import { switchProvider, type ProviderSettingsSchema, type ResumeSettingsSchema, type TrustedGatewayCli } from "../shared/settings";
 import { saveFailure, type SaveFailure, type SaveTarget } from "./save-failure";
 import { promptToSave } from "./settings-values";
 
@@ -27,6 +27,7 @@ type PReady = {
   status: "ready";
   provider(p: Pick<DiscoveredProvider, "id" | "label">, on: boolean): Promise<boolean>;
   background(on: boolean): Promise<boolean>;
+  trustedGateway(cli: TrustedGatewayCli, gateways: string[], message: string): Promise<boolean>;
 };
 type RReady = {
   status: "ready";
@@ -147,6 +148,12 @@ function bindProviders(state: State, settings: Providers, effects: Effects): Bou
         const saved = await state.run("background", { kind: "switch", label: "Resume background agents", on }, () =>
           settings.save({ ...values, resumeBackground: on }, revision));
         if (saved) effects.success(`Background agents turned ${on ? "on" : "off"}`);
+        return saved;
+      },
+      trustedGateway: async (cli, gateways, message) => {
+        const saved = await state.run(`gateway-${cli}`, { kind: "named", name: `${cli === "claude" ? "Claude" : "Codex"} trusted gateways` }, () =>
+          settings.save({ ...values, trustedGateways: { ...values.trustedGateways, [cli]: gateways } }, revision));
+        if (saved) effects.success(message);
         return saved;
       },
     };

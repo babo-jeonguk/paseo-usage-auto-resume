@@ -13,7 +13,7 @@ import type { ResumeNowResult } from "../shared/rpc";
 import type { HistoryStore } from "./history";
 import type { JobStore, ResumeJob } from "./store";
 import { createSubscriptionReader, type SubscriptionReader } from "./subscription";
-import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
+import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways, type UsageSource } from "../shared/settings";
 import { cliFor } from "./provider-config";
 import { planFor, unknownCheck } from "./quota";
 import { readBackground } from "./background";
@@ -93,8 +93,8 @@ export function createResumer(options: {
   let ticking = false;
   const sessions = createSessionFreshness();
   const readSubscription = options.readSubscription ?? createSubscriptionReader();
-  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens }: ReturnType<Observation["route"]>, mode?: "identity" | "usage") => {
-    try { return await readSubscription(api, agent, source, at, launch, mode, tokens); }
+  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens }: ReturnType<Observation["route"]>, mode?: "identity" | "usage", trustedGateways?: TrustedGateways) => {
+    try { return await readSubscription(api, agent, source, at, launch, mode, tokens, trustedGateways); }
     catch (error) {
       // An unreadable account is that check's fallback; a closed connection says nothing about it.
       throwIfConnectionClosed(error);
@@ -177,8 +177,9 @@ export function createResumer(options: {
     const session = observation.route(seen.provider, previous);
     const { launch } = session;
     const at = now();
+    const settings = await readSettings();
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
-    const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage");
+    const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage", settings?.trustedGateways);
     if (check.auth === "api") {
       // Only this provider's reservation still waiting is canceled; a continue already sent was
       // reported. The session stays open, so its capture stays too: its next stop must find the
@@ -191,7 +192,6 @@ export function createResumer(options: {
       await rows.retire(agent.id, request, { ...API_ROUTE, title: titleOf(agent) }, admitted.guard);
       return;
     }
-    const settings = await readSettings();
     if (!settings || !isProviderOn(agent.provider, settings)) return;
     // A background agent is resumed only when the user turns that on.
     const background = await isBackground(api, agent);

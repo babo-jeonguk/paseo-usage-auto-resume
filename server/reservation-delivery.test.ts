@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { continuePrompt } from "../shared/prompt";
-import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings } from "../shared/settings";
+import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings, type TrustedGateways } from "../shared/settings";
 import { createHistoryStore } from "./history";
 import type { PaseoAgent, ResumerApi } from "./paseo-types";
 import type { SubscriptionCheck } from "./quota";
@@ -55,6 +55,7 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
   t.mock.method(console, "log", () => {});
   t.mock.method(console, "error", () => {});
   const trace: string[] = [];
+  const inspectCalls: Array<{ mode?: "identity" | "usage"; trustedGateways?: TrustedGateways }> = [];
   const sent: Array<{ text: string; options: unknown }> = [];
   const store = createJobStore(join(dir, "jobs.json"), () => { trace.push("jobs"); });
   const history = createHistoryStore({ path: join(dir, "history.json"), now: () => AT, onChange: () => { trace.push("history"); } });
@@ -87,10 +88,14 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
     readSettings: async () => { trace.push("provider"); return take(script.provider === undefined ? provider() : script.provider); },
     readResumeSettings: async () => { trace.push("resume"); return take(script.resume === undefined ? labs() : script.resume); },
     isBackground: async () => { trace.push("background"); return take(script.background ?? false); },
-    inspect: async () => { trace.push("usage"); return take(script.usage ?? check()); },
+    inspect: async (_api, _agent, _source, _at, _route, mode, trustedGateways) => {
+      trace.push("usage");
+      inspectCalls.push({ mode, trustedGateways });
+      return take(script.usage ?? check());
+    },
   });
   return {
-    trace, sent, store, sessions, rows,
+    trace, sent, store, sessions, rows, inspectCalls,
     attempt: (mode: "auto" | "manual") => mode === "auto" ? delivery.attempt(row, api, AT, "auto") : delivery.attempt(row, api, AT, "manual"),
     row: async () => (await store.list())[0] ?? null,
     results: async () => (await history.list()).map((entry) => `${entry.outcome}${entry.reason ? `/${entry.reason}` : ""}${entry.trigger ? ` (${entry.trigger})` : ""}`),
@@ -321,4 +326,49 @@ test("an unreadable agent and a closed connection reach the caller as they are, 
     await assert.rejects(w.attempt("auto"), error instanceof RegExp ? error : (thrown) => thrown === error);
     assert.deepEqual(plain(await w.row()), plain(job()));
   }
+});
+
+test("trusted gateway delivery rechecks its route before claiming and cancels if it changed", async (t) => {
+  const trustedGateways: TrustedGateways = { claude: [], codex: ["https://gateway.example"] };
+  const gatewayReady: SubscriptionCheck = {
+    auth: "subscription", status: "ready", identity: "route-a", trustedGateway: "https://gateway.example",
+  };
+  for (const [label, changed, reason] of [
+    ["an untrusted API route", { auth: "api" as const, status: "unknown" as const }, "api_route"],
+    ["a different trusted route", {
+      auth: "subscription" as const, status: "unknown" as const, identity: "route-b", trustedGateway: "https://gateway-b.example",
+    }, "account_changed"],
+  ] as const) {
+    let checks = 0;
+    const w = await world(t, job({ identity: "route-a" }), {
+      provider: provider({ trustedGateways }),
+      usage: () => (++checks === 1 ? gatewayReady : changed),
+    });
+    assert.deepEqual(await w.attempt("auto"), { result: "canceled", reason }, label);
+    assert.deepEqual(w.sent, [], label);
+    assert.deepEqual(await w.results(), [`canceled/${reason}`], label);
+    assert.deepEqual(w.inspectCalls.map((call) => [call.mode, call.trustedGateways]), [
+      [undefined, trustedGateways], ["identity", trustedGateways],
+    ], label);
+  }
+
+  let readyChecks = 0;
+  const ready = await world(t, job({ identity: "route-a" }), {
+    provider: provider({ trustedGateways }),
+    usage: () => (++readyChecks === 1 ? gatewayReady : { ...gatewayReady, status: "unknown" }),
+  });
+  assert.deepEqual(await ready.attempt("auto"), { result: "sent" });
+  assert.equal(ready.sent.length, 1);
+  assert.deepEqual(ready.inspectCalls.map((call) => [call.mode, call.trustedGateways]), [
+    [undefined, trustedGateways], ["identity", trustedGateways],
+  ]);
+
+  let manualChecks = 0;
+  const manual = await world(t, job({ identity: "route-a" }), {
+    provider: provider({ trustedGateways }),
+    usage: () => (++manualChecks === 1 ? gatewayReady : { auth: "unknown", status: "unknown" }),
+  });
+  assert.deepEqual(await manual.attempt("manual"), { result: "unverified", waiting: "auth" });
+  assert.deepEqual(manual.sent, []);
+  assert.equal((await manual.row())!.state, "pending");
 });

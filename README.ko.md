@@ -23,12 +23,12 @@
 
 | Provider | 보내기 전에 |
 | --- | --- |
-| Codex | ChatGPT 구독 사용량이 남았는지 확인합니다. 워크스페이스 액세스 토큰(`CODEX_ACCESS_TOKEN`)도 마찬가지입니다. |
-| Claude | claude.ai 구독 사용량이 남았는지 확인합니다. 사용량을 읽을 수 없는 setup token(`CLAUDE_CODE_OAUTH_TOKEN`)이면 한도 안내를 따릅니다. |
+| Codex | ChatGPT 구독 사용량이 남았는지 확인합니다. 워크스페이스 액세스 토큰(`CODEX_ACCESS_TOKEN`)과 신뢰하는 게이트웨이(codex-lb 경로는 풀 사용량도 확인)도 마찬가지입니다. |
+| Claude | claude.ai 구독 사용량이 남았는지 확인합니다. 사용량을 읽을 수 없는 setup token(`CLAUDE_CODE_OAUTH_TOKEN`)이나 신뢰하는 게이트웨이는 한도 안내를 따릅니다. |
 | Antigravity | 쿼터 조회 없이 한도 안내를 따릅니다. |
 | OpenCode | Go: Go 사용량 창을 확인합니다. 무료 모델: OpenCode가 무료 사용 한도와 함께 기록한 리셋 시각까지 기다립니다. |
 
-API 키나 다른 과금 경로로 쓰는 에이전트와 다른 에이전트가 생성한 서브에이전트는 재개하지 않습니다(서브에이전트는 상위 에이전트가 관리합니다).
+API 키나 다른 과금 경로로 쓰는 에이전트와 다른 에이전트가 생성한 서브에이전트는 재개하지 않습니다(서브에이전트는 상위 에이전트가 관리합니다). 설정에서 명시적으로 신뢰한 게이트웨이는 예외로, Claude·Codex 베이스 URL이 신뢰 목록과 일치하면 한도 안내(가능한 경우 codex-lb 풀 사용량)를 따릅니다.
 
 ## 설치
 
@@ -66,6 +66,7 @@ paseo plugin install github:babo-jeonguk/paseo-usage-auto-resume
 ![background agent 스위치와 provider별 스위치·계정이 있는 설정 화면](assets/settings.png)
 
 - **Providers:** provider별로 자동 재개를 켜거나 끕니다. `claude-main`, `codex-sub` 같은 프로필도 포함됩니다. 끄면 그 provider의 대기 중인 예약이 취소됩니다.
+- **Trusted gateways:** Claude와 Codex 전용입니다. 정규화된 게이트웨이 베이스 URL을 정확히 추가하면 구독 기반 게이트웨이 경로를 허용합니다. 기본값은 비어 있습니다. 추가하기 전에 게이트웨이 과금 방식을 직접 확인하세요. 플러그인은 게이트웨이 뒤의 구독 여부를 확인할 수 없습니다. 로컬 주소도 명시적으로 추가해야 합니다.
 - **Resume background agents:** 기본값은 꺼짐입니다. 켜면 Paseo가 목록에서 숨기는 에이전트와 백그라운드 워크스페이스의 에이전트도 재개합니다. 끄면 그 에이전트들의 대기 중인 예약이 취소됩니다.
 - **Continue prompt:** 에이전트에게 보내는 메시지를 확인하고 바꿀 수 있습니다. **Reset to default**를 누르면 하위 에이전트까지 이어서 진행하도록 요청하는 기본 메시지로 돌아갑니다.
 
@@ -86,7 +87,7 @@ paseo plugin remove usage-auto-resume
 ## 내 데이터
 
 - 데몬 호스트에서 에이전트 상태, 최근 한도 안내와 최근 프롬프트를 보낸 시각, provider CLI 로그인 정보, OpenCode의 로컬 데이터베이스와 인증 파일을 읽습니다.
-- Codex·Claude·OpenCode Go 사용량 확인은 provider의 계정 서비스에 요청하며, 모델을 실행하지 않습니다. 로그인 토큰과 OpenCode의 Console·Go 키는 저장하거나 로그에 남기지 않습니다.
+- Codex·Claude·OpenCode Go 사용량 확인은 provider의 계정 서비스에 요청하며, 모델을 실행하지 않습니다. 신뢰하는 codex-lb 게이트웨이 확인은 provider에 설정된 키로 해당 게이트웨이의 `/v1/usage`에 요청하며, 키는 저장하거나 로그에 남기지 않습니다. 로그인 토큰과 OpenCode의 Console·Go 키는 저장하거나 로그에 남기지 않습니다.
 - OpenCode 무료 모델은 OpenCode가 로컬 데이터베이스에 기록한 한도 시각을 사용합니다.
 - 예약, 추가 지시, 바꾼 Continue prompt는 데몬 호스트에 저장합니다. 추가 지시는 전송한 뒤 지웁니다.
 - 재개 메시지는 직접 보내는 메시지처럼 Paseo를 거쳐 기존 에이전트에게 전달됩니다.

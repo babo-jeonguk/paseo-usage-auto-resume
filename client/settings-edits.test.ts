@@ -70,14 +70,14 @@ test("a switch saves the whole document it was shown with, at that revision", as
   const p = providers(t, { disabledProviders: ["zeta"], resumeBackground: true });
   const held = p.doc.render().values, before = structuredClone(held);
   const shown = p.ready();
-  p.doc.publish({ values: { disabledProviders: [], resumeBackground: false }, revision: "r2" });
+  p.doc.publish({ values: { disabledProviders: [], resumeBackground: false, trustedGateways: { claude: [], codex: [] } }, revision: "r2" });
   const off = shown.provider(mine, false);
-  assert.deepEqual(p.doc.writes, [{ op: "save", values: { disabledProviders: ["mine", "zeta"], resumeBackground: true }, revision: "r1" }]);
+  assert.deepEqual(p.doc.writes, [{ op: "save", values: { disabledProviders: ["mine", "zeta"], resumeBackground: true, trustedGateways: { claude: [], codex: [] } }, revision: "r1" }]);
   assert.deepEqual(held, before, "the values the switch was shown with are not edited in place");
   await p.doc.answer(true);
   assert.equal(await off, true);
   void p.ready().background(true);
-  assert.deepEqual(p.doc.writes[1], { op: "save", values: { disabledProviders: [], resumeBackground: true }, revision: "r2" });
+  assert.deepEqual(p.doc.writes[1], { op: "save", values: { disabledProviders: [], resumeBackground: true, trustedGateways: { claude: [], codex: [] } }, revision: "r2" });
   await p.doc.answer(true);
   assert.deepEqual(p.said, ["success: My Codex turned off", "success: Background agents turned on"]);
 
@@ -240,7 +240,7 @@ test("only a damaged document can be reset, quietly, and only a readable one edi
       d.doc.publish({ status });
       const shown = d.render();
       assert.equal(shown.status, status);
-      for (const intent of ["resetDocument", "provider", "background", "labs", "prompt", "resetPrompt"]) assert.ok(!(intent in shown), intent);
+      for (const intent of ["resetDocument", "provider", "background", "labs", "prompt", "resetPrompt", "trustedGateway"]) assert.ok(!(intent in shown), intent);
     }
     d.doc.publish({ status: "invalid" });
     const reset = async (ok: boolean) => {
@@ -266,4 +266,17 @@ test("the Labs failure names the switch as the screen does", async (t) => {
   await r.doc.answer(false);
   r.doc.publish({ saveError: "no" });
   assert.equal(r.render().failureFor("labs")!.message, `Couldn’t turn on ${OVERLOAD_RETRY_LABEL}. Try again.`);
+});
+
+test("a trusted gateway save keeps the other provider settings and announces its result", async (t) => {
+  const p = providers(t, { disabledProviders: ["zeta"], resumeBackground: true });
+  const saving = p.ready().trustedGateway("claude", ["https://gateway.example"], "Claude trusted gateway added");
+  assert.deepEqual(p.doc.writes, [{
+    op: "save",
+    values: { disabledProviders: ["zeta"], resumeBackground: true, trustedGateways: { claude: ["https://gateway.example"], codex: [] } },
+    revision: "r1",
+  }]);
+  await p.doc.answer(true);
+  assert.equal(await saving, true);
+  assert.deepEqual(p.said, ["success: Claude trusted gateway added"]);
 });

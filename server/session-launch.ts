@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
+import { normalizeGatewayUrl } from "../shared/settings";
 
 /** Subscription credentials for unattended runs; probes use their values, which are never saved. */
 const AUTOMATION_TOKENS = ["CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"] as const;
@@ -53,9 +54,16 @@ export function captureTokens(request: Pick<PluginSessionOpenRequest, "env">): R
  * from memory, else from the daemon or provider environment, only when its value has the
  * fingerprint the session recorded; otherwise its route stays unverified.
  */
+const ROUTE_ENV = new Set(["OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"]);
 export function applyLaunch(base: NodeJS.ProcessEnv, launch: LaunchContext | undefined, tokens: LaunchTokens | undefined): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base, ...launch?.env };
   for (const [key, present] of Object.entries(launch?.authEnv ?? {})) {
+    if (present && ROUTE_ENV.has(key)) {
+      // Keep the current provider route when it is still a safe URL so a trusted-gateway match
+      // sees its exact base URL; a removed or malformed route stays a non-matching placeholder.
+      env[key] = normalizeGatewayUrl(String(base[key] ?? "")) ?? PLACEHOLDER;
+      continue;
+    }
     env[key] = present ? PLACEHOLDER : "";
     const expected = present ? launch?.fingerprints?.[key] : undefined;
     if (!expected) continue;

@@ -4,11 +4,39 @@ import { z } from "zod";
 export const USAGE_SOURCES = ["claude", "codex", "antigravity", "opencode"] as const;
 export type UsageSource = (typeof USAGE_SOURCES)[number];
 
+export const TRUSTED_GATEWAY_CLIS = ["claude", "codex"] as const;
+export type TrustedGatewayCli = (typeof TRUSTED_GATEWAY_CLIS)[number];
+export type TrustedGateways = Record<TrustedGatewayCli, string[]>;
+
+/** An http(s) base URL without credentials, query or fragment, with no trailing slash. */
+export function normalizeGatewayUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  let url: URL;
+  try { url = new URL(trimmed); } catch { return null; }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || url.search || url.hash) return null;
+  const path = url.pathname.replace(/\/+$/, "");
+  return `${url.protocol}//${url.host}${path}`;
+}
+
+const TrustedGatewayUrlSchema = z.string().trim().max(2048)
+  .refine((value) => normalizeGatewayUrl(value) !== null, "Enter an http(s) base URL without credentials, query or fragment")
+  .transform((value) => normalizeGatewayUrl(value)!);
+const TrustedGatewaysSchema = z.object({
+  claude: z.array(TrustedGatewayUrlSchema).max(32).default([]),
+  codex: z.array(TrustedGatewayUrlSchema).max(32).default([]),
+}).refine(
+  (gateways) => TRUSTED_GATEWAY_CLIS.every((cli) => new Set(gateways[cli]).size === gateways[cli].length),
+  "Duplicate trusted gateway URL",
+).default({ claude: [], codex: [] });
+
 export const ProviderSettingsSchema = z.object({
   /** Providers turned off by the user; every other Claude, Codex, Antigravity, or OpenCode provider resumes. */
   disabledProviders: z.array(z.string().min(1)).default([]),
   /** Resume agents Paseo treats as background: a background agent, or an agent in a background workspace. */
   resumeBackground: z.boolean().default(false),
+  /** Opt-in subscription gateway base URLs per CLI; empty excludes every base-URL route. */
+  trustedGateways: TrustedGatewaysSchema,
 });
 
 export type ProviderSettings = z.output<typeof ProviderSettingsSchema>;
@@ -27,8 +55,8 @@ const ProviderSettingsV1Schema = z
 export const providerSettings = defineSettings({
   id: "providers",
   scope: "host",
-  // Added `resumeBackground` without a version bump: a stored version 2 file that lacks it parses
-  // with the default, off, so no migration is needed.
+  // Added `resumeBackground` and `trustedGateways` without a version bump: a stored version 2
+  // file that lacks them parses with background off and no trusted gateways, so no migration is needed.
   version: 2,
   schema: ProviderSettingsSchema,
   // An upgraded host starts with every provider on, like a new install. A version 1 file that

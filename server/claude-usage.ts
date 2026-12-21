@@ -7,6 +7,7 @@ import {
   type NativeCheck,
 } from "./native-check";
 import { READ_TIMEOUT_MS, finiteNumber, record } from "./usage-read";
+import { claudeSwitchedOn, trustedGatewayIdentity, trustedGatewayUrl } from "./trusted-gateway";
 
 export type ClaudeDeps = {
   run?: typeof runCli;
@@ -50,7 +51,7 @@ export function createClaudeCheck(deps: ClaudeDeps): NativeCheck {
   const { answer, json } = nativeHttp(deps.fetch ?? fetch);
 
   const checkClaude: NativeCheck = async (request) => {
-    const { binary, options, model, at, mode } = request;
+    const { binary, options, model, at, mode, trustedGateways } = request;
     const env = options.env;
     const headersFor = (token: string) => ({
       Authorization: `Bearer ${token}`, "anthropic-beta": "oauth-2025-04-20", Accept: "application/json",
@@ -58,6 +59,14 @@ export function createClaudeCheck(deps: ClaudeDeps): NativeCheck {
     const readUsage = (token: string, identity: string, selectedModel: string) => afterBinding(identity, mode, async () =>
       claudeUsage(await json("https://api.anthropic.com/api/oauth/usage", headersFor(token)), identity, selectedModel));
     // auth status cannot tell a gateway token from a setup token, and omits the base URL.
+    const claudeGateway = claudeSwitchedOn(env) ? null : trustedGatewayUrl(trustedGateways, "claude", string(env.ANTHROPIC_BASE_URL));
+    if (claudeGateway) {
+      if (!model) return unknownCheck();
+      const identity = trustedGatewayIdentity("claude", claudeGateway, model);
+      return mode === "identity"
+        ? { auth: "subscription", status: "unknown", identity, trustedGateway: claudeGateway }
+        : { auth: "subscription", status: "ready", identity, trustedGateway: claudeGateway };
+    }
     if (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL) return apiCheck();
     const status = record(JSON.parse(await run(binary, ["auth", "status", "--json"], { ...options, timeoutMs: READ_TIMEOUT_MS, maxBytes: 2_000_000 })));
     if (status.apiProvider === "firstParty" && status.authMethod === "oauth_token") {

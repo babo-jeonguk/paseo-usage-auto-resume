@@ -683,3 +683,118 @@ test("an inherited command with arguments cannot be probed, except by the CLIs t
   assert.deepEqual(await read(wrapped("antigravity"), agent("child"), "antigravity", at, gateway), { auth: "subscription", status: "ready" });
   assert.equal(probes, 0);
 });
+
+test("an opted-in Claude gateway follows its notice while an unconfigured base URL stays API billing", async () => {
+  let probes = 0;
+  const read = createSubscriptionReader({
+    run: async () => { probes++; throw new Error("a trusted gateway is not probed as a saved login"); },
+    fetch: async () => { probes++; throw new Error("a generic gateway does not fetch subscription endpoints"); },
+  });
+  const gateway = api({ claude: { env: { ANTHROPIC_BASE_URL: "https://gateway.example/", ANTHROPIC_AUTH_TOKEN: "fixture-gateway-key" } } });
+  const launch = captureLaunch({ env: { ANTHROPIC_BASE_URL: "https://gateway.example/" } });
+  const trusted = { claude: ["https://gateway.example"], codex: [] };
+  const check = await read(gateway, agent("claude", "claude-opus-4-6"), "claude", at, launch, "usage", undefined, trusted);
+  assert.equal(check.auth, "subscription");
+  assert.equal(check.status, "ready");
+  assert.equal(check.trustedGateway, "https://gateway.example");
+  assert.equal(check.windows, undefined);
+  assert.ok(check.identity);
+  const identity = await read(gateway, agent("claude", "claude-opus-4-6"), "claude", at, launch, "identity", undefined, trusted);
+  assert.equal(identity.status, "unknown");
+  assert.equal(identity.identity, check.identity);
+  assert.notEqual((await read(gateway, agent("claude", "claude-sonnet-4-6"), "claude", at, launch, "usage", undefined, trusted)).identity, check.identity);
+  assert.equal((await read(gateway, agent("claude", "claude-opus-4-6"), "claude", at, launch, "usage", undefined, { claude: [], codex: [] })).auth, "api");
+  assert.equal((await read(gateway, agent("claude", "claude-opus-4-6"), "claude", at, launch, "usage", undefined, { claude: ["https://other.example"], codex: [] })).auth, "api");
+  assert.equal((await read(api({ claude: { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8080/" } } }), agent("claude", "claude-opus-4-6"), "claude", at, launch, "usage", undefined, { claude: ["http://127.0.0.1:8080"], codex: [] })).auth, "subscription");
+  assert.equal((await read(api({ claude: { env: { ANTHROPIC_BASE_URL: "https://changed.example/", ANTHROPIC_AUTH_TOKEN: "fixture-gateway-key" } } }), agent("claude", "claude-opus-4-6"), "claude", at, launch, "usage", undefined, trusted)).auth, "api",
+    "a provider route change is checked against the current configuration, not the captured session alone");
+  assert.equal((await read(gateway, agent("claude", "claude-opus-4-6"), "claude", at, launch, "usage", undefined, undefined)).auth, "api");
+  assert.equal(probes, 0);
+});
+
+test("a trusted Claude gateway with a cloud switch stays on its API route", async () => {
+  const read = createSubscriptionReader({ run: async () => JSON.stringify({ loggedIn: true, authMethod: "third_party", apiProvider: "bedrock" }) });
+  const gateway = api({ claude: { env: { ANTHROPIC_BASE_URL: "https://gateway.example", CLAUDE_CODE_USE_BEDROCK: "1" } } });
+  const launch = captureLaunch({ env: { ANTHROPIC_BASE_URL: "https://gateway.example", CLAUDE_CODE_USE_BEDROCK: "1" } });
+  const check = await read(gateway, agent("claude", "claude-opus-4-6"), "claude", at, launch, "usage", undefined, { claude: ["https://gateway.example"], codex: [] });
+  assert.equal(check.auth, "api");
+});
+
+test("a trusted Codex gateway reads codex-lb pooled usage with its configured key", async () => {
+  const requests: Array<{ url: string; headers: Record<string, string>; redirect?: string }> = [];
+  let payload: Record<string, unknown> = {
+    limits: [
+      { limit_type: "credits", limit_window: "5h", max_value: 450, current_value: 56, remaining_value: 394, reset_at: "2026-12-21T18:40:08Z", model_filter: null },
+      { limit_type: "credits", limit_window: "7d", max_value: 15120, current_value: 1739, remaining_value: 13381, reset_at: "2026-12-27T13:55:38Z", model_filter: null },
+    ],
+  };
+  const codex = async () => ({
+    account: { account: { type: "chatgpt" } },
+    config: { config: {
+      model_provider: "codex-lb",
+      model_providers: { "codex-lb": { base_url: "http://codex-lb:2455/backend-api/codex/", env_key: "CODEX_LB_API_KEY" } },
+    } },
+    authStatus: { authMethod: "chatgpt" },
+  });
+  const read = createSubscriptionReader({
+    codex,
+    fetch: async (url, options) => {
+      requests.push({ url: String(url), headers: options?.headers as Record<string, string>, redirect: options?.redirect });
+      return response(payload);
+    },
+  });
+  const gateway = api({ codex: { env: { CODEX_LB_API_KEY: "fixture-gateway-key" } } });
+  const trusted = { claude: [], codex: ["http://codex-lb:2455/backend-api/codex"] };
+  const launch = captureLaunch({ env: {} });
+  const identity = await read(gateway, agent("codex"), "codex", at, launch, "identity", undefined, trusted);
+  assert.equal(identity.auth, "subscription");
+  assert.equal(identity.status, "unknown");
+  assert.equal(identity.trustedGateway, "http://codex-lb:2455/backend-api/codex");
+  assert.ok(identity.identity);
+  assert.equal(requests.length, 0, "identity binding must not read gateway usage");
+  const ready = await read(gateway, agent("codex"), "codex", at, launch, "usage", undefined, trusted);
+  assert.equal(ready.auth, "subscription");
+  assert.equal(ready.status, "ready");
+  assert.equal(ready.identity, identity.identity);
+  assert.equal(ready.trustedGateway, identity.trustedGateway);
+  assert.equal(requests[0]?.url, "http://codex-lb:2455/v1/usage");
+  assert.equal(requests[0]?.headers.Authorization, "Bearer fixture-gateway-key");
+  assert.equal(requests[0]?.headers.Accept, "application/json");
+  assert.equal(requests[0]?.redirect, "error");
+  assert.deepEqual(ready.windows, [
+    { id: "codex_lb:5h", usedPct: 56 / 450 * 100, resetAt: "2026-12-21T18:40:08.000Z" },
+    { id: "codex_lb:7d", usedPct: 1739 / 15120 * 100, resetAt: "2026-12-27T13:55:38.000Z" },
+  ]);
+  payload = { limits: [{ limit_type: "credits", limit_window: "5h", max_value: 450, current_value: 450, remaining_value: 0, reset_at: "2026-12-21T18:40:08Z" }] };
+  const limited = await read(gateway, agent("codex"), "codex", at, launch, "usage", undefined, trusted);
+  assert.equal(limited.status, "limited");
+  assert.equal(limited.windows?.[0]?.usedPct, 100);
+  assert.equal((await read(gateway, agent("codex"), "codex", at, launch, "usage", undefined, undefined)).auth, "api");
+  assert.notEqual((await read(gateway, agent("codex", "another-model"), "codex", at, launch, "usage", undefined, trusted)).identity, identity.identity);
+});
+
+test("a trusted gateway without readable usage or key still follows the notice", async () => {
+  let fetches = 0;
+  const snapshot = (baseUrl: string, envKey = "CODEX_LB_API_KEY") => async () => ({
+    account: { account: { type: "chatgpt" } },
+    config: { config: { model_provider: "custom", model_providers: { custom: { base_url: baseUrl, env_key: envKey } } } },
+    authStatus: { authMethod: "chatgpt" },
+  });
+  const launch = captureLaunch({ env: {} });
+  const generic = createSubscriptionReader({ codex: snapshot("https://gateway.example/api"), fetch: async () => { fetches++; throw new Error("must not fetch"); } });
+  const trusted = { claude: [], codex: ["https://gateway.example/api"] };
+  const check = await generic(api(), agent("codex"), "codex", at, launch, "usage", undefined, trusted);
+  assert.equal(check.auth, "subscription");
+  assert.equal(check.status, "ready");
+  assert.equal(check.trustedGateway, "https://gateway.example/api");
+  assert.equal(check.windows, undefined);
+  assert.equal(fetches, 0);
+  const failing = createSubscriptionReader({ codex: snapshot("http://codex-lb:2455/backend-api/codex"), fetch: async () => { fetches++; return new Response("unavailable", { status: 503 }); } });
+  const fallback = await failing(api({ codex: { env: { CODEX_LB_API_KEY: "fixture-key" } } }), agent("codex"), "codex", at, launch, "usage", undefined, { claude: [], codex: ["http://codex-lb:2455/backend-api/codex"] });
+  assert.equal(fallback.auth, "subscription");
+  assert.equal(fallback.status, "ready");
+  assert.equal(fallback.windows, undefined);
+  const noKey = createSubscriptionReader({ codex: snapshot("http://codex-lb:2455/backend-api/codex"), fetch: async () => { fetches++; throw new Error("must not fetch without a key"); } });
+  assert.equal((await noKey(api(), agent("codex"), "codex", at, launch, "usage", undefined, { claude: [], codex: ["http://codex-lb:2455/backend-api/codex"] })).status, "ready");
+  assert.equal(fetches, 1);
+});

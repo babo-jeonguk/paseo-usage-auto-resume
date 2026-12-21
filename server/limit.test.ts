@@ -17,6 +17,15 @@ test("Codex usage-limit failure carries a relative reset", () => {
   assert.deepEqual(stop, { resetAt: new Date("2026-10-06T05:10:00.000Z") });
 });
 
+test("gateway rate-limit wording is detected with its retry delay", () => {
+  const stop = detectLimitStop(
+    latestPromptEvidence(completed, [prompt, { type: "assistant_message", text: "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later. (retry after 58m40s)" }]),
+    observedAt,
+  );
+  assert.deepEqual(stop, { resetAt: new Date("2026-10-06T03:58:40.000Z") });
+  assert.equal(parseResetAt("This request would exceed your account's rate limit.", observedAt), null);
+});
+
 test("Codex wall-clock reset is the next such local time", () => {
   // Verbatim Codex CLI rollout error.
   const stop = detectLimitStop(

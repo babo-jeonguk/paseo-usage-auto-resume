@@ -1,5 +1,5 @@
 import { subscriptionModel, type PaseoAgent, type PaseoApi } from "./paseo-types";
-import type { UsageSource } from "../shared/settings";
+import type { TrustedGateways, UsageSource } from "../shared/settings";
 import { providerLaunch } from "./provider-config";
 import { createOpenCodeUsageReader } from "./opencode-usage";
 import { unknownCheck, type SubscriptionCheck } from "./quota";
@@ -11,8 +11,10 @@ import { apiCheck, type NativeRequest } from "./native-check";
 
 export type SubscriptionReader = (
   api: Pick<PaseoApi, "config">, agent: PaseoAgent, source: UsageSource, at: Date, launch?: LaunchContext,
-  mode?: "identity" | "usage", tokens?: LaunchTokens,
+  mode?: "identity" | "usage", tokens?: LaunchTokens, trustedGateways?: TrustedGateways,
 ) => Promise<SubscriptionCheck>;
+
+export { codexLbUsage } from "./trusted-gateway";
 
 /** Uses native status and read-only endpoints; never requests model turns or token refresh. */
 export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): SubscriptionReader {
@@ -20,7 +22,7 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
   const checkClaude = createClaudeCheck(deps);
   const readOpenCodeUsage = createOpenCodeUsageReader({ fetch: deps.fetch });
 
-  return async (api, agent, source, at, launch, mode = "usage", tokens) => {
+  return async (api, agent, source, at, launch, mode = "usage", tokens, trustedGateways) => {
     try {
       const { config } = await api.config.get();
       const runtime = providerLaunch(config, agent.provider);
@@ -52,7 +54,7 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
           // command arguments are ambiguous.
           if (command.length !== 1) return unknownCheck();
           const binary = command[0]!;
-          const request: NativeRequest = { binary, options, model, at, mode };
+          const request: NativeRequest = { binary, options, model, at, mode, trustedGateways };
           if (source === "codex") return await checkCodex(request);
           return await checkClaude(request);
         }

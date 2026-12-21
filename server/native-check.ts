@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { TrustedGateways } from "../shared/settings";
 import { isExhausted, type QuotaWindow, type SubscriptionCheck } from "./quota";
 import { throwIfConnectionClosed } from "./connection";
 import { record, timedRead } from "./usage-read";
@@ -10,6 +11,7 @@ export type NativeRequest = {
   model: string | undefined;
   at: Date;
   mode: CheckMode;
+  trustedGateways?: TrustedGateways;
 };
 export type NativeCheck = (request: NativeRequest) => Promise<SubscriptionCheck>;
 

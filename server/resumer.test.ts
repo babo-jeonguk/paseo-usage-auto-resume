@@ -5536,3 +5536,21 @@ test("an archived snapshot invalidates an API result before the archive hook arr
   await resumer.forget("a1");
   assert.deepEqual(await recorded(), ["a1 canceled/archived"]);
 });
+
+test("a trusted gateway stop receives the current gateway list and binds its route", async () => {
+  const trustedGateways = { claude: [], codex: ["https://gateway.example"] };
+  const seen: Array<{ mode: string | undefined; trusted: unknown }> = [];
+  const { api, resumer } = await setup({ g1: { provider: "codex" } }, {
+    readSettings: async () => ({ ...DEFAULT_PROVIDER_SETTINGS, trustedGateways }),
+    readSubscription: async (_api, _agent, _source, _at, _launch, mode, _tokens, trusted) => {
+      seen.push({ mode, trusted });
+      return mode === "identity"
+        ? { auth: "subscription", status: "unknown", identity: "route-a", trustedGateway: "https://gateway.example" }
+        : { auth: "subscription", status: "ready", identity: "route-a", trustedGateway: "https://gateway.example" };
+    },
+  });
+  await resumer.onTurnEnded(turnEnded("g1", "codex", failed(CODEX_LIMIT)), api);
+  const [job] = await store.list();
+  assert.equal(job?.identity, "route-a");
+  assert.deepEqual(seen, [{ mode: "identity", trusted: trustedGateways }]);
+});

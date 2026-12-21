@@ -8,6 +8,7 @@ import {
   type NativeCheck,
 } from "./native-check";
 import { READ_TIMEOUT_MS, finiteNumber, record } from "./usage-read";
+import { codexLbUsage, codexLbUsageUrl, trustedGatewayIdentity, trustedGatewayUrl } from "./trusted-gateway";
 
 /** Codex auth methods that name an access token rather than a saved ChatGPT login. */
 const ACCESS_TOKEN_METHODS = ["personalAccessToken", "agentIdentity"];
@@ -117,18 +118,39 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
   const { json } = nativeHttp(deps.fetch ?? fetch);
 
   const checkCodex: NativeCheck = async (request) => {
-    const { binary, options, model, mode } = request;
+    const { binary, options, model, mode, trustedGateways } = request;
     const env = options.env;
     // Codex's app-server reports the credential it uses; only the base URL is invisible to it.
     if (env.OPENAI_BASE_URL) return apiCheck();
     if (env.CODEX_ACCESS_TOKEN === PLACEHOLDER) return unknownCheck();
     const snapshot = await codex(binary, [], options);
+    const resolved = record(record(snapshot.config).config);
+    const providerName = string(resolved.model_provider) ?? "openai";
+    const configured = record(record(resolved.model_providers)[providerName]);
+    const gateway = trustedGatewayUrl(trustedGateways, "codex", string(configured.base_url));
+    if (gateway) {
+      if (!model) return unknownCheck();
+      const identity = trustedGatewayIdentity("codex", gateway, model);
+      if (mode === "identity") return { auth: "subscription", status: "unknown", identity, trustedGateway: gateway };
+      const usageUrl = codexLbUsageUrl(gateway);
+      const envKey = string(configured.env_key);
+      const key = envKey ? string(env[envKey]) : undefined;
+      if (usageUrl && key && key !== PLACEHOLDER) {
+        try {
+          const usage = await json(usageUrl, { Authorization: `Bearer ${key}`, Accept: "application/json" });
+          const check = codexLbUsage(usage, identity, model);
+          if (check.windows?.length) return { ...check, trustedGateway: gateway };
+        } catch {
+          // A gateway without readable usage still follows its limit notice below.
+        }
+      }
+      return { auth: "subscription", status: "ready", identity, trustedGateway: gateway };
+    }
     const method = record(snapshot.authStatus).authMethod;
     if (method === "apikey") return apiCheck();
     if (method !== "chatgpt" && !ACCESS_TOKEN_METHODS.includes(method as string)) return unknownCheck();
     const accountRead = record(snapshot.account), account = record(accountRead.account);
     if (account.type !== "chatgpt") return account.type ? apiCheck() : unknownCheck();
-    const resolved = record(record(snapshot.config).config);
     if ((resolved.model_provider ?? "openai") !== "openai") return apiCheck();
     const provider = record(record(resolved.model_providers).openai);
     if (provider.env_key || provider.experimental_bearer_token || provider.auth || provider.base_url ||
