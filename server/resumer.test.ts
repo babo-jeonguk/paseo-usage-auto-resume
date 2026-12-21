@@ -881,6 +881,18 @@ test("an initially empty tail can reveal the next prompt during the account chec
   assert.deepEqual(await store.list(), []);
 });
 
+test("a matching prompt gaining its turn ID during inspection confirms a standalone failure", async () => {
+  const prompt = recordedPrompt(EARLY_ROW);
+  const { api, resumer } = await setup({ a1: { provider: "codex" } }, {
+    readSubscription: async () => {
+      rowTurns.set(prompt, "turn-1");
+      return { auth: "subscription", status: "ready", identity: "account" };
+    },
+  });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [prompt]), api);
+  assert.equal((await store.list())[0]?.resetAt, "2026-10-06T05:00:00.000Z");
+});
+
 test("a prompt the timeline recorded after the stop cancels at the due time though the agent's message time lags", async () => {
   // Paseo 0.19.0 and 0.19.1 save the prompt's timeline row first; a crash before the agent record
   // is saved again leaves its lastUserMessageAt at the stop's prompt.
