@@ -156,6 +156,17 @@ test("Codex distinguishes usage exhaustion from ambiguous rate limits and retry 
   } }, [], observedAt), null);
 });
 
+test("structured failures use stated renewals and ignore diagnostic timestamps", () => {
+  const reset = (message: string) => detectLimitStop({ kind: "failed", error: {
+    code: "usageLimitExceeded", message,
+  } }, [], observedAt);
+  assert.deepEqual(reset("Request logged at 2026-10-06T07:00:00Z"), { resetAt: null });
+  assert.deepEqual(reset("Retry in 1 hour. Retry in 2 hours."), { resetAt: null });
+  assert.deepEqual(reset("Retry in 1 hour 30 minutes. Request logged at 2026-10-06T07:00:00Z"),
+    { resetAt: new Date("2026-10-06T04:30:00Z") });
+  assert.deepEqual(reset("Try again at Oct 9th, 2026 4:13 AM."), { resetAt: new Date(2026, 9, 9, 4, 13) });
+});
+
 test("explicit rate-limit failure codes work without matching provider wording", () => {
   for (const code of ["rate_limit", "rate_limit_exceeded", "rate_limit_error", "usage_limit_reached", "usage_limit_exceeded", "usageLimitExceeded"]) {
     assert.deepEqual(detectLimitStop({ kind: "failed", error: { code, message: "Request rejected" } }, [prompt], observedAt), { resetAt: null });

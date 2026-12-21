@@ -84,15 +84,7 @@ function resetFromTurn({ entries, turnId }: EndedTurn, observedAt: Date): Date |
   const otherTurnIndex = turn.findLastIndex((entry) => entry.item.type !== "plugin" && entry.turnId !== turnId);
   texts.push(closingAssistantText(turn.slice(otherTurnIndex + 1).map(({ item }) => item)));
 
-  let reset: Date | null = null;
-  for (const text of texts) {
-    if (!isLimitNotice(text)) continue;
-    const candidate = parseResetAt(text, observedAt);
-    if (!candidate || !Number.isFinite(candidate.getTime())) continue;
-    if (reset && candidate.getTime() !== reset.getTime()) return null;
-    reset = candidate;
-  }
-  return reset;
+  return statedRenewal(texts.filter(isLimitNotice), observedAt) ?? null;
 }
 
 /** Detects a turn stopped by a usage/rate limit. Canceled turns and ordinary failures are null. */
@@ -116,8 +108,9 @@ export function detectLimitStop(
     // Provider codes are more authoritative than wording or notice length. Billing and
     // context errors still take precedence over generic provider rate-limit classification.
     if (NOT_A_LIMIT.some((pattern) => pattern.test(outcome.error.message))) return null;
-    const resetAt = parseResetAt(outcome.error.message, observedAt);
-    return { resetAt: resetAt ?? (endedTurn ? resetFromTurn(endedTurn, observedAt) : null) };
+    const resetAt = statedRenewal([outcome.error.message], observedAt);
+    if (resetAt === undefined && endedTurn) return { resetAt: resetFromTurn(endedTurn, observedAt) };
+    return { resetAt: resetAt ?? null };
   }
   const matched = texts.filter(isLimitNotice);
   if (matched.length === 0) return null;
@@ -150,6 +143,54 @@ const UNIT_MS: Record<string, number> = {
 
 const UNIT = "(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|[smh])";
 
+const ISO_INSTANT = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})\b/i;
+const CLOCK_TIME = /(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b(?:\s*\(([^)]+)\))?/i;
+const STATED_ISO_INSTANT = new RegExp("^" + ISO_INSTANT.source, "i");
+const STATED_CLOCK_TIME = new RegExp("^" + CLOCK_TIME.source, "i");
+const CLOCK_RESET = new RegExp(/(?:resets?|renews?|try again|available again)(?:\s+(?:at|after|until))?\s+/.source + CLOCK_TIME.source, "i");
+
+/** Missing is undefined so a conflicting final error (null) cannot fall back to a timeline notice. */
+function statedRenewal(texts: readonly string[], observedAt: Date): Date | null | undefined {
+  let reset: Date | undefined;
+  for (const text of texts) {
+    for (const candidate of renewalTimes(text, observedAt)) {
+      if (!Number.isFinite(candidate.getTime())) continue;
+      if (reset && candidate.getTime() !== reset.getTime()) return null;
+      reset = candidate;
+    }
+  }
+  return reset;
+}
+
+function* renewalTimes(text: string, observedAt: Date): Generator<Date> {
+  for (const [, value] of text.matchAll(/\bClaude AI usage limit reached\|(\d{10,13})\b/gi)) {
+    yield epochInstant(Number(value));
+  }
+  for (const marker of text.matchAll(/\b(?:try again|resets?|retry|available again|renews?)\b(?:\s*:\s*|\s+)/gi)) {
+    const following = text.slice(marker.index + marker[0].length);
+    const relative = /^(?:in|after)\s+/i.exec(following);
+    const duration = relative && durationResetAt(following.slice(relative[0].length), observedAt);
+    if (duration) {
+      yield duration;
+      continue;
+    }
+    const value = following.replace(/^(?:at|on|after|until)\s+/i, "");
+    const iso = STATED_ISO_INSTANT.exec(value);
+    if (iso) {
+      yield new Date(iso[0]);
+      continue;
+    }
+    const clock = STATED_CLOCK_TIME.exec(value);
+    if (clock) {
+      const time = clockInstant(clock, observedAt);
+      if (time) yield time;
+      continue;
+    }
+    const dated = /^[a-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*|\s+)\d{4}(?:\s+\d{1,2}:\d{2}\s*[ap]m)?\b/i.exec(value);
+    if (dated) yield datedInstant(dated[0]);
+  }
+}
+
 /** Extracts the renewal instant from a limit notice. */
 export function parseResetAt(text: string, observedAt: Date): Date | null {
   return epochResetAt(text) ?? relativeResetAt(text, observedAt) ?? absoluteResetAt(text, observedAt);
@@ -158,18 +199,23 @@ export function parseResetAt(text: string, observedAt: Date): Date | null {
 /** Claude's legacy `Claude AI usage limit reached|1759300000`. */
 function epochResetAt(text: string): Date | null {
   const epoch = /\|(\d{10,13})\b/.exec(text);
-  if (!epoch) return null;
-  const value = Number(epoch[1]);
+  return epoch ? epochInstant(Number(epoch[1])) : null;
+}
+
+function epochInstant(value: number): Date {
   return new Date(value < 1e12 ? value * 1_000 : value);
 }
 
 function relativeResetAt(text: string, observedAt: Date): Date | null {
   const marker = /(?:try again|resets?|retry|available again|renews?)\s+(?:in|after)\s+/i.exec(text);
-  if (!marker) return null;
+  return marker ? durationResetAt(text.slice(marker.index + marker[0].length), observedAt) : null;
+}
+
+function durationResetAt(text: string, observedAt: Date): Date | null {
   // Only the duration right after the marker ("2 hours 13 minutes", "6h53m44s"); later digits,
   // such as a request ID, are not part of it.
   const duration = new RegExp(`^(?:\\s*(?:,|and)?\\s*\\d+(?:\\.\\d+)?\\s*${UNIT}(?![a-z]))+`, "i").exec(
-    text.slice(marker.index + marker[0].length),
+    text,
   );
   if (!duration) return null;
   const units = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*${UNIT}`, "gi");
@@ -181,7 +227,7 @@ function relativeResetAt(text: string, observedAt: Date): Date | null {
 }
 
 function absoluteResetAt(text: string, observedAt: Date): Date | null {
-  const iso = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})\b/i.exec(text);
+  const iso = ISO_INSTANT.exec(text);
   if (iso) {
     const parsed = new Date(iso[0]);
     if (!Number.isNaN(parsed.getTime())) return parsed;
@@ -190,20 +236,21 @@ function absoluteResetAt(text: string, observedAt: Date): Date | null {
   if (clock) return clock;
   // Codex weekly: "try again at Oct 9th, 2026 4:13 AM". Date.parse rejects ordinal suffixes.
   const dated = /(?:resets?|renews?|try again|available again)(?:\s+(?:at|on|after))?\s+([^\n.(]{4,80})/i.exec(text);
-  if (dated) {
-    const parsedMs = Date.parse(dated[1]!.trim().replace(/(\d)(?:st|nd|rd|th)\b/gi, "$1"));
-    if (!Number.isNaN(parsedMs) && parsedMs > observedAt.getTime()) return new Date(parsedMs);
-  }
-  return null;
+  const instant = dated && datedInstant(dated[1]!);
+  return instant && instant.getTime() > observedAt.getTime() ? instant : null;
+}
+
+function datedInstant(text: string): Date {
+  return new Date(Date.parse(text.trim().replace(/(\d)(?:st|nd|rd|th)\b/gi, "$1")));
 }
 
 /** "resets 3pm (Asia/Seoul)", "try again at 6:03 AM": the next such wall-clock time. */
 function clockResetAt(text: string, observedAt: Date): Date | null {
-  const clock =
-    /(?:resets?|renews?|try again|available again)(?:\s+(?:at|after|until))?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b(?:\s*\(([^)]+)\))?/i.exec(
-      text,
-    );
-  if (!clock) return null;
+  const clock = CLOCK_RESET.exec(text);
+  return clock ? clockInstant(clock, observedAt) : null;
+}
+
+function clockInstant(clock: RegExpExecArray, observedAt: Date): Date | null {
   let hour = Number(clock[1]) % 12;
   if (clock[3]!.toLowerCase() === "pm") hour += 12;
   const minute = Number(clock[2] ?? 0);
