@@ -1080,6 +1080,28 @@ for (const observation of ["stable", "initial only", "final only", "older second
   });
 }
 
+test("an older second snapshot cannot restore pending priority over a newer prompt's overload", async () => {
+  const marker = "2026-10-06T02:59:00.000Z";
+  let armed = false;
+  const { api, agents, resumer } = await setup({ a1: { provider: "claude" } }, {
+    readResumeSettings: async () => labs,
+    duringTimelineRead: async () => {
+      if (armed) agents.set("a1", { provider: "claude" });
+    },
+  });
+  const original = await seedTurnRow("pending");
+  agents.set("a1", { provider: "claude", lastUserMessageAt: marker });
+  armed = true;
+  await resumer.onTurnEnded(turnEnded("a1", "claude", failed("API Error: 529 Overloaded"), [
+    inTurn("turn-1", recordedPrompt(marker)),
+  ]), api);
+  const [next] = await store.list();
+  assert.equal(next?.kind, "overload");
+  assert.notEqual(next.id, original.id);
+  assert.equal(next.baseline, marker);
+  assert.deepEqual(await recorded(), ["a1 canceled/new_message"]);
+});
+
 test("a message arriving while checking Labs outranks a recovered finish", async () => {
   const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: CLAUDE_LIMIT }];
   let inspected = false;
