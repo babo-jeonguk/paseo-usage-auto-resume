@@ -1045,6 +1045,40 @@ test("a legacy subagent's provisional limit can settle as a finish without inspe
   assert.deepEqual(await recorded(), ["a1 canceled/turn_finished"]);
 });
 
+test("a message arriving while checking Labs outranks a recovered finish", async () => {
+  const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: CLAUDE_LIMIT }];
+  let inspected = false;
+  const { api, resumer, agents } = await setup({ a1: { provider: "claude" } }, {
+    readSubscription: async () => {
+      inspected = true;
+      rows.push(inTurn("turn-1", { type: "assistant_message", text: "Done" }));
+      return { auth: "subscription", status: "ready", identity: "account" };
+    },
+    readResumeSettings: async () => {
+      if (inspected) agents.set("a1", { provider: "claude", lastUserMessageAt: "2026-10-06T03:01:00.000Z" });
+      return labs;
+    },
+  });
+  await seedTurnRow("pending");
+  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(await recorded(), ["a1 canceled/new_message"]);
+});
+
+test("a background stop excluded from planning can still clear a sent record on confirmed completion", async () => {
+  const rows: AgentTimelineItem[] = [{ type: "assistant_message", text: CLAUDE_LIMIT }];
+  const { api, resumer } = await setup({ a1: { provider: "claude", background: true } }, {
+    readSubscription: async () => {
+      rows.push(inTurn("turn-1", { type: "assistant_message", text: "Done" }));
+      return { auth: "subscription", status: "ready", identity: "account" };
+    },
+  });
+  await seedTurnRow("sent");
+  await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(await recorded(), []);
+});
+
 for (const unreadable of [false, true]) {
   test(`new turn IDs replace the untagged reset even if the final refresh fails (unreadable: ${unreadable})`, async () => {
     let inspected = false;
