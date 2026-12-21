@@ -190,11 +190,14 @@ export const switched = (current: ResumeJob, enabled: boolean): ResumeJob => ({ 
 export const noted = (current: ResumeJob, note: string): ResumeJob => ({ ...current, note: note || undefined });
 
 /** Claimed for sending: a crash from here on drops it rather than sending twice. */
-export const claimed = (current: ResumeJob, identity?: string, launch?: ResumeJob["launch"]): ResumeJob =>
-  ({ ...current, identity, launch: launch ?? current.launch, waiting: undefined, state: "sending" });
+export const claimed = (current: ResumeJob, identity?: string, launch?: ResumeJob["launch"], claimId?: string): ResumeJob =>
+  ({ ...current, ...(claimId ? { claimId } : {}), identity, launch: launch ?? current.launch, waiting: undefined, state: "sending" });
 
 /** Sent: the record stays until a turn finishes; what the user set for this continue is gone with it. */
-export const sent = (current: ResumeJob): ResumeJob => ({ ...current, state: "sent", note: undefined, userChosenTime: undefined });
+export const sent = (current: ResumeJob): ResumeJob => {
+  const { claimId: _claimId, ...rest } = current;
+  return { ...rest, state: "sent", note: undefined, userChosenTime: undefined };
+};
 
 /** A final capacity failure: pending jobs win, otherwise reserve the next bounded stage, which neither advances nor restarts the limit retry sequence. */
 export function replanOverload(current: ResumeJob | null, stop: Omit<Stop, "plan">, random: () => number): Replan {
