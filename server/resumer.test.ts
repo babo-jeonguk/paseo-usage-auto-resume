@@ -501,7 +501,8 @@ test("a turn end reads the Claude notice from the agent's latest timeline", asyn
   timelineReads.length = 0;
   await resumer.onTurnEnded(turnEnded("m1", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
 
-  assert.deepEqual(timelineReads, [{ agentId: "m1", query: { direction: "tail", limit: 20 } }]);
+  const tail = { agentId: "m1", query: { direction: "tail", limit: 20 } };
+  assert.deepEqual(timelineReads, [tail, tail], "classify the stop and check for a successor before writing");
   assert.equal((await store.list())[0]?.dueAt, "2026-10-06T06:02:00.000Z");
   clock = new Date("2026-10-06T06:02:00.000Z");
   await resumer.tick();
@@ -515,7 +516,8 @@ test("a turn end carries no timeline, so the agent's timeline read classifies it
   assert.deepEqual(Object.keys(event).sort(), ["agent", "outcome", "turnId"]);
   await resumer.onTurnEnded(event, api);
 
-  assert.deepEqual(timelineReads, [{ agentId: "m1", query: { direction: "tail", limit: 20 } }]);
+  const tail = { agentId: "m1", query: { direction: "tail", limit: 20 } };
+  assert.deepEqual(timelineReads, [tail, tail], "classify the stop and check for a successor before writing");
   assert.equal((await store.list())[0]?.dueAt, "2026-10-06T06:02:00.000Z");
 });
 
@@ -816,6 +818,62 @@ test("a newer turn visible only on the last timeline read prevents a stale write
   const { api, resumer } = await setup({ a1: { provider: "codex" } }, {
     readSubscription: async () => {
       rows.push(inTurn("turn-2", recordedPrompt("2026-10-06T02:59:00.000Z")));
+      return { auth: "subscription", status: "ready", identity: "account" };
+    },
+  });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), rows), api);
+  assert.deepEqual(await store.list(), []);
+});
+
+test("a new stop still schedules when the previous end cancels the old reservation during its read", async () => {
+  let duringRead: (() => Promise<void>) | undefined;
+  const { api, resumer, agents } = await setup({ a1: { provider: "codex" } }, {
+    duringTimelineRead: async () => {
+      const run = duringRead;
+      duringRead = undefined;
+      await run?.();
+    },
+  });
+  const rows = [inTurn("turn-1", recordedPrompt(EARLY_ROW))];
+  const previous = turnEnded("a1", "codex", failed(CODEX_LIMIT), rows);
+  await resumer.onTurnEnded(previous, api);
+  const [old] = await store.list();
+  assert.ok(old);
+  const marker = "2026-10-06T02:59:00.000Z";
+  agents.set("a1", { provider: "codex", lastUserMessageAt: marker });
+  rows.push(inTurn("turn-2", recordedPrompt(marker)));
+  duringRead = () => resumer.onTurnEnded(previous, api);
+  await resumer.onTurnEnded({ ...previous, turnId: "turn-2" }, api);
+  const [next] = await store.list();
+  assert.equal(next?.baseline, marker);
+  assert.notEqual(next?.id, old.id);
+  assert.deepEqual(await recorded(), ["a1 canceled/new_message"]);
+  await resumer.onTurnEnded(previous, api);
+  assert.deepEqual(await store.list(), [next]);
+});
+
+test("an unavailable first snapshot is distinct from an observed empty message time", async () => {
+  let fail = false;
+  const { api, resumer } = await setup({ a1: { provider: "codex" } }, {
+    duringAgentRefresh: async () => {
+      if (!fail) return;
+      fail = false;
+      throw new Error("snapshot unavailable");
+    },
+  });
+  fail = true;
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT), [
+    inTurn("turn-1", recordedPrompt(EARLY_ROW)),
+  ]), api);
+  assert.equal((await store.list())[0]?.baseline, "2026-10-06T02:00:00.000Z");
+});
+
+test("an initially empty tail can reveal the next prompt during the account check", async () => {
+  const rows: AgentTimelineItem[] = [];
+  const marker = "2026-10-06T02:59:00.000Z";
+  const { api, resumer } = await setup({ a1: { provider: "codex", lastUserMessageAt: marker } }, {
+    readSubscription: async () => {
+      rows.push(inTurn("turn-2", recordedPrompt(marker)));
       return { auth: "subscription", status: "ready", identity: "account" };
     },
   });
