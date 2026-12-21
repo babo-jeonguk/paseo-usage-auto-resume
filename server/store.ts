@@ -18,6 +18,8 @@ const JobSchema = z.object({
    * again, new when a reservation replaces it. Rows saved before it existed get one on reading.
    */
   id: z.string().optional(),
+  /** Internal owner of a send in progress; absent on pending, sent and legacy rows. */
+  claimId: z.string().optional().catch(undefined),
   agentId: z.string(),
   provider: z.string(),
   /** Reset instant (minute precision) the job waits for; null while it is unknown. */
