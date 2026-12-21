@@ -16,6 +16,10 @@ export interface LiveTurnView {
   identified: boolean;
   /** A newer turn or later prompt follows this turn in the tail. */
   stale: boolean;
+  /** A nonblank provider row of the exact hooked turn is present in this tail. */
+  present: boolean;
+  /** A provider row precedes that first exact row, so the turn is not clipped at the tail boundary. */
+  preceded: boolean;
   /** This turn's provider items after its latest prompt, and only those that may supply notices. */
   items: AgentTimelineItem[];
   /** The closing assistant text of this turn's final output, or empty when it is not final. */
@@ -38,12 +42,12 @@ export function liveTurnView(entries: readonly AgentTimelineEntry[], turnId: str
   if (!identified) {
     const promptIndex = providerRows.findLastIndex(({ item }) => item.type === "user_message");
     const items = providerRows.slice(promptIndex + 1).map(({ item }) => item);
-    return { identified: false, stale: false, items, closing: closingAssistantText(items) };
+    return { identified: false, stale: false, present: false, preceded: false, items, closing: closingAssistantText(items) };
   }
   if (hookTurnId === null) {
     const stale = providerRows.some(({ item, turnId: rowId }) =>
       item.type === "user_message" && nonblank(rowId));
-    return { identified: true, stale, items: [], closing: "" };
+    return { identified: true, stale, present: false, preceded: false, items: [], closing: "" };
   }
   const anchor = providerRows.findIndex((entry) => rowTurn(entry) === hookTurnId);
   let stale = false;
@@ -67,7 +71,7 @@ export function liveTurnView(entries: readonly AgentTimelineEntry[], turnId: str
     .map(({ item }) => item);
   const suffixStart = providerRows.findLastIndex((entry) => rowTurn(entry) !== hookTurnId) + 1;
   const closing = closingAssistantText(providerRows.slice(suffixStart).map(({ item }) => item));
-  return { identified: true, stale, items, closing };
+  return { identified: true, stale, present: anchor !== -1, preceded: anchor > 0, items, closing };
 }
 
 /**

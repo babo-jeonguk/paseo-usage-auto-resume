@@ -1,7 +1,7 @@
 import type { AgentTimelineEntry, AgentTimelineItem, PaseoAgent, PaseoApi } from "./paseo-types";
 import type { PluginHookEvents, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
-import { ACCOUNT_CHANGED, agentGate, API_ROUTE, canceled, isLater, NEW_MESSAGE, turnAction, turnEventOf, type Cancellation, type Gate, type Outcome, type TurnEvent } from "./decisions";
+import { ACCOUNT_CHANGED, agentGate, API_ROUTE, canceled, isLater, NEW_MESSAGE, resolveLiveSettlement, turnAction, turnEventOf, type Cancellation, type Gate, type Outcome, type TurnEvent } from "./decisions";
 import { claimed, isSameJob, noted, pinned, postponed, replan, replanOverload, rescheduled, sent, switched, verified, type Pin, type Plan } from "./reservation";
 import { detectOverloadStop } from "./overload";
 import { detectLimitStop, type LimitStop } from "./limit";
@@ -37,6 +37,11 @@ interface SeenStop {
   overload?: boolean;
 }
 
+/** The provisional stop seen before turn IDs settled the live evidence. */
+type ProvisionalStop =
+  | { kind: "limit" }
+  | { kind: "overload"; source: UsageSource | null };
+
 /** The reservation and agent seen before a turn end's async reads, pinned for its whole handling. */
 interface TurnState {
   turnId: string | null;
@@ -46,9 +51,19 @@ interface TurnState {
   identified: boolean;
   outcome: TurnEnded["outcome"];
   observedAt: Date;
-  stop: LimitStop | null;
-  overloaded: boolean;
+  provisional: ProvisionalStop | null;
 }
+
+/** One final live-tail and agent observation, already resolved when turn IDs changed the evidence. */
+interface FinalTurnObservation {
+  agent: PaseoAgent | null;
+  unreadable: boolean;
+  stale: boolean;
+  decision: ReturnType<typeof resolveLiveSettlement> | null;
+}
+
+const eligibleAgent = (agent: PaseoAgent | null, provider: string): agent is PaseoAgent =>
+  !!agent && !agent.archivedAt && agent.provider === provider;
 
 const activeTurnId = (agent: PaseoAgent | null): string | null => {
   const turnId = agent?.activeTurn?.turnId;
@@ -274,6 +289,7 @@ export function createResumer(options: {
       }
       let stop = null;
       let overloaded = false;
+      let overloadSource: UsageSource | null = null;
       let notificationOnly = false;
       let view: LiveTurnView | null = null;
       if (outcome.kind !== "canceled") {
@@ -284,12 +300,19 @@ export function createResumer(options: {
         if (!notificationOnly) {
           const timeline = itemsOf(entries);
           stop = detectLimitStop(outcome, timeline, observedAt, view ?? undefined);
-          if (!stop) overloaded = await isOverloadStop(api, event, timeline, view);
+          if (!stop) {
+            const overloadCheck = await isOverloadStop(api, event, timeline, view);
+            overloaded = overloadCheck.overloaded;
+            overloadSource = overloadCheck.source;
+          }
         }
       }
       const kind = notificationOnly ? "notification-only" : turnEventOf(outcome.kind, !!stop, overloaded);
       const { provider } = event.agent;
       const seen = stop || overloaded ? { provider, resetAt: stop?.resetAt ?? null, at: observedAt, overload: overloaded } : undefined;
+      const provisional: ProvisionalStop | null = stop
+        ? { kind: "limit" }
+        : overloaded ? { kind: "overload", source: overloadSource } : null;
       const turn: TurnState = {
         turnId: event.turnId ?? null,
         seenRow,
@@ -297,10 +320,9 @@ export function createResumer(options: {
         identified: view?.identified ?? false,
         outcome,
         observedAt,
-        stop,
-        overloaded,
+        provisional,
       };
-      await onTurn(api, event.agent.id, provider, kind, seen, { subagent, seenRow, initialAgent, view, turn });
+      await onTurn(api, event.agent.id, provider, kind, seen, { subagent, initialAgent, view, turn });
     } catch (error) {
       // A daemon stopping mid-turn decides nothing here; the same turn may be seen after a restart.
       if (isConnectionClosed(error)) return log("turn end stopped: the daemon connection closed");
@@ -312,17 +334,22 @@ export function createResumer(options: {
    * Overload is read on top of the turn event Labs off would see, so anything it cannot read
    * leaves that event: a finished turn still cancels and clears as without Labs.
    */
-  async function isOverloadStop(api: ResumerApi, event: TurnEnded, timeline: readonly AgentTimelineItem[], view: LiveTurnView | null): Promise<boolean> {
+  async function isOverloadStop(
+    api: ResumerApi,
+    event: TurnEnded,
+    timeline: readonly AgentTimelineItem[],
+    view: LiveTurnView | null,
+  ): Promise<{ overloaded: boolean; source: UsageSource | null }> {
     try {
-      if (!(await overloadRetry())) return false;
-      const source = cliFor((await api.config.get()).config, event.agent.provider);
-      return !!source && detectOverloadStop(event.outcome, timeline, source, view?.closing);
+      if (!(await overloadRetry())) return { overloaded: false, source: null };
+      const source = cliFor((await api.config.get()).config, event.agent.provider) ?? null;
+      return { overloaded: !!source && detectOverloadStop(event.outcome, timeline, source, view?.closing), source };
     } catch (error) {
       // An unreadable switch or CLI leaves the event Labs off would see; a closed connection
       // says nothing about it, so it stops the turn end instead.
       throwIfConnectionClosed(error);
       console.error(`[usage-auto-resume] could not check ${event.agent.id} for an overload`, String(error));
-      return false;
+      return { overloaded: false, source: null };
     }
   }
 
@@ -353,7 +380,6 @@ export function createResumer(options: {
     stop: SeenStop | undefined,
     options: {
       subagent: boolean;
-      seenRow: ResumeJob | null;
       initialAgent: PaseoAgent | null;
       view: LiveTurnView | null;
       turn: TurnState;
@@ -361,7 +387,7 @@ export function createResumer(options: {
   ): Promise<void> {
     const state = options.turn;
     const { initialAgent, view } = options;
-    const row = options.seenRow;
+    const row = state.seenRow;
     // The timeline read is async; a canceled turn has no tail to read. Read the agent again after
     // a tail read to see a marker or active turn that changed meanwhile.
     const agent = view ? await loadAgentAtTurn(api, agentId) : initialAgent;
@@ -372,29 +398,142 @@ export function createResumer(options: {
     const markerAdvanced = state.initialMarker !== undefined && isLater(agent?.lastUserMessageAt, state.initialMarker);
     const stale = !!view?.stale || activeConflict || markerAdvanced;
     if (stale) {
-      await retireNewer(agentId, state.seenRow, agent?.lastUserMessageAt ?? state.initialMarker ?? null);
+      const marker = agent?.lastUserMessageAt ?? state.initialMarker ?? null;
+      if (row?.state === "pending" && isLater(marker, row.baseline)) {
+        await retireNewer(agentId, row, marker);
+      }
       return;
     }
-    const action = turnAction(row, agent, event, provider);
-    // A reservation that replaced the one read, or was planned again with a newer baseline, is not this event's.
-    const stillSeen = (current: ResumeJob | null, stateName: ResumeJob["state"]) =>
-      !!current && !!row && current.id === row.id && current.state === stateName && current.baseline === row.baseline;
-    if (action.cancel) {
-      if (action.cancel.reason === "new_message") {
-        await retireNewer(agentId, state.seenRow, agent?.lastUserMessageAt ?? null);
-      } else {
-        await retire(agentId, (current) => stillSeen(current, "pending"), action.cancel);
-      }
-    }
-    // A continue already sent was reported when it went, so it is cleared quietly.
-    if (action.clearSent) await store.update(agentId, (current) => (stillSeen(current, "sent") ? null : undefined));
+    const action = await applyOrdinaryAction(agentId, row, agent, event, provider);
+    const settleRecovered = async () => {
+      if (action.cancel?.reason === "new_message") return;
+      await settleAttributionOnly(api, agentId, provider, state);
+    };
     // A subagent is planned by its parent: a legacy row above is settled, but nothing new is made.
     // The hook knows this even when the refreshed snapshot omits the labels.
-    if (options.subagent || (agent && isSubagent(agent))) return;
-    if (!action.schedules || !agent || !stop) return;
+    if (options.subagent || (agent && isSubagent(agent))) {
+      await settleRecovered();
+      return;
+    }
+    if (!action.schedules || !agent || !stop) {
+      await settleRecovered();
+      return;
+    }
     const settings = await readSettings();
     const source = settings && (await resumableSource(api, agent.provider, settings));
-    if (source) await schedule(api, agent, source, stop, { onlyIfNone: false, turn: state });
+    if (source) {
+      await schedule(api, agent, source, stop, { onlyIfNone: false, turn: state, fallback: settleRecovered });
+      return;
+    }
+    await settleRecovered();
+  }
+
+  /** Whether a stored row is still the exact reservation a turn event saw. */
+  const pinMatches = (current: ResumeJob | null, row: ResumeJob | null, stateName: ResumeJob["state"]) =>
+    !!current && !!row && current.id === row.id && current.state === stateName && current.baseline === row.baseline;
+
+  /** Shared settlement of a turn event's cancel or quiet sent clear against its pinned row. */
+  async function applyOrdinaryAction(
+    agentId: string,
+    row: ResumeJob | null,
+    agent: PaseoAgent | null,
+    event: TurnEvent,
+    provider: string,
+  ) {
+    const action = turnAction(row, agent, event, provider);
+    if (action.cancel) {
+      if (action.cancel.reason === "new_message") {
+        await retireNewer(agentId, row, agent?.lastUserMessageAt ?? null);
+      } else {
+        await retire(agentId, (current) => pinMatches(current, row, "pending"), action.cancel);
+      }
+    }
+    if (action.clearSent) await store.update(agentId, (current) => (pinMatches(current, row, "sent") ? null : undefined));
+    return action;
+  }
+
+  /** Existing CLI/Labs facts for evaluating overload evidence without account or usage reads. */
+  async function settlementOverloadSource(
+    api: ResumerApi,
+    provider: string,
+    provisional: ProvisionalStop,
+    baseSource: UsageSource | null,
+  ): Promise<UsageSource | null> {
+    if (provisional.kind === "overload") return provisional.source ?? baseSource;
+    if (!(await overloadRetry())) return null;
+    if (baseSource) return baseSource;
+    try {
+      return cliFor((await api.config.get()).config, provider) ?? null;
+    } catch (error) {
+      throwIfConnectionClosed(error);
+      return null;
+    }
+  }
+
+  /**
+   * One final bounded-tail read, Labs/CLI facts before the final agent refresh, then guards and
+   * scoped resolution. Nothing external is read between that refresh and the pinned settlement.
+   */
+  async function observeFinalTurn(
+    api: ResumerApi,
+    agentId: string,
+    provider: string,
+    source: UsageSource | null,
+    turn: TurnState,
+  ): Promise<FinalTurnObservation> {
+    const entries = await timelineTail(api, agentId);
+    const finalView = liveTurnView(entries, turn.turnId);
+    const lostIds = turn.identified && !finalView.identified;
+    const tailStale = finalView.stale || lostIds;
+    const transition = !turn.identified && finalView.identified && !!turn.provisional;
+    const overloadSource = transition && !tailStale && turn.provisional
+      ? await settlementOverloadSource(api, provider, turn.provisional, source)
+      : null;
+    const refreshed = await refreshAgent(api, agentId);
+    const latest = refreshed.agent;
+    if (turn.initialMarker === undefined && latest) {
+      turn.initialMarker = latest.lastUserMessageAt ?? null;
+    }
+    const markerAdvanced = turn.initialMarker !== undefined &&
+      isLater(latest?.lastUserMessageAt, turn.initialMarker);
+    if (markerAdvanced) await retireNewer(agentId, turn.seenRow, latest?.lastUserMessageAt ?? null);
+    const stale = tailStale || activeTurnConflicts(latest, turn.turnId) || markerAdvanced;
+    const decision = transition && !stale && turn.provisional
+      ? resolveLiveSettlement({
+          outcome: turn.outcome, observedAt: turn.observedAt, entries, view: finalView,
+          turnId: turn.turnId, provisional: turn.provisional.kind, overloadSource,
+        })
+      : null;
+    return { agent: latest, unreadable: refreshed.unreadable, stale, decision };
+  }
+
+  /** Applies a resolved ordinary finish to the pinned row, once the current agent is readable and eligible. */
+  async function settleFinalOrdinary(
+    agentId: string,
+    provider: string,
+    turn: TurnState,
+    observation: FinalTurnObservation,
+  ): Promise<void> {
+    if (observation.decision?.kind !== "ordinary" || observation.decision.outcome !== "finished") return;
+    if (observation.unreadable || !eligibleAgent(observation.agent, provider)) return;
+    await applyOrdinaryAction(agentId, turn.seenRow, observation.agent, "finished", provider);
+  }
+
+  /**
+   * Narrow attribution-only read for an initially untagged completed stop that could settle a
+   * pinned pending or sent row, when the path never reached the scheduled admission gate.
+   */
+  async function settleAttributionOnly(
+    api: ResumerApi,
+    agentId: string,
+    provider: string,
+    turn: TurnState,
+  ): Promise<void> {
+    if (!turn.provisional || turn.outcome.kind !== "completed" || turn.identified) return;
+    const row = turn.seenRow;
+    if (!row || (row.state !== "pending" && row.state !== "sent")) return;
+    const observation = await observeFinalTurn(api, agentId, provider, null, turn);
+    if (!observation.stale) await settleFinalOrdinary(agentId, provider, turn, observation);
   }
 
   /**
@@ -409,12 +548,18 @@ export function createResumer(options: {
     agent: PaseoAgent,
     source: UsageSource,
     seen: SeenStop,
-    options: { onlyIfNone: boolean; turn?: TurnState },
+    options: { onlyIfNone: boolean; turn?: TurnState; fallback?: () => Promise<void> },
   ): Promise<void> {
-    // Only a parent agent's stops are resumed; a subagent's reservation is never planned.
-    if (isSubagent(agent) || agent.provider !== seen.provider) return;
     const { resetAt: stated, at: observedAt, overload } = seen;
-    if (overload && !(await overloadRetry())) return;
+    // Only a parent agent's stops are resumed; a subagent's reservation is never planned.
+    if (isSubagent(agent) || agent.provider !== seen.provider) {
+      await options.fallback?.();
+      return;
+    }
+    if (overload && !(await overloadRetry())) {
+      await options.fallback?.();
+      return;
+    }
     const previous = (await store.list()).find((job) => job.agentId === agent.id);
     // A missed stop is planned unless a reservation is still waiting or being sent; after a sent
     // continue it counts as one more.
@@ -440,11 +585,20 @@ export function createResumer(options: {
       return;
     }
     const settings = await readSettings();
-    if (!settings || !isProviderOn(agent.provider, settings)) return;
+    if (!settings || !isProviderOn(agent.provider, settings)) {
+      await options.fallback?.();
+      return;
+    }
     // A background agent is resumed only when the user turns that on.
     const background = await isBackground(api, agent);
-    if (background && !settings.resumeBackground) return;
-    if (overload && !(await overloadRetry())) return;
+    if (background && !settings.resumeBackground) {
+      await options.fallback?.();
+      return;
+    }
+    if (overload && !(await overloadRetry())) {
+      await options.fallback?.();
+      return;
+    }
     const gate = await admitAtMutation(api, agent.id, seen.provider, source, options.turn);
     if (!gate.allowed) return;
     const resetAt = gate.stop ? gate.stop.resetAt : stated;
@@ -501,7 +655,7 @@ export function createResumer(options: {
   /**
    * Rechecks the bounded tail for every live stop, refreshes the agent at the mutation, and
    * refuses a stale turn while still retiring a seen pending row for a strictly newer marker.
-   * An untagged stop that gains turn IDs is revalidated against its scoped view.
+   * An untagged stop that gains turn IDs is resolved against its scoped view.
    */
   async function admitAtMutation(
     api: ResumerApi,
@@ -510,42 +664,29 @@ export function createResumer(options: {
     source: UsageSource,
     turn?: TurnState,
   ): Promise<{ allowed: boolean; stop?: LimitStop }> {
-    let tailStale = false;
-    let revalidatedStop: LimitStop | undefined;
-    if (turn) {
-      const entries = await timelineTail(api, agentId);
-      const finalView = liveTurnView(entries, turn.turnId);
-      // Retained IDs are required only when the initial tail had them. An initially untagged
-      // timeline notice cannot be borrowed once identified foreign output contradicts it.
-      const lostIds = turn.identified && !finalView.identified;
-      const matchesTurn = !!turn.turnId?.trim() && entries.some(({ item, turnId: rowId }) =>
-        item.type !== "plugin" && rowId === turn.turnId);
-      const foreignContradiction = !turn.identified && finalView.identified && !matchesTurn;
-      let invalidEvidence = false;
-      if (!turn.identified && finalView.identified && matchesTurn && !finalView.stale) {
-        if (turn.stop) {
-          const revalidated = detectLimitStop(turn.outcome, itemsOf(entries), turn.observedAt, finalView);
-          if (!revalidated) invalidEvidence = true;
-          else revalidatedStop = revalidated;
-        } else if (turn.overloaded) {
-          invalidEvidence = !detectOverloadStop(turn.outcome, [], source, finalView.closing);
-        }
+    const admitObserved = (
+      observed: { agent: PaseoAgent | null; unreadable: boolean },
+      allowUnreadable: boolean,
+      stop?: LimitStop,
+    ): { allowed: boolean; stop?: LimitStop } => {
+      if (observed.unreadable) return stop ? { allowed: allowUnreadable, stop } : { allowed: allowUnreadable };
+      if (!eligibleAgent(observed.agent, provider)) return { allowed: false };
+      return stop ? { allowed: true, stop } : { allowed: true };
+    };
+    if (!turn) return admitObserved(await refreshAgent(api, agentId), true);
+    const observation = await observeFinalTurn(api, agentId, provider, source, turn);
+    if (observation.stale) return { allowed: false };
+    if (observation.decision) {
+      const decision = observation.decision;
+      if (decision.kind === "ignore") return { allowed: false };
+      if (decision.kind === "confirmedLimit") {
+        return admitObserved(observation, !turn.identified, { resetAt: decision.resetAt });
       }
-      tailStale = finalView.stale || lostIds || foreignContradiction || invalidEvidence;
+      if (decision.kind === "confirmedOverload") return admitObserved(observation, !turn.identified);
+      await settleFinalOrdinary(agentId, provider, turn, observation);
+      return { allowed: false };
     }
-    const refreshed = await refreshAgent(api, agentId);
-    const latest = refreshed.agent;
-    if (turn) {
-      const stale = tailStale || activeTurnConflicts(latest, turn.turnId) ||
-        (turn.initialMarker !== undefined && isLater(latest?.lastUserMessageAt, turn.initialMarker));
-      if (stale) {
-        await retireNewer(agentId, turn.seenRow, latest?.lastUserMessageAt ?? turn.initialMarker ?? null);
-        return { allowed: false };
-      }
-    }
-    if (refreshed.unreadable) return { allowed: !turn?.identified, stop: revalidatedStop };
-    if (!latest || latest.archivedAt || latest.provider !== provider) return { allowed: false };
-    return { allowed: true, stop: revalidatedStop };
+    return admitObserved(observation, !turn.identified);
   }
 
   /** A pending row seen by this event is retired for a marker newer than its stored baseline, once. */
