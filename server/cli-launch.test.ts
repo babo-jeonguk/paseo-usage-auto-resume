@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
-import { cliHome, cliLaunch, runCli, spawnCli, stopProcessTree, UnsafeShimError } from "./cli-launch";
+import { cliHome, cliLaunch, runCli, talkToCli, UnsafeShimError } from "./cli-launch";
 
 const files = (...paths: string[]) => (path: string) => paths.map((entry) => entry.toLowerCase()).includes(path.toLowerCase());
 const windowsEnv = { Path: "C:\\Windows\\system32;C:\\npm\\prefix;C:\\Users\\me\\.local\\bin", PATHEXT: ".COM;.EXE;.BAT;.CMD", ComSpec: "C:\\Windows\\system32\\cmd.exe" };
@@ -89,10 +89,60 @@ test("a CLI that hangs or floods its output is stopped and reported", async () =
   await assert.rejects(runCli(flood.command, flood.args, runOptions), /too large/);
 });
 
-test("outside Windows a CLI is stopped at once, without waiting out the grace period", async () => {
-  const child = spawnCli(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { cwd: tmpdir(), env: process.env });
-  const started = Date.now();
-  await stopProcessTree(child, { graceMs: 5_000, platform: "linux" });
-  await new Promise((resolve) => child.once("exit", resolve));
-  assert.ok(Date.now() - started < 2_000);
+/** A CLI that answers one JSON line at a time; `body` sees each parsed line as `frame`, and it exits with its input. */
+const server = (body: string, start = "") => node(`
+  const write = (text) => process.stdout.write(text);
+  ${start}
+  require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => { const frame = JSON.parse(line); ${body} });
+`);
+const talk = <T extends object>(cli: { command: string; args: string[] }, onFrame: (frame: Record<string, unknown>, send: (frame: unknown) => void) => T | undefined, options = {}) =>
+  talkToCli(cli.command, cli.args, { ...runOptions, ...options }, { step: 1 }, onFrame);
+
+test("a CLI dialogue answers frame by frame and ends with the first result, whatever still comes", async () => {
+  // Lines arrive split and joined, among ones that are no JSON object; the CLI never exits on its own before its input closes.
+  const cli = server(`
+    if (frame.step === 1) { write('warming up\\n[1]\\n\\n{"step":'); setTimeout(() => write('2}\\n'), 50); }
+    if (frame.step === 3) write('{"step":4}\\n{"step":5}\\n');
+  `);
+  const seen: unknown[] = [];
+  const result = await talk(cli, (frame, send) => {
+    seen.push(frame);
+    if (frame.step === 2) send({ step: 3 });
+    return frame.step === 4 ? { done: true } : undefined;
+  });
+  assert.deepEqual(result, { done: true });
+  assert.deepEqual(seen, [{ step: 2 }, { step: 4 }]);
+});
+
+test("a CLI dialogue that cannot finish says why", async () => {
+  const never = () => undefined;
+  // What it wrote without ending the line is not an answer.
+  await assert.rejects(talk(server("write('{\"step\":2}'); process.exit(0);"), () => ({})), { message: "Status closed" });
+  await assert.rejects(talk({ command: "usage-auto-resume-no-such-cli", args: [] }, never), { message: /^Status (unavailable|input closed)$/ });
+  await assert.rejects(talk(server(""), never, { timeoutMs: 300 }), { message: "Status timeout" });
+  await assert.rejects(talk(server("write('{\"step\":2}\\n');"), () => { throw new Error("Unsupported status"); }), { message: "Unsupported status" });
+});
+
+test("a CLI dialogue's output limit counts bytes, and output past it is not read", async () => {
+  // Two writes split one character; the limit counts its bytes, not its length.
+  const line = `{"text":"é"}\n`, size = Buffer.byteLength(line);
+  const cli = server(`const bytes = Buffer.from(${JSON.stringify(line)}); process.stdout.write(bytes.subarray(0, 10)); setTimeout(() => process.stdout.write(bytes.subarray(10)), 50);`);
+  assert.deepEqual(await talk(cli, (frame) => frame, { maxBytes: size }), { text: "é" });
+  await assert.rejects(talk(cli, (frame) => frame, { maxBytes: size - 1 }), { message: "Status too large" });
+  // A whole line that fits is not taken from a write that goes past the limit.
+  let seen = 0;
+  const excess = server(`write('{"step":2}\\n' + "x".repeat(100));`);
+  await assert.rejects(talk(excess, (frame) => { seen += 1; return frame; }, { maxBytes: 50 }), { message: "Status too large" });
+  assert.equal(seen, 0);
+});
+
+test("a CLI dialogue stops its CLI, at once outside Windows, before it answers", async () => {
+  // Kept alive past its input closing, as a server that is still working would be, but not for good if nothing stops it.
+  const cli = server(`write(JSON.stringify({ pid: process.pid }) + "\\n");`, "setTimeout(() => process.exit(), 20_000);");
+  let started = 0;
+  const { pid } = await talk(cli, (frame) => { started = Date.now(); return frame; }) as { pid: number };
+  if (process.platform !== "win32") assert.ok(Date.now() - started < 1_900, "no grace period where a shim cannot leave a tree behind");
+  const running = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  for (const until = Date.now() + 5_000; running() && Date.now() < until;) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(running(), false);
 });

@@ -21,7 +21,7 @@ export interface CliOptions {
  * On Windows a status server is given this long to exit after its input closes, so its shim tree
  * winds down as a whole before anything is ended by force.
  */
-export const CLI_STOP_GRACE_MS = 2_000;
+const CLI_STOP_GRACE_MS = 2_000;
 
 const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
 
@@ -85,8 +85,10 @@ export function cliLaunch(
   };
 }
 
+type StartedCli = ChildProcessByStdio<Writable, Readable, null>;
+
 /** Starts a provider CLI with piped input and output, however it is installed. */
-export function spawnCli(command: string, args: string[], options: CliOptions): ChildProcessByStdio<Writable, Readable, null> {
+function spawnCli(command: string, args: string[], options: CliOptions): StartedCli {
   const launch = cliLaunch(command, args, options);
   return spawn(launch.file, launch.args, {
     cwd: options.cwd, env: options.env, windowsVerbatimArguments: launch.windowsVerbatimArguments,
@@ -94,30 +96,96 @@ export function spawnCli(command: string, args: string[], options: CliOptions): 
   });
 }
 
+type BoundedCli = CliOptions & { timeoutMs: number; maxBytes: number };
+
+/** What sets one kind of CLI run apart; the rest of its lifetime is `superviseCli`'s. */
+interface CliRun<T> {
+  timedOut: string;
+  tooLarge: string;
+  /** It runs until its input closes, so every end closes that and stops it; otherwise only a failure does. */
+  serves: boolean;
+  /** Decides when the run ends, and returns what takes each chunk of its output. */
+  drive(child: StartedCli, end: (result: T) => void, fail: (error: unknown) => void): (chunk: string) => void;
+}
+
+/**
+ * Starts a CLI and sees it through: the first end counts, whether a result, a failure, the time
+ * limit or the output limit, and a CLI that has to be stopped is stopped before the caller hears.
+ */
+function superviseCli<T>(command: string, args: string[], options: BoundedCli, run: CliRun<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const child = spawnCli(command, args, options);
+    let bytes = 0, settled = false;
+    const settle = (answer: () => void, stop: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!stop) { answer(); return; }
+      if (run.serves) child.stdin.end();
+      void stopProcessTree(child, run.serves ? CLI_STOP_GRACE_MS : 0).then(answer);
+    };
+    const fail = (error: unknown) => settle(() => reject(error), true);
+    const timer = setTimeout(() => fail(new Error(run.timedOut)), options.timeoutMs);
+    const take = run.drive(child, (result) => settle(() => resolve(result), run.serves), fail);
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      if (settled) return;
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > options.maxBytes) fail(new Error(run.tooLarge));
+      else take(chunk);
+    });
+  });
+}
+
 /**
  * Runs a CLI to completion and returns its output. A timeout or oversized output ends the whole
  * process tree before the call fails.
  */
-export function runCli(command: string, args: string[], options: CliOptions & { timeoutMs: number; maxBytes: number }): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawnCli(command, args, options);
-    let output = "", bytes = 0, settled = false;
-    const settle = (error: Error | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (!error) { resolve(output); return; }
-      void stopProcessTree(child).then(() => reject(error));
-    };
-    const timer = setTimeout(() => settle(new Error("CLI timed out")), options.timeoutMs);
-    child.stdin.end();
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      bytes += Buffer.byteLength(chunk);
-      if (bytes > options.maxBytes) settle(new Error("CLI output too large"));
-      else output += chunk;
-    });
-    child.on("error", (error) => settle(error));
-    child.on("close", (code) => settle(code === 0 ? null : new Error(`CLI exited with ${code}`)));
+export function runCli(command: string, args: string[], options: BoundedCli): Promise<string> {
+  return superviseCli<string>(command, args, options, {
+    timedOut: "CLI timed out", tooLarge: "CLI output too large", serves: false,
+    drive(child, end, fail) {
+      let output = "";
+      child.stdin.end();
+      child.on("error", fail);
+      child.on("close", (code) => { if (code === 0) end(output); else fail(new Error(`CLI exited with ${code}`)); });
+      return (chunk) => { output += chunk; };
+    },
+  });
+}
+
+/**
+ * Talks to a CLI that answers in JSON lines, such as a status server: sends `first`, then hands
+ * each JSON object it writes to `onFrame`, which may send more, until that returns a result or
+ * throws. The CLI is stopped before the call ends either way.
+ */
+export function talkToCli<T extends object>(
+  command: string, args: string[], options: BoundedCli,
+  first: unknown,
+  onFrame: (frame: Record<string, unknown>, send: (frame: unknown) => void) => T | undefined,
+): Promise<T> {
+  return superviseCli<T>(command, args, options, {
+    timedOut: "Status timeout", tooLarge: "Status too large", serves: true,
+    drive(child, end, fail) {
+      let buffer = "";
+      const send = (frame: unknown) => { child.stdin.write(JSON.stringify(frame) + "\n"); };
+      child.on("error", () => fail(new Error("Status unavailable")));
+      child.stdin.on("error", () => fail(new Error("Status input closed")));
+      child.on("exit", () => fail(new Error("Status closed")));
+      try { send(first); } catch (error) { fail(error); }
+      return (chunk) => {
+        buffer += chunk;
+        for (let at; (at = buffer.indexOf("\n")) >= 0;) {
+          const line = buffer.slice(0, at);
+          buffer = buffer.slice(at + 1);
+          let frame: unknown;
+          try { frame = JSON.parse(line); } catch { continue; }
+          if (!frame || typeof frame !== "object" || Array.isArray(frame)) continue;
+          let result: T | undefined;
+          try { result = onFrame(frame as Record<string, unknown>, send); } catch (error) { fail(error); return; }
+          if (result) { end(result); return; }
+        }
+      };
+    },
   });
 }
 
@@ -128,15 +196,12 @@ const exited = (child: ChildProcess) => child.exitCode !== null || child.signalC
  * and killing cmd.exe alone leaves them running, so the CLI first gets up to `graceMs` to exit on
  * its own and is then ended with its whole tree. Elsewhere it is ended at once, as before.
  */
-export async function stopProcessTree(
-  child: ChildProcess,
-  options: { graceMs?: number; platform?: NodeJS.Platform } = {},
-): Promise<void> {
-  const windows = (options.platform ?? process.platform) === "win32";
+async function stopProcessTree(child: ChildProcess, graceMs: number): Promise<void> {
+  const windows = process.platform === "win32";
   // cmd.exe exits only after the shim and the CLI it waits on have exited.
-  if (windows && options.graceMs && !exited(child)) {
+  if (windows && graceMs && !exited(child)) {
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, options.graceMs);
+      const timer = setTimeout(resolve, graceMs);
       child.once("exit", () => { clearTimeout(timer); resolve(); });
     });
   }
