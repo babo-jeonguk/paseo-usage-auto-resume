@@ -106,10 +106,18 @@ test("a result keeps what was recorded and takes its title and place from the ag
 test("a provider without a readable, nonblank label in Paseo leaves the row without one", async () => {
   for (const labels of [() => [], () => [{ provider: "codex" }], () => [{ provider: "codex", label: "  " }], () => { throw new Error("daemon busy"); }]) {
     const w = world({ jobs: [job("a1")], entries: [entry("a1")], agents: { a1: () => ({}) }, labels });
-    for (const row of [...await w.scheduled(), ...await w.history()]) {
-      assert.equal(row.provider, "codex");
-      assert.equal("providerLabel" in row, false);
+    for (const rows of [await w.scheduled(), await w.history()]) {
+      assert.deepEqual(rows.map((row) => [row.agentId, row.provider, "providerLabel" in row]), [["a1", "codex", false]]);
     }
+  }
+});
+
+test("each request names providers as Paseo does then, also in a result whose agent is gone", async () => {
+  let label = "Codex Work";
+  const w = world({ jobs: [job("a1")], entries: [entry("gone", { title: "Kept title" })], agents: { a1: () => ({}) }, labels: () => [{ provider: "codex", label }] });
+  for (label of ["Codex Work", "Codex Home"]) {
+    assert.deepEqual((await w.scheduled()).map((row) => row.providerLabel), [label]);
+    assert.deepEqual((await w.history()).map((row) => [row.provider, row.providerLabel, row.title, row.workspaceId]), [["codex", label, "Kept title", null]]);
   }
 });
 
