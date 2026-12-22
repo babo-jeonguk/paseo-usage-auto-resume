@@ -1,13 +1,10 @@
-import type { PluginHookEvents } from "@getpaseo/plugin/server";
+import type { PluginHookEvents, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import type { UsageSource } from "../shared/settings";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
-import {
-  isLater, NEW_MESSAGE, resolveLiveSettlement, turnAction, turnEventOf,
-  type LiveSettlementDecision, type TurnAction, type TurnEvent,
-} from "./decisions";
+import { isLater, NEW_MESSAGE, turnAction, type TurnAction, type TurnEvent } from "./decisions";
 import { detectLimitStop, type LimitStop } from "./limit";
 import { detectOverloadStop } from "./overload";
-import type { AgentTimelineItem, PaseoAgent, ResumerApi } from "./paseo-types";
+import type { AgentTimelineEntry, PaseoAgent, ResumerApi } from "./paseo-types";
 import { cliFor } from "./providers";
 import type { TurnSeen } from "./reservation";
 import { agentOrNull, paseoResumeReads, type AgentRead } from "./resume-reads";
@@ -15,7 +12,7 @@ import { eligibleFor, type AtWrite, type Observation, type SessionFreshness } fr
 import type { StoredReservations } from "./stored-reservations";
 import type { ResumeJob } from "./store";
 import { isSubagent } from "./subagent";
-import { isNotificationOnlyTurn, liveTurnView, type LiveTurnView } from "./timeline";
+import { isNotificationOnlyTurn, liveTurnView } from "./timeline";
 
 type TurnEnded = PluginHookEvents["agent.turn.after"];
 
@@ -60,14 +57,36 @@ export interface LiveTurns {
   ended(event: TurnEnded, api: ResumerApi): Promise<void>;
 }
 
-type ProvisionalStop =
-  | { kind: "limit" }
-  | { kind: "overload"; source: UsageSource | null };
+/** A stop the first judgment saw, which the late one confirms or overturns. */
+type StopVerdict =
+  | { kind: "limit"; resetAt: Date | null }
+  | { kind: "overload"; source: UsageSource };
+
+/** A turn's end: the table's event for an ordinary outcome, or the stop it saw. */
+type EndVerdict =
+  | { kind: "finished" | "failed" | "stopped" | "notification-only" }
+  | StopVerdict;
+
+interface TailEvidence {
+  identified: boolean;
+  stale: boolean;
+  present: boolean;
+  /** The turn's start and its whole closing message are in the tail. */
+  wholeFinish: boolean;
+  /** The verdict, or, when only overload evidence is left to weigh, how it reads with a CLI, or with null when Labs or the CLI rules an overload out. */
+  judge(): EndVerdict | ((source: UsageSource | null) => EndVerdict);
+}
+
+type SettlementDecision =
+  | { kind: "block" }
+  | { kind: "finished" }
+  | { kind: "limit"; resetAt: Date | null }
+  | { kind: "overload" };
 
 interface FinalEvidence {
   read: AgentRead;
   stale: boolean;
-  decision: LiveSettlementDecision | null;
+  decision: SettlementDecision | null;
 }
 
 interface Markers {
@@ -89,7 +108,7 @@ interface TurnContext {
   readonly observedAt: Date;
   readonly seenRow: ResumeJob | null;
   readonly identified: boolean;
-  readonly provisional: ProvisionalStop | null;
+  readonly provisional: StopVerdict | null;
   readonly markers: Markers;
   readonly overloadRetry: () => Promise<boolean | null>;
   readonly observation: Observation;
@@ -168,26 +187,57 @@ function createMarkers(
 }
 
 /**
+ * The tail's evidence and judgment of one ended turn, built once from the entries it is given.
+ * Pure: no reads, clock, log or await. `judge` holds the order for both judgments: only a
+ * notification, then a limit, then overload. Overload comes back as a function because its Labs
+ * and CLI reads belong to the caller, and the two judgments make them at different times.
+ */
+function tailEvidence(
+  outcome: PluginTurnOutcome,
+  entries: readonly AgentTimelineEntry[],
+  turnId: string | null,
+  observedAt: Date,
+): TailEvidence {
+  const view = liveTurnView(entries, turnId);
+  return {
+    identified: view.identified,
+    stale: view.stale,
+    present: view.present,
+    wholeFinish: view.preceded && view.closing.trim() !== "",
+    judge() {
+      if (outcome.kind === "completed" && isNotificationOnlyTurn(entries, turnId)) return { kind: "notification-only" };
+      const limit = detectLimitStop(outcome, view.items, observedAt, view);
+      if (limit) return { kind: "limit", resetAt: limit.resetAt };
+      return (source: UsageSource | null): EndVerdict => {
+        if (source && detectOverloadStop(outcome, view.items, source, view.closing)) return { kind: "overload", source };
+        if (outcome.kind === "completed") return { kind: "finished" };
+        if (outcome.kind === "failed") return { kind: "failed" };
+        return { kind: "stopped" };
+      };
+    },
+  };
+}
+
+/**
  * Overload is read on top of the turn event Labs off would see, so anything it cannot read
  * leaves that event: a finished turn still cancels and clears as without Labs.
  */
 async function overloadCheck(
   api: ResumerApi,
   event: TurnEnded,
-  timeline: readonly AgentTimelineItem[],
-  view: LiveTurnView | null,
+  judge: (source: UsageSource | null) => EndVerdict,
   overloadRetry: () => Promise<boolean | null>,
-): Promise<{ overloaded: boolean; source: UsageSource | null }> {
+): Promise<EndVerdict> {
   try {
-    if (!(await overloadRetry())) return { overloaded: false, source: null };
+    if (!(await overloadRetry())) return judge(null);
     const source = cliFor((await api.config.get()).config, event.agent.provider) ?? null;
-    return { overloaded: !!source && detectOverloadStop(event.outcome, timeline, source, view?.closing), source };
+    return judge(source);
   } catch (error) {
     // An unreadable switch or CLI leaves the event Labs off would see; a closed connection
     // says nothing about it, so it stops the turn end instead.
     throwIfConnectionClosed(error);
     console.error(`[usage-auto-resume] could not check ${event.agent.id} for an overload`, String(error));
-    return { overloaded: false, source: null };
+    return judge(null);
   }
 }
 
@@ -195,11 +245,11 @@ async function overloadCheck(
 async function settlementOverloadSource(
   api: ResumerApi,
   provider: string,
-  provisional: ProvisionalStop,
+  provisional: StopVerdict,
   baseSource: UsageSource | null,
   overloadRetry: () => Promise<boolean | null>,
 ): Promise<UsageSource | null> {
-  if (provisional.kind === "overload") return provisional.source ?? baseSource;
+  if (provisional.kind === "overload") return provisional.source;
   if (!(await overloadRetry())) return null;
   if (baseSource) return baseSource;
   try {
@@ -211,15 +261,37 @@ async function settlementOverloadSource(
 }
 
 /**
+ * Compares the final tail's verdict with a provisional stop that was initially untagged and
+ * gained turn IDs. Pure: the caller supplies the final tail, applicable CLI/Labs facts and
+ * observation time.
+ */
+function finalDecision(
+  evidence: TailEvidence,
+  provisional: StopVerdict,
+  overloadSource: UsageSource | null,
+): SettlementDecision {
+  if (evidence.stale || !evidence.identified || !evidence.present) return { kind: "block" };
+  const judged = evidence.judge();
+  const verdict = typeof judged === "function" ? judged(overloadSource) : judged;
+  if (verdict.kind === "limit") {
+    return provisional.kind === "limit" ? { kind: "limit", resetAt: verdict.resetAt } : { kind: "block" };
+  }
+  if (verdict.kind === "overload") {
+    return provisional.kind === "overload" ? { kind: "overload" } : { kind: "block" };
+  }
+  return verdict.kind === "finished" && evidence.wholeFinish ? { kind: "finished" } : { kind: "block" };
+}
+
+/**
  * One final bounded-tail read, Labs/CLI facts before the final agent refresh, then guards and
- * scoped resolution. Nothing external is read between that refresh and the pinned settlement.
+ * scoped decision. Nothing external is read between that refresh and the pinned settlement.
  */
 async function finalEvidence(context: TurnContext, baseSource: UsageSource | null): Promise<FinalEvidence> {
   const entries = await paseoResumeReads(context.api).tail(context.agentId);
-  const view = liveTurnView(entries, context.turnId);
-  const lostIds = context.identified && !view.identified;
-  const tailStale = view.stale || lostIds;
-  const transition = !context.identified && view.identified && !!context.provisional;
+  const evidence = tailEvidence(context.outcome, entries, context.turnId, context.observedAt);
+  const lostIds = context.identified && !evidence.identified;
+  const tailStale = evidence.stale || lostIds;
+  const transition = !context.identified && evidence.identified && !!context.provisional;
   const overloadSource = transition && !tailStale && context.provisional
     ? await settlementOverloadSource(context.api, context.provider, context.provisional, baseSource, context.overloadRetry)
     : null;
@@ -229,10 +301,7 @@ async function finalEvidence(context: TurnContext, baseSource: UsageSource | nul
   await context.markers.retireNewer();
   const stale = tailStale || activeTurnConflicts(latest, context.turnId) || context.markers.advanced();
   const decision = transition && !stale && context.provisional
-    ? resolveLiveSettlement({
-        outcome: context.outcome, observedAt: context.observedAt, entries, view,
-        turnId: context.turnId, provisional: context.provisional.kind, overloadSource,
-      })
+    ? finalDecision(evidence, context.provisional, overloadSource)
     : null;
   return { read, stale, decision };
 }
@@ -264,7 +333,7 @@ export function createLiveTurns(deps: {
 
   /** Applies a resolved ordinary finish to the pinned row, once the current agent is readable and eligible. */
   const settleFinalFinished = async (context: TurnContext, final: FinalEvidence): Promise<void> => {
-    if (final.decision?.kind !== "ordinary" || final.decision.outcome !== "finished") return;
+    if (final.decision?.kind !== "finished") return;
     const latest = agentOrNull(final.read);
     if (final.read.kind === "unreadable" || !eligibleFor(latest, context.provider)) return;
     await applyOrdinaryAction(context.agentId, context.markers.newer() ? null : context.seenRow, latest, "finished", context.provider);
@@ -286,8 +355,8 @@ export function createLiveTurns(deps: {
     const final = await finalEvidence(context, source);
     if (final.stale) return null;
     if (final.decision) {
-      if (final.decision.kind === "ignore") return null;
-      if (final.decision.kind === "ordinary") {
+      if (final.decision.kind === "block") return null;
+      if (final.decision.kind === "finished") {
         // An independently proven ordinary finish settles even when the session changed; stale
         // evidence can still never authorize a plan or API cleanup.
         await settleFinalFinished(context, final);
@@ -301,7 +370,7 @@ export function createLiveTurns(deps: {
       seen: { row: context.seenRow, initialMarker: context.markers.initial() },
       baseline: context.markers.baseline(),
     };
-    return final.decision?.kind === "confirmedLimit"
+    return final.decision?.kind === "limit"
       ? { ...permit, confirmed: { resetAt: final.decision.resetAt } }
       : permit;
   };
@@ -338,44 +407,40 @@ export function createLiveTurns(deps: {
         latestMarker = initialMarker;
       }
     }
-    let stop: LimitStop | null = null;
-    let overloaded = false;
-    let overloadSource: UsageSource | null = null;
-    let notificationOnly = false;
-    let view: LiveTurnView | null = null;
-    if (outcome.kind !== "canceled") {
+    let verdict: EndVerdict;
+    let evidence: TailEvidence | null = null;
+    if (outcome.kind === "canceled") {
+      verdict = { kind: "stopped" };
+    } else {
       // The event carries an empty timeline, so the agent's own tail is read instead.
       const entries = await paseoResumeReads(api).tail(agentId);
-      notificationOnly = outcome.kind === "completed" && isNotificationOnlyTurn(entries, event.turnId);
-      view = liveTurnView(entries, event.turnId);
-      if (!notificationOnly) {
-        const timeline = entries.map(({ item }) => item);
-        stop = detectLimitStop(outcome, timeline, observedAt, view ?? undefined);
-        if (!stop) {
-          const overload = await overloadCheck(api, event, timeline, view, overloadRetry);
-          overloaded = overload.overloaded;
-          overloadSource = overload.source;
-        }
-      }
+      evidence = tailEvidence(outcome, entries, turnId, observedAt);
+      const judged = evidence.judge();
+      verdict = typeof judged === "function"
+        ? await overloadCheck(api, event, judged, overloadRetry)
+        : judged;
     }
-    const kind: TurnEvent = notificationOnly ? "notification-only" : turnEventOf(outcome.kind, !!stop, overloaded);
+    const provisional = verdict.kind === "limit" || verdict.kind === "overload" ? verdict : null;
+    const kind: TurnEvent = verdict.kind;
     const { provider } = event.agent;
-    const stopSeen: StopSeen | undefined = stop || overloaded
-      ? { provider, resetAt: stop?.resetAt ?? null, at: observedAt, overload: overloaded }
+    const stopSeen: StopSeen | undefined = provisional
+      ? {
+          provider,
+          resetAt: provisional.kind === "limit" ? provisional.resetAt : null,
+          at: observedAt,
+          overload: provisional.kind === "overload",
+        }
       : undefined;
-    const provisional: ProvisionalStop | null = stop
-      ? { kind: "limit" }
-      : overloaded ? { kind: "overload", source: overloadSource } : null;
     const markers = createMarkers({ seenRow, initialMarker, latestMarker }, (row, marker) =>
       rows.retire(agentId, { kind: "newer", seen: row, marker }, NEW_MESSAGE));
     const context: TurnContext = {
       api, agentId, provider, turnId, outcome, observedAt, seenRow,
-      identified: view?.identified ?? false, provisional, markers, overloadRetry, observation,
+      identified: evidence?.identified ?? false, provisional, markers, overloadRetry, observation,
     };
     // The timeline read is async; a canceled turn has no tail to read. Read the agent again after
     // a tail read to see a marker or active turn that changed meanwhile.
     let agent = initialAgent;
-    if (view) {
+    if (evidence) {
       const refreshed = await paseoResumeReads(api).agent(agentId);
       agent = agentOrNull(refreshed);
       if (refreshed.kind !== "unreadable") {
@@ -383,12 +448,12 @@ export function createLiveTurns(deps: {
         observation.bindFirst(agent);
       }
     }
-    if (view && agent) markers.repairInitial(agent.lastUserMessageAt ?? null);
+    if (evidence && agent) markers.repairInitial(agent.lastUserMessageAt ?? null);
     await markers.retireNewer();
     const newer = markers.newer();
     const activeConflict = activeTurnConflicts(initialAgent, turnId) || activeTurnConflicts(agent, turnId);
     const markerAdvanced = markers.advanced();
-    const stale = !!view?.stale || activeConflict || markerAdvanced;
+    const stale = !!evidence?.stale || activeConflict || markerAdvanced;
     if (stale) return;
     const action = await applyOrdinaryAction(agentId, newer ? null : seenRow, agent, kind, provider);
     const settleFallback = async () => {

@@ -1,11 +1,7 @@
 import type { HistoryEntry, HistoryOutcome, HistoryReason } from "../shared/rpc";
-import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
-import { subscriptionModel, type AgentTimelineEntry, type PaseoAgent } from "./paseo-types";
+import { subscriptionModel, type PaseoAgent } from "./paseo-types";
 import type { ResumeJob } from "./store";
 import type { UsageSource } from "../shared/settings";
-import { detectLimitStop } from "./limit";
-import { detectOverloadStop } from "./overload";
-import { isNotificationOnlyTurn, type LiveTurnView } from "./timeline";
 
 // What happens to a reservation, as the table in docs/behavior.md states it. These functions only
 // decide; the resumer reads the agent and the store, and writes what they return.
@@ -51,65 +47,8 @@ export const hasNewMessage = (agent: PaseoAgent, job: ResumeJob) => isLater(agen
 export const isLater = (message: string | null | undefined, baseline: string | null) =>
   message != null && (baseline === null || Date.parse(message) > Date.parse(baseline));
 
-export type ProvisionalStopKind = "limit" | "overload";
-
-export interface LiveSettlementInput {
-  outcome: PluginTurnOutcome;
-  observedAt: Date;
-  entries: readonly AgentTimelineEntry[];
-  view: LiveTurnView;
-  turnId: string | null;
-  provisional: ProvisionalStopKind;
-  /** The CLI to evaluate overload evidence with, or null when Labs or the CLI does not allow it. */
-  overloadSource: UsageSource | null;
-}
-
-export type LiveSettlementDecision =
-  | { kind: "ignore"; reason: "stale" | "unattributed" | "conflicting" | "insufficient" }
-  | { kind: "ordinary"; outcome: "finished" | "failed" | "notification-only" }
-  | { kind: "confirmedLimit"; resetAt: Date | null }
-  | { kind: "confirmedOverload" };
-
-/**
- * Resolves final live evidence for a provisional stop that was initially untagged and gained turn
- * IDs. Pure: the caller supplies the final tail, applicable CLI/Labs facts and observation time.
- */
-export function resolveLiveSettlement(input: LiveSettlementInput): LiveSettlementDecision {
-  const { view, outcome } = input;
-  if (view.stale) return { kind: "ignore", reason: "stale" };
-  if (!view.identified || !view.present) return { kind: "ignore", reason: "unattributed" };
-  if (outcome.kind === "completed" && isNotificationOnlyTurn(input.entries, input.turnId)) {
-    return { kind: "ordinary", outcome: "notification-only" };
-  }
-  const items = input.entries.map(({ item }) => item);
-  const limit = detectLimitStop(outcome, items, input.observedAt, view);
-  if (limit) {
-    return input.provisional === "limit"
-      ? { kind: "confirmedLimit", resetAt: limit.resetAt }
-      : { kind: "ignore", reason: "conflicting" };
-  }
-  const overload = input.overloadSource
-    ? detectOverloadStop(outcome, items, input.overloadSource, view.closing)
-    : false;
-  if (overload) {
-    return input.provisional === "overload"
-      ? { kind: "confirmedOverload" }
-      : { kind: "ignore", reason: "conflicting" };
-  }
-  if (outcome.kind === "completed") {
-    if (view.preceded && view.closing.trim()) return { kind: "ordinary", outcome: "finished" };
-    return { kind: "ignore", reason: "insufficient" };
-  }
-  if (outcome.kind === "failed") return { kind: "ordinary", outcome: "failed" };
-  return { kind: "ignore", reason: "insufficient" };
-}
-
 /** How a turn event reads in the table: a stop is `limit` only when a limit notice ended it. */
 export type TurnEvent = "started" | "finished" | "failed" | "stopped" | "limit" | "overload" | "notification-only";
-
-/** A turn's end, as the table reads it. */
-export const turnEventOf = (outcome: "completed" | "failed" | "canceled", limited: boolean, overloaded = false): TurnEvent =>
-  outcome === "canceled" ? "stopped" : limited ? "limit" : overloaded ? "overload" : outcome === "completed" ? "finished" : "failed";
 
 export interface TurnAction {
   /** Cancels the pending reservation with this reason. */

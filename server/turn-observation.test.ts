@@ -55,6 +55,8 @@ interface World {
   agents?: Array<Step<PaseoAgent | null>>;
   tails?: Array<Step<Rows>>;
   labs?: Step<boolean | null>;
+  /** Runs when the provider settings are read, to fail that read. */
+  cli?: () => Promise<never>;
   consider?: (offer: LiveStopOpportunity) => Promise<void>;
 }
 
@@ -74,7 +76,7 @@ async function world(t: TestContext, row: ResumeJob | null, script: World = {}) 
   const agents = [...(script.agents ?? [agent()])], tails = [...(script.tails ?? [tail("Done.")])];
   const next = <T>(steps: T[]): T => (steps.length > 1 ? steps.shift()! : steps[0]!);
   const api = {
-    config: { get: async () => { trace.push("cli"); return { config: { providers: {} } }; } },
+    config: { get: async () => { trace.push("cli"); await script.cli?.(); return { config: { providers: {} } }; } },
     agents: {
       ref: () => ({
         refresh: async () => { trace.push("agent"); const found = await take(next(agents)); return found && { agent: found, project: null }; },
@@ -228,6 +230,104 @@ test("a stop whose turn becomes known only later is judged once more by that tur
   ] as Array<[Rows, World, string]>) assert.equal((await run(final, script, first)).permits[0], null);
 });
 
+/** A turn's own warning row beside its closing message. */
+const warned = (rows: Rows, message: string, turnId?: string): Rows => [
+  ...rows, { item: { type: "notification", level: "warning", message } as unknown as AgentTimelineItem, ...(turnId ? { turnId } : {}) },
+];
+const decline = async () => {};
+
+test("a limit outranks a capacity failure of the same turn, first and late", async (t) => {
+  const failed: PluginTurnOutcome = { kind: "failed", error: { code: "overloaded_error", message: OVERLOAD } };
+  const known = await world(t, null, { labs: true, tails: [warned(tail("", "turn-1"), LIMIT, "turn-1")] });
+  await known.ended(failed);
+  assert.deepEqual([known.offers[0]!.stop.overload, known.offers[0]!.stop.resetAt], [false, LIMIT_RESET]);
+  assert.deepEqual(known.trace, [...FIRST, "tail", "agent"], "no overload evidence is needed");
+  const late = await world(t, null, { labs: true, tails: [warned(tail(""), LIMIT), warned(tail("", "turn-1"), LATER_LIMIT, "turn-1")] });
+  await late.ended(failed);
+  assert.deepEqual(late.permits[0]!.confirmed, { resetAt: LATER_RESET });
+});
+
+test("a notification turn is quiet only when the tail shows where it starts", async (t) => {
+  const clipped = await world(t, job(), { tails: [notification.slice(1)] });
+  await clipped.ended();
+  assert.deepEqual(clipped.trace, ["agent", "tail", "labs", "agent", "jobs", "history"]);
+  assert.deepEqual(await clipped.results(), ["canceled/turn_finished"]);
+});
+
+test("a late judgment reads its overload facts before the last agent read, whatever the tail then shows", async (t) => {
+  const foreign: Rows = [{ item: { type: "assistant_message", text: "Earlier" } as AgentTimelineItem, turnId: "turn-0" }];
+  const newer: Rows = [...tail(LIMIT, "turn-1"), ...tail("More", "turn-2").slice(1)];
+  const busy = agent({ activeTurn: { turnId: "turn-2" } });
+  // An admitted stop knows its CLI already; one never admitted looks it up.
+  for (const [name, final, last, asked, reads] of [
+    ["the same limit", tail(LIMIT, "turn-1"), agent(), true, ["tail", "labs", "agent"]],
+    ["another turn runs", tail(LIMIT, "turn-1"), busy, true, ["tail", "labs", "agent"]],
+    ["a later turn in the tail", newer, agent(), true, ["tail", "agent"]],
+    ["only a notification", notification, agent(), false, ["tail", "labs", "cli", "agent"]],
+    ["none of the turn's rows", foreign, agent(), false, ["tail", "labs", "cli", "agent"]],
+    ["a later turn in the tail, declined", newer, agent(), false, ["tail", "agent"]],
+  ] as Array<[string, Rows, PaseoAgent, boolean, string[]]>) {
+    const w = await world(t, job(), { labs: true, agents: [agent(), agent(), last], tails: [tail(LIMIT), final], ...(asked ? {} : { consider: decline }) });
+    await w.ended();
+    assert.deepEqual(w.trace, [...FIRST, ...reads], name);
+    assert.deepEqual([(await w.row())?.id, await w.results()], ["A", []], name);
+    if (asked) assert.equal(w.permits[0] !== null, name === "the same limit", name);
+  }
+});
+
+test("overload facts that cannot be read leave the finish Labs off would see, first and late", async (t) => {
+  const broken = () => Promise.reject(new Error("settings are busy"));
+  const said = "[usage-auto-resume] could not check a1 for an overload Error: settings are busy";
+  for (const [script, reads] of [
+    [{ labs: broken }, ["labs"]], [{ labs: true, cli: broken }, ["labs", "cli"]],
+  ] as Array<[World, string[]]>) {
+    const w = await world(t, job(), { ...script, tails: [tail(OVERLOAD, "turn-1")] });
+    await w.ended();
+    assert.deepEqual(w.trace, ["agent", "tail", ...reads, "agent", "jobs", "history"]);
+    assert.deepEqual([w.offers.length, await w.row(), await w.results()], [0, null, ["canceled/turn_finished"]]);
+    assert.equal(w.said.filter((line) => line === said).length, 1);
+  }
+  const late = await world(t, job(), { labs: true, cli: broken, consider: decline, tails: [tail(LIMIT), tail("All done.", "turn-1")] });
+  await late.ended();
+  assert.deepEqual(late.trace, [...FIRST, "tail", "labs", "cli", "agent", "jobs", "history"]);
+  assert.deepEqual([await late.row(), late.said.includes(said)], [null, false]);
+  // The switch itself failing late is no verdict at all: the turn end fails before the last agent read.
+  const failing = await world(t, job(), { labs: broken, tails: [tail(LIMIT), tail("All done.", "turn-1")] });
+  await assert.rejects(failing.ended(), /settings are busy/);
+  assert.deepEqual(failing.trace, [...FIRST, "tail", "labs"]);
+  assert.deepEqual([(await failing.row())?.id, await failing.results(), failing.said], ["A", [], []]);
+});
+
+test("a connection closed while overload facts are read ends the turn end there, first and late", async (t) => {
+  const closed = () => Promise.reject(CLOSED());
+  for (const [script, trace] of [
+    [{ labs: closed, tails: [tail("Done.")] }, ["agent", "tail", "labs"]],
+    [{ labs: true, cli: closed, tails: [tail("Done.")] }, ["agent", "tail", "labs", "cli"]],
+    [{ labs: closed, tails: [tail(LIMIT), tail("All done.", "turn-1")] }, [...FIRST, "tail", "labs"]],
+    [{ labs: true, cli: closed, consider: decline, tails: [tail(LIMIT), tail("All done.", "turn-1")] }, [...FIRST, "tail", "labs", "cli"]],
+  ] as Array<[World, string[]]>) {
+    const w = await world(t, job(), script);
+    await w.ended();
+    assert.deepEqual(w.trace, trace);
+    assert.deepEqual(w.said, ["[usage-auto-resume] turn end stopped: the daemon connection closed"]);
+    assert.equal((await w.row())!.id, "A");
+  }
+});
+
+test("a finish proven late needs the turn's start and its whole closing message; one known at first does not", async (t) => {
+  const clipped = tail("All done.", "turn-1").slice(1);
+  const whole = tail("All done.", "turn-1");
+  const broken: Rows = [...whole, { item: { type: "assistant_message", text: "?" } as AgentTimelineItem }];
+  const first = await world(t, job(), { tails: [clipped] });
+  await first.ended();
+  assert.equal(await first.row(), null);
+  for (const [name, final, kept] of [["clipped", clipped, true], ["an unknown row last", broken, true], ["whole", whole, false]] as Array<[string, Rows, boolean]>) {
+    const w = await world(t, job(), { tails: [tail(LIMIT), final] });
+    await w.ended();
+    assert.deepEqual([w.permits[0], !!(await w.row())], [null, kept], name);
+  }
+});
+
 test("a turn proven ordinary late ends its own reservation once, whatever became of the session", async (t) => {
   for (const asked of [true, false]) {
     const run = async (row: ResumeJob | null, final: Rows, last: Step<PaseoAgent | null> = agent(), during: (w: Awaited<ReturnType<typeof world>>) => void | Promise<void> = () => {}) => {
@@ -261,7 +361,6 @@ test("a turn proven ordinary late ends its own reservation once, whatever became
 });
 
 test("a declined stop is read once more only when that could settle its reservation", async (t) => {
-  const decline = async () => {};
   const tailReads = async (row: ResumeJob | null, first: Rows, outcome: PluginTurnOutcome = completed) => {
     const w = await world(t, row, { tails: [first], consider: decline });
     await w.ended(outcome);
