@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
@@ -45,4 +45,16 @@ test("a write announces a change and a no-op update does not", async () => {
 
   await store.update("a1", () => null);
   assert.equal(changes, 2);
+});
+
+test("a row saved before reservations had ids keeps one derived id until a change stores it", async () => {
+  const path = join(dir, "jobs.json");
+  await writeFile(path, JSON.stringify({ version: 1, jobs: [row("a1"), row("a2")] }));
+  const store = createJobStore(path);
+  assert.deepEqual((await store.list()).map((job) => job.id), ["a1@2026-10-06T05:02:00.000Z", "a2@2026-10-06T05:02:00.000Z"]);
+  const next = await store.update("a1", (current) => ({ ...current!, dueAt: "2026-10-06T06:00:00.000Z" }));
+  assert.equal(next?.id, "a1@2026-10-06T05:02:00.000Z");
+  const saved = JSON.parse(await readFile(path, "utf8")) as { jobs: Array<{ id: string }> };
+  assert.deepEqual(saved.jobs.map((job) => job.id), ["a2@2026-10-06T05:02:00.000Z", "a1@2026-10-06T05:02:00.000Z"], "the changed row goes last");
+  assert.match((await store.update("a3", () => row("a3")))?.id ?? "", /^[0-9a-f-]{36}$/, "a new reservation gets its own");
 });

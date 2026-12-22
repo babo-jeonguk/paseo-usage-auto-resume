@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { z } from "zod";
 import { NOTE_MAX_CHARS } from "../shared/prompt";
+import { createRowFile } from "./row-file";
 
 const JobSchema = z.object({
   /**
@@ -68,9 +68,6 @@ type StoredJob = z.infer<typeof JobSchema>;
 /** A stored reservation as read: it always has an id. */
 export type ResumeJob = StoredJob & { id: string };
 
-// Rows are checked one by one: a row this version cannot read costs only its own reservation.
-const FileSchema = z.object({ version: z.literal(1), jobs: z.array(z.unknown()) });
-
 export function defaultStorePath(): string {
   const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
   return join(home, "plugin-data", "usage-auto-resume", "jobs.json");
@@ -78,68 +75,35 @@ export function defaultStorePath(): string {
 
 /** One job per agent, persisted so a daemon or plugin restart keeps the schedule. */
 export function createJobStore(path = defaultStorePath(), onChange?: () => void) {
-  // Hooks and the tick share one process; a promise chain serializes read-modify-write.
-  let tail: Promise<unknown> = Promise.resolve();
-  const serialize = <T>(work: () => Promise<T>): Promise<T> => {
-    const next = tail.then(work, work);
-    tail = next.catch(() => undefined);
-    return next;
-  };
-  // Each problem is reported once, not on every 30-second read until the next write.
-  const reported = new Set<string>();
-  const report = (problem: string, detail?: string) => {
-    if (reported.has(problem)) return;
-    reported.add(problem);
-    console.error(`[usage-auto-resume] ${problem}`, ...(detail ? [detail] : []));
-  };
-
-  async function read(): Promise<ResumeJob[]> {
-    try {
-      const parsed = FileSchema.safeParse(JSON.parse(await readFile(path, "utf8")));
-      if (parsed.success) {
-        const jobs = parsed.data.jobs.flatMap((row) => {
-          const checked = JobSchema.safeParse(row);
-          return checked.success ? [checked.data] : [];
-        });
-        if (jobs.length < parsed.data.jobs.length) report("skipped job rows that failed validation");
-        // Stable until the first write stores it: only a write can change `dueAt`.
-        return jobs.map((job) => ({ ...job, id: job.id ?? `${job.agentId}@${job.dueAt}` }));
-      }
-      report("job file failed validation; starting empty");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        report("could not read job file; starting empty", String(error));
-      }
-    }
-    return [];
-  }
-
-  async function write(jobs: ResumeJob[]): Promise<void> {
-    await mkdir(dirname(path), { recursive: true });
-    const temp = `${path}.${randomUUID()}.tmp`;
-    await writeFile(temp, JSON.stringify({ version: 1, jobs }, null, 2), "utf8");
-    await rename(temp, path);
-  }
+  const file = createRowFile<ResumeJob>({
+    path,
+    noun: "job",
+    field: "jobs",
+    decode: (raw) => {
+      const checked = JobSchema.safeParse(raw);
+      // Stable until the first write stores it: only a write can change `dueAt`.
+      return checked.success
+        ? { ...checked.data, id: checked.data.id ?? `${checked.data.agentId}@${checked.data.dueAt}` }
+        : null;
+    },
+    onChange,
+  });
 
   return {
-    list: () => serialize(read),
+    list: () => file.list(),
     /**
      * Applies `change` to the agent's job: a job replaces it, null removes it, undefined keeps it.
      * A job without an id is a new reservation and gets one.
      */
     update: (agentId: string, change: (current: ResumeJob | null) => StoredJob | null | undefined) =>
-      serialize(async (): Promise<ResumeJob | null> => {
-        const jobs = await read();
+      file.edit((jobs) => {
         const index = jobs.findIndex((job) => job.agentId === agentId);
         const current = index === -1 ? null : jobs[index]!;
         const changed = change(current);
-        if (changed === undefined || (changed === null && current === null)) return current;
+        if (changed === undefined || (changed === null && current === null)) return { result: current };
         const next = changed && { ...changed, id: changed.id ?? randomUUID() };
         const rest = jobs.filter((job) => job.agentId !== agentId);
-        await write(next ? [...rest, next] : rest);
-        // Only a write that changed the file is announced; a no-op update is not.
-        onChange?.();
-        return next;
+        return next ? { rows: [...rest, next], result: next } : { rows: rest, result: null };
       }),
   };
 }

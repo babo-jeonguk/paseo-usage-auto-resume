@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import disk, { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
@@ -3513,6 +3513,63 @@ test("a restart leaves a send that replaced the one it found", async () => {
   };
   await createResumer({ store: raced, history, now: () => clock }).recover();
   assert.deepEqual((await store.list()).map((job) => `${job.id} ${job.state}`), ["a1-next sending"]);
+  assert.deepEqual(await recorded(), []);
+});
+
+test("a stop seen while each read of the job file is refused once gets its one reservation and costs no other", async (t) => {
+  const { api, resumer } = await setup({ a1: { provider: "codex" } });
+  await store.update("other", () => ({ ...cutOff("other"), state: "pending" as const }));
+  const read = disk.readFile;
+  let refused = 0, refuse = true;
+  const reads = t.mock.method(disk, "readFile", (...args: Parameters<typeof read>) => {
+    if (args[0] !== join(dir, "jobs.json")) return read(...args);
+    refuse = !refuse;
+    if (refuse) return read(...args);
+    refused += 1;
+    return Promise.reject(Object.assign(new Error("EBUSY: jobs.json"), { code: "EBUSY" }));
+  });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  reads.mock.restore();
+  assert.ok(refused >= 2, "the look at the reservation and the change were both refused");
+  assert.deepEqual((await store.list()).map((job) => `${job.agentId} ${job.state}`), ["other pending", "a1 pending"]);
+});
+
+test("a continue that cannot be claimed is not sent", async () => {
+  await store.update("a1", () => ({ ...cutOff("a1"), state: "pending" as const, dueAt: clock.toISOString() }));
+  const { api, sent, readSubscription } = fakePaseo(new Map([["a1", { provider: "codex" }]]));
+  const resumer = createResumer({ store: { ...store, update: () => Promise.reject(new Error("EBUSY: jobs.json")) }, history, now: () => clock, readSubscription });
+  const { errors } = await capturingConsole(() => resumer.attach(api));
+  assert.match(errors.at(-1)!.join(" "), /resume check failed for a1.*EBUSY/);
+  assert.deepEqual(sent, []);
+  assert.deepEqual((await store.list()).map((job) => job.state), ["pending"]);
+});
+
+test("a first connection that cannot read the reservations is logged, and a later check sends what is due", async () => {
+  await store.update("a1", () => ({ ...cutOff("a1"), state: "pending" as const, dueAt: clock.toISOString() }));
+  let broken = true;
+  const flaky: JobStore = { ...store, list: () => broken ? Promise.reject(new Error("EACCES: jobs.json")) : store.list() };
+  const { api, sent, readSubscription } = fakePaseo(new Map([["a1", { provider: "codex" }]]));
+  const resumer = createResumer({ store: flaky, history, now: () => clock, readSubscription });
+  const { errors } = await capturingConsole(() => resumer.attach(api));
+  assert.match(errors.at(-1)!.join(" "), /due checks failed.*EACCES/);
+  assert.deepEqual(sent, []);
+  broken = false;
+  await resumer.tick();
+  assert.equal(sent.length, 1);
+});
+
+test("a continue whose result cannot be stored is not sent again", async () => {
+  await store.update("a1", () => ({ ...cutOff("a1"), state: "pending" as const, dueAt: clock.toISOString() }));
+  const fake = fakePaseo(new Map([["a1", { provider: "codex" }]]));
+  const afterSend: JobStore = { ...store, update: (...change) => fake.sent.length ? Promise.reject(new Error("EACCES: jobs.json")) : store.update(...change) };
+  const resumer = createResumer({ store: afterSend, history, now: () => clock, readSubscription: fake.readSubscription });
+  const { errors } = await capturingConsole(async () => {
+    await resumer.attach(fake.api);
+    await resumer.tick();
+  });
+  assert.equal(fake.sent.length, 1);
+  assert.match(errors.map((line) => line.join(" ")).join("\n"), /resume check failed for a1.*EACCES/);
+  assert.deepEqual((await store.list()).map((job) => job.state), ["sending"]);
   assert.deepEqual(await recorded(), []);
 });
 
