@@ -318,9 +318,10 @@ export function claimEligible(current: ResumeJob | null, checked: ResumeJob, mod
   return current !== null && isSameJob(current, checked) && (mode === "manual" || current.enabled);
 }
 
-/** The row a winning claim started from and the claim id it wrote, held to finish that claim. */
+/** The row a winning claim started from, the row it checked, and the claim id it wrote, held to finish that claim. */
 export interface ClaimTicket {
   prior: ResumeJob;
+  checked: ResumeJob;
   claimId: string;
 }
 
@@ -328,7 +329,7 @@ export interface ClaimTicket {
  * Finishes a claim only while the stored row is still its send: `restore` returns the exact prior
  * row, `failed` removes it, and `sent` marks the current row sent. Any other row is left alone.
  */
-export function finishClaim(current: ResumeJob | null, ticket: ClaimTicket, action: "restore" | "failed" | "sent"): ResumeJob | null | undefined {
+export function finishClaim(current: ResumeJob | null, ticket: Pick<ClaimTicket, "prior" | "claimId">, action: "restore" | "failed" | "sent"): ResumeJob | null | undefined {
   if (!current || current.state !== "sending" || current.id !== ticket.prior.id || current.claimId !== ticket.claimId) return undefined;
   if (action === "restore") return ticket.prior;
   return action === "failed" ? null : sent(current);
