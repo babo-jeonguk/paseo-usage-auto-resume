@@ -2049,11 +2049,13 @@ test("startup scan keeps the message time an agent was listed with, even if its 
   });
   agents.set("c1", { provider: "codex", status: "error", lastError: CODEX_LIMIT, lastUserMessageAt: seen });
   const list = api.agents.list;
-  api.agents.list = async (query) => {
-    const page = await list(query);
-    listed = page.entries[0]!.agent;
-    return page;
-  };
+  Object.assign(api.agents, {
+    list: async (query: Parameters<typeof list>[0]) => {
+      const page = await list(query);
+      listed = page.entries[0]!.agent;
+      return page;
+    },
+  });
   await resumer.scan(api);
   assert.equal(listed?.lastUserMessageAt, later);
   assert.equal((await store.list())[0]?.baseline, seen);
