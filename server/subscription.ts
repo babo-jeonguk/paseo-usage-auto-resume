@@ -230,31 +230,34 @@ export function createSubscriptionReader(deps: {
       const env = applyLaunch({ ...process.env, ...runtime.env }, launch, tokens);
       // Status probes must not claim a running runtime proxy or inherit a parent Claude session.
       for (const key of Object.keys(env)) if (key.startsWith("RUNTIME_PROXY_") || ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_AGENT_SDK_VERSION"].includes(key)) delete env[key];
-      // OpenCode routes by its selected model and reads its own SQLite data; the API-key checks
-      // below describe the other CLIs' environments, not this one.
-      if (source === "opencode") {
-        return await readOpenCodeUsage(
-          { env },
-          { id: agent.id, model: subscriptionModel(agent), sessionId: agent.runtimeInfo?.sessionId ?? null },
-          at, mode,
-        );
+      switch (source) {
+        case "opencode":
+          // OpenCode routes by its selected model and reads its own SQLite data; the API-key checks
+          // below describe the other CLIs' environments, not this one.
+          return await readOpenCodeUsage(
+            { env },
+            { id: agent.id, model: subscriptionModel(agent), sessionId: agent.runtimeInfo?.sessionId ?? null },
+            at, mode,
+          );
+        case "antigravity":
+          // Antigravity has no quota probe or account identity. API routes are excluded here, an
+          // unreadable config waits for verification, and otherwise the notice decides.
+          if (env.GEMINI_API_KEY || env.AGY_ADC_AUTH || env.GOOGLE_GEMINI_BASE_URL) return apiCheck();
+          return { auth: "subscription", status: "ready" };
+        case "codex":
+        case "claude": {
+          const model = subscriptionModel(agent);
+          const options = { cwd: agent.cwd, env };
+          const command = runtime.command ?? [source];
+          // A configured one-command launcher can answer the same native status protocol. Arbitrary
+          // command arguments are ambiguous.
+          if (command.length !== 1) return unknownCheck();
+          const binary = command[0]!;
+          const request: NativeRequest = { binary, options, model, at, mode };
+          if (source === "codex") return await checkCodex(request);
+          return await checkClaude(request);
+        }
       }
-      // Antigravity has no quota probe or account identity. API routes are excluded here, an
-      // unreadable config waits for verification, and otherwise the notice decides.
-      if (source === "antigravity") {
-        if (env.GEMINI_API_KEY || env.AGY_ADC_AUTH || env.GOOGLE_GEMINI_BASE_URL) return apiCheck();
-        return { auth: "subscription", status: "ready" };
-      }
-      const model = subscriptionModel(agent);
-      const options = { cwd: agent.cwd, env };
-      const command = runtime.command ?? [source];
-      // A configured one-command launcher can answer the same native status protocol. Arbitrary
-      // command arguments are ambiguous.
-      if (command.length !== 1) return unknownCheck();
-      const binary = command[0]!;
-      const request: NativeRequest = { binary, options, model, at, mode };
-      if (source === "codex") return await checkCodex(request);
-      return await checkClaude(request);
     } catch (error) {
       // stderr and API bodies can contain credentials. Log neither. A closed daemon connection
       // is not an unreadable account: the caller stops instead of treating it as unknown.
@@ -278,7 +281,7 @@ function rolling(windows: QuotaWindow[], identity: string): SubscriptionCheck {
  * Credits, spending controls and the reached-limit type only say whether usage could run past a
  * window. The exact model's availability, else the 5-hour and weekly windows, decide.
  */
-export function codexUsage(usage: Record<string, unknown>, identity: string, model: string): SubscriptionCheck {
+function codexUsage(usage: Record<string, unknown>, identity: string, model: string): SubscriptionCheck {
   const specific = record(record(usage.model_usage)[model]);
   if (specific.available === true) return { auth: "subscription", status: "ready", identity, windows: [] };
   if (specific.available === false) return {
@@ -298,7 +301,7 @@ export function codexUsage(usage: Record<string, unknown>, identity: string, mod
  * rolling windows do. The workspace and user name the seat; the token does not, so rotating it
  * keeps the reservation.
  */
-export function codexRateLimits(response: unknown, accountRead: Record<string, unknown>, model: string): SubscriptionCheck {
+function codexRateLimits(response: unknown, accountRead: Record<string, unknown>, model: string): SubscriptionCheck {
   const limits = record(response);
   const accountId = string(limits.accountId), userId = string(accountRead.userId);
   const routed = string(record(accountRead.workspaceRouting).chatgptAccountId);
@@ -317,7 +320,7 @@ export function codexRateLimits(response: unknown, accountRead: Record<string, u
   return rolling(windows, identity);
 }
 
-export function claudeUsage(usage: Record<string, unknown>, identity: string, model: string): SubscriptionCheck {
+function claudeUsage(usage: Record<string, unknown>, identity: string, model: string): SubscriptionCheck {
   const windows: QuotaWindow[] = [];
   for (const [key, value] of Object.entries(usage)) {
     if (key !== "five_hour" && key !== "seven_day" && !key.startsWith("seven_day_")) continue;

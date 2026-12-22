@@ -6,12 +6,12 @@ import { afterEach, beforeEach, mock, test } from "node:test";
 import type { PaseoAgent } from "@getpaseo/client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { PluginHookEvents, PluginTurnOutcome } from "@getpaseo/plugin/server";
-import { CONTINUE_PROMPT, createResumer, type ResumerApi } from "./resumer";
+import { createResumer, type ResumerApi } from "./resumer";
 import { createJobStore, type JobStore } from "./store";
 import { pinOf } from "./test-pins";
 import { createHistoryStore, type HistoryStore } from "./history";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings } from "../shared/settings";
-import { continuePrompt } from "../shared/prompt";
+import { continuePrompt, DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { discoverProviders } from "./providers";
 import { createSubscriptionReader, type SubscriptionReader } from "./subscription";
 import { unknownCheck, type SubscriptionCheck } from "./quota";
@@ -313,7 +313,7 @@ test("Codex 5h limit: schedules reset + 2 minutes and continues the same agent",
 
   advance(MINUTE);
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "a1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "a1", text: DEFAULT_CONTINUE_PROMPT }]);
   assert.equal((await store.list())[0]?.state, "sent");
 
   await resumer.tick();
@@ -364,7 +364,7 @@ test("claude limit: continues after the reset in the notice", async () => {
   assert.equal((await store.list())[0]?.dueAt, "2026-10-06T06:02:00.000Z");
   clock = new Date("2026-10-06T06:02:00.000Z");
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "m1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "m1", text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
 test("a long answer followed by a separate Claude limit notice schedules and resumes once", async () => {
@@ -408,7 +408,7 @@ test("a later turn end whose timeline still closes on the notice behind a plugin
 
   clock = new Date("2026-10-06T06:02:00.000Z");
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "m1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "m1", text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
 function taskNotification(turnId: string): AgentTimelineItem {
@@ -436,7 +436,7 @@ test("a Claude background command notification alone leaves the original continu
 
   clock = new Date("2026-10-06T06:02:00.000Z");
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "m1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "m1", text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
 test("notification turns still check new messages and preserve a sent continue until real completion", async () => {
@@ -513,7 +513,7 @@ test("a turn end reads the Claude notice from the agent's latest timeline", asyn
   assert.equal((await store.list())[0]?.dueAt, "2026-10-06T06:02:00.000Z");
   clock = new Date("2026-10-06T06:02:00.000Z");
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "m1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "m1", text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
 test("a turn end carries no timeline, so the agent's timeline read classifies it", async () => {
@@ -1187,7 +1187,7 @@ test("a prompt Paseo rebuilt from provider history after a restart is not a new 
 
   advance(3 * 60 * MINUTE);
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "a1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "a1", text: DEFAULT_CONTINUE_PROMPT }]);
   assert.deepEqual(await recorded(), ["a1 continued"]);
 });
 
@@ -1232,7 +1232,7 @@ test("a reservation saved before stops recorded their time is decided by the age
 
   advance(3 * 60 * MINUTE);
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "a1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "a1", text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
 test("a stop planned while its timeline could not be read is not canceled by its own prompt's row", async () => {
@@ -1248,7 +1248,7 @@ test("a stop planned while its timeline could not be read is not canceled by its
 
     advance(3 * 60 * MINUTE);
     await resumer.tick();
-    assert.deepEqual(sent, [{ agentId: "a1", text: CONTINUE_PROMPT }]);
+    assert.deepEqual(sent, [{ agentId: "a1", text: DEFAULT_CONTINUE_PROMPT }]);
   } finally {
     logged.mock.restore();
   }
@@ -1985,7 +1985,7 @@ test("the schedule survives a restart and runs once a hook supplies the API", as
   assert.deepEqual(first.sent, [], "no API before a hook");
 
   await restarted.attach(first.api);
-  assert.deepEqual(first.sent, [{ agentId: "a1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(first.sent, [{ agentId: "a1", text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
 test("a continue that hits the limit again is rescheduled, a normal turn clears the job", async () => {
@@ -2044,7 +2044,7 @@ test("startup scan schedules a Codex agent that hit its limit before the plugin 
 
   clock = new Date(expected.getTime() + 2 * MINUTE);
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "c1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "c1", text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
 test("startup scan keeps the message time an agent was listed with, even if its listing changes later", async () => {
@@ -2083,7 +2083,7 @@ test("startup scan schedules a closed agent whose saved error is a limit notice"
 
   clock = new Date("2026-10-06T04:32:00.000Z");
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "c1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "c1", text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
 test("startup scan leaves closed agents without a saved limit error, and never reads their timelines", async () => {
@@ -2203,7 +2203,7 @@ test("startup scan recovers unseen limit stops in background workspaces and send
   await resumer.tick();
   await resumer.tick();
   assert.deepEqual(sent.map((message) => message.agentId).sort(), ["c1", "m1"]);
-  assert.ok(sent.every((message) => message.text === CONTINUE_PROMPT));
+  assert.ok(sent.every((message) => message.text === DEFAULT_CONTINUE_PROMPT));
 });
 
 test("startup scan does not hide unrelated discovery failures by retrying a narrower list", async () => {
@@ -2243,7 +2243,7 @@ test("a scan cut off by the daemon closing is information, and the tick after it
     assert.deepEqual(errors, [], `${closed.message} is not an error`);
     assert.equal(lines.some((line) => line.includes("startup scan stopped")), true, lines.join("\n"));
     assert.equal(lines.some((line) => line.includes("failed")), false, lines.join("\n"));
-    assert.deepEqual(sent, [{ agentId: "a1", text: CONTINUE_PROMPT }], "the tick still runs");
+    assert.deepEqual(sent, [{ agentId: "a1", text: DEFAULT_CONTINUE_PROMPT }], "the tick still runs");
   }
 });
 
@@ -2808,7 +2808,7 @@ for (const provider of ["antigravity", "better-paseo-antigravity"]) {
 
     advance(2 * MINUTE);
     await resumer.tick();
-    assert.deepEqual(sent, [{ agentId: "g1", text: CONTINUE_PROMPT }]);
+    assert.deepEqual(sent, [{ agentId: "g1", text: DEFAULT_CONTINUE_PROMPT }]);
   });
 }
 
@@ -2855,7 +2855,7 @@ test("Antigravity continues at the notice's reset without spawning agy", async (
   assert.equal(job?.waiting, undefined);
   clock = new Date("2026-10-06T05:02:00.000Z");
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "g1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "g1", text: DEFAULT_CONTINUE_PROMPT }]);
   assert.equal(spawns, 0);
 });
 
@@ -2981,7 +2981,7 @@ test("a weekly window still used up at send time postpones the continue to its r
   clock = new Date("2026-10-09T00:02:00.000Z");
   await resumer.tick();
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "m1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "m1", text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
 test("a Codex 5-hour window still used up at send time postpones the continue to its reset", async () => {
@@ -3114,7 +3114,7 @@ test("a rescheduled job continues once, at its new time", async () => {
   clock = new Date("2026-10-06T05:30:00.000Z");
   await resumer.tick();
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "a1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "a1", text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
 test("rescheduling before the reset or more than a week out is refused with the reason", async () => {
@@ -3343,7 +3343,7 @@ test("a notice's reset stays evidence while auth is unknown, and continues once 
   advance(3 * 60 * MINUTE);
   check = { auth: "subscription", status: "ready", identity: "account-model" };
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "a1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "a1", text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
 test("a reservation saved by v1.2.0 continues after upgrading once its account is verified ready", async () => {
@@ -3353,7 +3353,7 @@ test("a reservation saved by v1.2.0 continues after upgrading once its account i
     readSubscription: async () => ({ auth: "subscription", status: "ready", identity: "account-model" }),
   });
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "a1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "a1", text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
 test("a credits notice waits for the used-up window to reset, not for credits", async () => {
@@ -3366,7 +3366,7 @@ test("a credits notice waits for the used-up window to reset, not for credits", 
   clock = new Date("2026-10-06T04:02:00Z");
   check = { ...check, status: "ready", windows: [{ id: "primary_window", usedPct: 0, resetAt: "2026-10-06T09:00:00Z" }] };
   await resumer.tick();
-  assert.deepEqual(sent, [{ agentId: "a1", text: CONTINUE_PROMPT }]);
+  assert.deepEqual(sent, [{ agentId: "a1", text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
 test("a job saved while waiting for credits loads as waiting for usage", async () => {
@@ -3738,7 +3738,7 @@ test("Resume now sends before the notice's reset once the account's usage is rea
     assert.equal((await store.list())[0]?.dueAt, dueAt, provider);
 
     assert.deepEqual(await resumer.resumeNow(api, "a1", await pinOf(store, "a1", dueAt)), { result: "sent" }, provider);
-    assert.deepEqual(sent, [{ agentId: "a1", text: CONTINUE_PROMPT }], provider);
+    assert.deepEqual(sent, [{ agentId: "a1", text: DEFAULT_CONTINUE_PROMPT }], provider);
     assert.equal((await store.list())[0]?.state, "sent", provider);
     assert.equal((await recorded()).at(-1), "a1 continued (manual)", provider);
     assert.equal((await history.list())[0]?.title, "Fix login", provider);
@@ -4023,7 +4023,7 @@ test("prompt settings that cannot be read send the built-in prompt and hold noth
     await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
     clock = new Date(CODEX_DUE);
     await resumer.tick();
-    assert.deepEqual(sent, [{ agentId: "a1", text: CONTINUE_PROMPT }]);
+    assert.deepEqual(sent, [{ agentId: "a1", text: DEFAULT_CONTINUE_PROMPT }]);
     assert.equal((await store.list())[0]?.state, "sent", "no claim is left behind");
     await store.update("a1", () => null);
   }
@@ -4149,7 +4149,7 @@ test("a note saved while the agent is being checked is the one sent", async () =
     during = async () => resumer.setNote("a1", await pinOf(store, "a1"), note);
     if (mode === "tick") await resumer.tick();
     else assert.deepEqual(await resumer.resumeNow(api, "a1", await pinOf(store, "a1", CODEX_DUE)), { result: "sent" });
-    assert.deepEqual(sent.at(-1), { agentId: "a1", text: note ? withNote(note) : CONTINUE_PROMPT }, mode);
+    assert.deepEqual(sent.at(-1), { agentId: "a1", text: note ? withNote(note) : DEFAULT_CONTINUE_PROMPT }, mode);
     // Back to a waiting reservation for the next mode.
     await store.update("a1", (current) => current && { ...current, state: "pending", note: "An older note." });
   }

@@ -31,7 +31,7 @@ function instant(value: unknown): string | null {
 }
 
 /** The billing route a model selects; both halves of `provider/model` must be present. */
-export function openCodeRoute(model: string | undefined): "go" | "zen" | "other" | null {
+function openCodeRoute(model: string | undefined): "go" | "zen" | "other" | null {
   if (!model) return null;
   const slash = model.indexOf("/");
   if (slash <= 0 || slash === model.length - 1) return null;
@@ -42,14 +42,14 @@ export function openCodeRoute(model: string | undefined): "go" | "zen" | "other"
 }
 
 /** OpenCode keeps its SQLite database beside the other XDG data, or under the home by default. */
-export function openCodeDataDir(env: NodeJS.ProcessEnv): string {
+function openCodeDataDir(env: NodeJS.ProcessEnv): string {
   return env.XDG_DATA_HOME
     ? join(env.XDG_DATA_HOME, "opencode")
     : join(env.HOME || homedir(), ".local", "share", "opencode");
 }
 
 /** The three Go windows, or no evidence when any of them is missing or malformed. */
-export function goUsage(body: unknown, identity: string): SubscriptionCheck {
+function goUsage(body: unknown, identity: string): SubscriptionCheck {
   const usage = record(record(body).usage);
   const windows: QuotaWindow[] = [];
   for (const id of GO_WINDOWS) {
@@ -68,7 +68,7 @@ export function goUsage(body: unknown, identity: string): SubscriptionCheck {
 }
 
 /** A recorded free-limit failure supplies the reset; anything else is not free-limit evidence. */
-export function freeUsage(idle: unknown, at: Date): SubscriptionCheck {
+function freeUsage(idle: unknown, at: Date): SubscriptionCheck {
   const data = record(idle);
   if (data.outcome !== "failed" || !data.error || typeof data.error !== "object" || Array.isArray(data.error)) return unknownCheck();
   const error = record(data.error);

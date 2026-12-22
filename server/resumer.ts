@@ -1,4 +1,4 @@
-import { subscriptionModel, type AgentTimelineEntry, type AgentTimelineItem, type PaseoAgent, type ResumerApi } from "./paseo-types";
+import { subscriptionModel, titleOf, type AgentTimelineEntry, type AgentTimelineItem, type PaseoAgent, type ResumerApi } from "./paseo-types";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { API_ROUTE, canceled, NEW_MESSAGE, turnAction } from "./decisions";
@@ -14,20 +14,16 @@ import type { HistoryStore } from "./history";
 import type { JobStore, ResumeJob } from "./store";
 import { createSubscriptionReader, type SubscriptionReader } from "./subscription";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
-import { cliFor } from "./providers";
+import { cliFor } from "./provider-config";
 import { planFor, unknownCheck } from "./quota";
-import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
 import { agentOrNull, paseoResumeReads } from "./resume-reads";
 import { createSessionFreshness, type Observation } from "./session-freshness";
-import { createReservationLists, titleOf } from "./reservation-lists";
+import { createReservationLists } from "./reservation-lists";
 
 export type { ResumerApi } from "./paseo-types";
-
-/** Kept for callers that compare against the built-in prompt; sends go through `continuePrompt`. */
-export const CONTINUE_PROMPT = DEFAULT_CONTINUE_PROMPT;
 
 /** Startup scan looks at agents active this recently; older stops are left to the user. */
 const SCAN_WINDOW_MS = 12 * 3_600_000;
@@ -47,6 +43,18 @@ const itemsOf = (entries: readonly AgentTimelineEntry[]): AgentTimelineItem[] =>
 
 function log(message: string): void {
   console.log(`[usage-auto-resume] ${message}`);
+}
+
+/** A CLI that returns true reports a limit as the last answer of a turn that completed, so an idle agent's timeline has to be read. */
+function endsLimitedTurnAsCompleted(source: UsageSource): boolean {
+  switch (source) {
+    case "claude":
+    case "antigravity":
+      return true;
+    case "codex":
+    case "opencode":
+      return false;
+  }
 }
 
 /**
@@ -280,7 +288,7 @@ export function createResumer(options: {
       let stop = null;
       if (agent.status !== "idle" && agent.lastError) {
         stop = detectLimitStop(latestPromptEvidence({ kind: "failed", error: { message: agent.lastError } }), observedAt);
-      } else if (agent.status !== "closed" && (source === "claude" || source === "antigravity")) {
+      } else if (agent.status !== "closed" && endsLimitedTurnAsCompleted(source)) {
         stop = detectLimitStop(latestPromptEvidence({ kind: "completed" }, itemsOf(await paseoResumeReads(api).tail(agent.id))), observedAt);
       }
       if (stop) await schedule(api, agent, source, { provider: agent.provider, resetAt: stop.resetAt, at: observedAt, overload: false }, { kind: "scan", session: observation, baseline });

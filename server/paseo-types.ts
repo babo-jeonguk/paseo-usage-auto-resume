@@ -17,3 +17,6 @@ export function subscriptionModel(agent: Pick<PaseoAgent, "model" | "runtimeInfo
   const nonEmpty = (value: unknown): string | undefined => typeof value === "string" && value ? value : undefined;
   return nonEmpty(agent.runtimeInfo?.model) ?? nonEmpty(agent.model);
 }
+
+/** An agent's title, or null when it is blank. */
+export const titleOf = (agent: Pick<PaseoAgent, "title">): string | null => agent.title?.trim() || null;

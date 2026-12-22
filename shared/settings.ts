@@ -1,8 +1,8 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 
-export type UsageSource = "claude" | "codex" | "antigravity" | "opencode";
-export const USAGE_SOURCES: readonly UsageSource[] = ["claude", "codex", "antigravity", "opencode"];
+export const USAGE_SOURCES = ["claude", "codex", "antigravity", "opencode"] as const;
+export type UsageSource = (typeof USAGE_SOURCES)[number];
 
 export const ProviderSettingsSchema = z.object({
   /** Providers turned off by the user; every other Claude, Codex, Antigravity, or OpenCode provider resumes. */
