@@ -5,15 +5,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { listScheduledRpc, rescheduleRpc, resumeNowRpc, setEnabledRpc, type ScheduledJob } from "../shared/rpc";
-import { byDueAt, clockLabel, dayLabel, delayChoices, notePreview, RESUME_NOW_UNFINISHED, refusalLabel, relativeLabel, relativeSpoken, resumeNowToast, SCHEDULE_CHANGED, waitingLabel } from "./format";
+import { clockLabel, dayLabel, delayChoices, notePreview, relativeLabel, relativeSpoken, waitingLabel } from "./format";
 import { editorLocks, openEditor } from "./edit-session";
 import { NoteEditor } from "./note-editor";
 import { SpokenText } from "./spoken-text";
-import { historyQueryKey, jobsQueryKey } from "./query-keys";
+import { jobsQueryKey } from "./query-keys";
+import { controlsEdits } from "./reservation-edits";
 import { useScheduleChanges } from "./use-changes";
 import { accentText, bodyText, chipText, clockText, headingText, mutedText } from "./text-styles";
 import { filled, outlined, pressFeedback } from "./button-styles";
-import { notifyScheduleChanged } from "./schedule-changes";
 import { TimeEditor } from "./time-editor";
 import { useEditSession } from "./use-edit-session";
 import { Toggle } from "./toggle";
@@ -43,59 +43,19 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
     return () => clearInterval(timer);
   }, []);
 
-  const action = useMutation({
-    mutationFn: async (input: { job: ScheduledJob } & ({ kind: "toggle"; enabled: boolean } | { kind: "move"; dueAt: string })) => {
-      await queryClient.cancelQueries({ queryKey });
-      const pin = { agentId, id: input.job.id, dueAt: input.job.dueAt };
-      if (input.kind === "toggle") {
-        const result = await setEnabled({ ...pin, enabled: input.enabled });
-        if (!result.changed) throw new Error(SCHEDULE_CHANGED);
-      } else {
-        const result = await reschedule({ ...pin, newDueAt: input.dueAt });
-        if (!result.changed) throw new Error(refusalLabel(input.job, result));
-      }
-    },
-    onSuccess: (_result, input) => {
-      if (input.kind === "move") dispatch({ type: "moved", reservation: input.job.id });
-      // Reflect only an acknowledged mutation, in the sidebar's shared cache too.
-      queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) => {
-        if (!jobs) return jobs;
-        const updated = jobs.map((entry) =>
-          entry.id !== input.job.id || entry.dueAt !== input.job.dueAt ? entry : input.kind === "toggle"
-            ? { ...entry, enabled: input.enabled }
-            : { ...entry, dueAt: input.dueAt, enabled: true });
-        // A move changes the order; the list header and rows read it earliest first.
-        return input.kind === "move" ? byDueAt(updated) : updated;
-      });
-      toast.show(input.kind === "toggle" ? `Auto Resume turned ${input.enabled ? "on" : "off"}` : "Resume time updated");
-    },
-    onError: (error) => toast.error(error instanceof Error ? error.message : "Could not update the schedule."),
-    onSettled: () => {
-      notifyScheduleChanged();
-      return queryClient.invalidateQueries({ queryKey });
-    },
+  const edits = controlsEdits({
+    hostId: host.id,
+    queryClient,
+    toast,
+    dispatch,
+    agentId,
+    close,
+    setEnabled,
+    reschedule,
+    resumeNow,
   });
-  // The server checks the agent and its usage first, which can take several seconds.
-  const resume = useMutation({
-    mutationFn: async (shown: ScheduledJob) => {
-      await queryClient.cancelQueries({ queryKey });
-      return resumeNow({ agentId, id: shown.id, dueAt: shown.dueAt });
-    },
-    onSuccess: (result, shown) => {
-      const { message, tone } = resumeNowToast(result, Date.now());
-      toast.show(message, { variant: tone });
-      if (result.result !== "sent") return;
-      queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) =>
-        jobs?.filter((entry) => entry.id !== shown.id));
-      close();
-    },
-    // A timeout, a lost connection or a server error: the daemon may still have finished, and sent.
-    onError: () => toast.error(RESUME_NOW_UNFINISHED),
-    onSettled: () => {
-      notifyScheduleChanged();
-      return Promise.all([queryClient.invalidateQueries({ queryKey }), queryClient.invalidateQueries({ queryKey: historyQueryKey(host.id) })]);
-    },
-  });
+  const action = useMutation(edits.action);
+  const resume = useMutation(edits.resume);
   const { colors } = theme;
   const muted = mutedText(colors);
   const text = bodyText(colors);
