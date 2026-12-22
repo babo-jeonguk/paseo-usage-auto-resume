@@ -10,6 +10,7 @@ type Toggle = { job: ScheduledJob; enabled: boolean };
 type Move = { job: ScheduledJob; dueAt: string };
 type Action = ({ kind: "toggle" } & Toggle) | ({ kind: "move" } & Move);
 type Bulk = { jobs: ScheduledJob[]; enabled: boolean };
+type Edit = Action | ({ kind: "bulk" } & Bulk);
 type Note = { note: string; reservation: string; opened: object };
 type Dispatch = (event: EditEvent) => void;
 type Toast = {
@@ -32,7 +33,6 @@ type Mutation<V, R = void, C = void> = UseMutationOptions<R, unknown, V, C>;
 type Touched = { before: ScheduledJob; after: ScheduledJob };
 /** What a failed change may put back: only the rows it altered, and only the fields it owns. */
 type Undo = { kind: "toggle" | "move"; rows: readonly Touched[] };
-type Patch = { enabled: boolean; dueAt?: string };
 
 function pin(job: ScheduledJob, agentId = job.agentId): Pin {
   return { agentId, id: job.id, dueAt: job.dueAt };
@@ -78,6 +78,29 @@ function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: 
   });
 }
 
+/**
+ * Applies an edit to the cached rows the change was shown on. A row is matched by its time too,
+ * because a refresh may have moved the reservation since it was shown.
+ */
+function applyEdit(queryClient: QueryClient, queryKey: readonly unknown[], edit: Edit, touched?: Touched[]) {
+  const shown = edit.kind === "bulk" ? edit.jobs : [edit.job];
+  const shownAt = new Map(shown.map((job) => [job.id, job.dueAt]));
+  queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) => {
+    if (!jobs) return jobs;
+    const next = jobs.map((entry) => {
+      if (shownAt.get(entry.id) !== entry.dueAt) return entry;
+      const after: ScheduledJob = edit.kind === "move"
+        ? { ...entry, dueAt: edit.dueAt, enabled: true }
+        : { ...entry, enabled: edit.enabled };
+      if (after.dueAt === entry.dueAt && after.enabled === entry.enabled) return entry;
+      touched?.push({ before: entry, after });
+      return after;
+    });
+    // A move changes the order; the list header and rows read it earliest first.
+    return edit.kind === "move" ? byDueAt(next) : next;
+  });
+}
+
 export function listEdits(d: Common & ListRpc): {
   toggle: Mutation<Toggle, void, Undo>;
   move: Mutation<Move, void, Undo>;
@@ -96,30 +119,18 @@ export function listEdits(d: Common & ListRpc): {
     undoRows(queryClient, queryKey, undo);
     toast.error(errorMessage(error));
   };
-  async function optimistic(kind: Undo["kind"], ids: ReadonlySet<string>, patch: Patch): Promise<Undo> {
+  async function optimistic(edit: Edit): Promise<Undo> {
     await queryClient.cancelQueries({ queryKey });
     const rows: Touched[] = [];
-    queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) => {
-      if (!jobs) return jobs;
-      const next = jobs.map((entry) => {
-        if (!ids.has(entry.id)) return entry;
-        const after: ScheduledJob = patch.dueAt === undefined
-          ? { ...entry, enabled: patch.enabled }
-          : { ...entry, dueAt: patch.dueAt, enabled: patch.enabled };
-        if (after.dueAt === entry.dueAt && after.enabled === entry.enabled) return entry;
-        rows.push({ before: entry, after });
-        return after;
-      });
-      return kind === "move" ? byDueAt(next) : next;
-    });
-    return { kind, rows };
+    applyEdit(queryClient, queryKey, edit, rows);
+    return { kind: edit.kind === "move" ? "move" : "toggle", rows };
   }
 
   const toggle: Mutation<Toggle, void, Undo> = {
     mutationFn: async ({ job, enabled }) => {
       assertChanged(await setEnabled({ ...pin(job), enabled }));
     },
-    onMutate: ({ job, enabled }) => optimistic("toggle", new Set([job.id]), { enabled }),
+    onMutate: ({ job, enabled }) => optimistic({ kind: "toggle", job, enabled }),
     onError: (error, _input, undo) => fail(error, undo),
     onSettled: settle,
   };
@@ -132,7 +143,7 @@ export function listEdits(d: Common & ListRpc): {
     onMutate: ({ job, dueAt }) => {
       // Only this row's time editor closes; one open on another row, or a note, stays.
       dispatch({ type: "moved", reservation: job.id });
-      return optimistic("move", new Set([job.id]), { dueAt, enabled: true });
+      return optimistic({ kind: "move", job, dueAt });
     },
     onError: (error, _input, undo) => fail(error, undo),
     onSettled: settle,
@@ -142,8 +153,7 @@ export function listEdits(d: Common & ListRpc): {
   const bulk: Mutation<Bulk, number, Undo> = {
     mutationFn: async ({ jobs, enabled }) =>
       (await setAllEnabled({ enabled, jobs: jobs.map((job) => pin(job)) })).changed,
-    onMutate: ({ jobs: shown, enabled }) =>
-      optimistic("toggle", new Set(shown.map((job) => job.id)), { enabled }),
+    onMutate: ({ jobs, enabled }) => optimistic({ kind: "bulk", jobs, enabled }),
     onSuccess: (changed, { enabled }) =>
       toast.show(`${changed} ${changed === 1 ? "schedule" : "schedules"} turned ${enabled ? "on" : "off"}`),
     onError: (error, _input, undo) => fail(error, undo),
@@ -177,15 +187,7 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
     onSuccess: (_result, input) => {
       if (input.kind === "move") dispatch({ type: "moved", reservation: input.job.id });
       // Reflect only an acknowledged mutation, in the sidebar's shared cache too.
-      queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) => {
-        if (!jobs) return jobs;
-        const updated = jobs.map((entry) =>
-          entry.id !== input.job.id || entry.dueAt !== input.job.dueAt ? entry : input.kind === "toggle"
-            ? { ...entry, enabled: input.enabled }
-            : { ...entry, dueAt: input.dueAt, enabled: true });
-        // A move changes the order; the list header and rows read it earliest first.
-        return input.kind === "move" ? byDueAt(updated) : updated;
-      });
+      applyEdit(queryClient, queryKey, input);
       toast.show(input.kind === "toggle" ? `Auto Resume turned ${input.enabled ? "on" : "off"}` : "Resume time updated");
     },
     onError: (error) => toast.error(errorMessage(error)),
