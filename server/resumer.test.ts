@@ -2156,6 +2156,30 @@ test("startup scan finds a Claude closing notice and ignores everything else", a
   assert.equal(jobs[0]?.dueAt, "2026-10-06T06:02:00.000Z");
 });
 
+test("startup scan reads the timeline of an agent in error only when Paseo kept no error for it", async () => {
+  clock = new Date("2026-10-06T03:10:00.000Z");
+  const recent = "2026-10-06T03:05:00.000Z";
+  const { timelineReads } = await setup(
+    {
+      kept: { provider: "claude", status: "error", lastError: "Claude run failed", updatedAt: recent },
+      none: { provider: "claude", status: "error", lastError: null as never, updatedAt: recent },
+    },
+    { timelines: { kept: claudeNotice(CLAUDE_LIMIT), none: claudeNotice(CLAUDE_LIMIT) } },
+  );
+  assert.deepEqual(timelineReads.map((read) => read.agentId), ["none"]);
+  assert.deepEqual((await store.list()).map((job) => [job.agentId, job.resetAt]), [["none", "2026-10-06T06:00:00.000Z"]]);
+});
+
+test("startup scan judges what follows the latest prompt, although its rows name turns it cannot ask for", async () => {
+  clock = new Date("2026-10-06T03:10:00.000Z");
+  const row = (turnId: string, item: AgentTimelineItem) => { rowTurns.set(item, turnId); return item; };
+  await setup(
+    { m1: { provider: "claude", updatedAt: "2026-10-06T03:05:00.000Z" } },
+    { timelines: { m1: [row("old", { type: "error", message: CODEX_LIMIT }), row("new", { type: "user_message", text: "Go on" }), row("new", { type: "assistant_message", text: CLAUDE_LIMIT })] } },
+  );
+  assert.equal((await store.list())[0]?.resetAt, "2026-10-06T06:00:00.000Z");
+});
+
 test("startup scan recovers unseen limit stops in background workspaces and sends to the existing agents", async () => {
   clock = new Date("2026-10-06T03:10:00.000Z");
   const updatedAt = "2026-10-06T03:05:00.000Z";

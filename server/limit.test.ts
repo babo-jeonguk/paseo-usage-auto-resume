@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { detectLimitStop, parseResetAt } from "./limit";
+import { latestPromptEvidence } from "./timeline";
 
 const observedAt = new Date("2026-10-06T03:00:00.000Z");
 const prompt: AgentTimelineItem = { type: "user_message", text: "Implement the feature" };
@@ -10,8 +11,7 @@ const completed = { kind: "completed" as const };
 
 test("Codex usage-limit failure carries a relative reset", () => {
   const stop = detectLimitStop(
-    failed("You've hit your usage limit. Upgrade to Pro or try again in 2 hours 10 minutes."),
-    [prompt],
+    latestPromptEvidence(failed("You've hit your usage limit. Upgrade to Pro or try again in 2 hours 10 minutes."), [prompt]),
     observedAt,
   );
   assert.deepEqual(stop, { resetAt: new Date("2026-10-06T05:10:00.000Z") });
@@ -20,10 +20,9 @@ test("Codex usage-limit failure carries a relative reset", () => {
 test("Codex wall-clock reset is the next such local time", () => {
   // Verbatim Codex CLI rollout error.
   const stop = detectLimitStop(
-    failed(
+    latestPromptEvidence(failed(
       "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 4:13 AM.",
-    ),
-    [prompt],
+    ), [prompt]),
     observedAt,
   );
   const expected = new Date(observedAt);
@@ -39,8 +38,7 @@ test("Codex weekly reset with an ordinal date", () => {
 
 test("Claude reports its 5-hour limit as the closing assistant message", () => {
   const stop = detectLimitStop(
-    completed,
-    [prompt, { type: "assistant_message", text: "You've hit your limit · resets 3pm (Asia/Seoul)" }],
+    latestPromptEvidence(completed, [prompt, { type: "assistant_message", text: "You've hit your limit · resets 3pm (Asia/Seoul)" }]),
     observedAt,
   );
   // 12:00 KST observed → 15:00 KST the same day.
@@ -57,7 +55,7 @@ test("Claude's separate limit notice is detected after a long ordinary answer", 
       { type: "assistant_message", text: "Research is still running. ".padEnd(834, "."), ...(withIds ? { messageId: "answer" } : {}) },
       { type: "assistant_message", text: notice, ...(withIds ? { messageId: "limit" } : {}) },
     ];
-    assert.deepEqual(detectLimitStop(completed, timeline, at), { resetAt: new Date("2026-10-10T05:30:00.000Z") });
+    assert.deepEqual(detectLimitStop(latestPromptEvidence(completed, timeline), at), { resetAt: new Date("2026-10-10T05:30:00.000Z") });
   }
 });
 
@@ -69,7 +67,7 @@ test("only chunks of the final message are joined, preserving a streamed reset t
     { type: "assistant_message", text: "limit · resets 3", messageId: "limit" },
     { type: "assistant_message", text: "pm (Asia/Seoul)", messageId: "limit" },
   ];
-  assert.deepEqual(detectLimitStop(completed, timeline, observedAt), { resetAt: new Date("2026-10-06T06:00:00.000Z") });
+  assert.deepEqual(detectLimitStop(latestPromptEvidence(completed, timeline), observedAt), { resetAt: new Date("2026-10-06T06:00:00.000Z") });
 });
 
 test("rows another plugin appends do not hide Claude's closing limit notice", () => {
@@ -79,16 +77,16 @@ test("rows another plugin appends do not hide Claude's closing limit notice", ()
   const expected = { resetAt: new Date("2026-10-06T17:40:00.000Z") };
   for (const messageId of ["limit", undefined]) {
     const closing: AgentTimelineItem = { type: "assistant_message", text: notice, messageId };
-    assert.deepEqual(detectLimitStop(completed, [prompt, closing, row("r1")], observedAt), expected);
-    assert.deepEqual(detectLimitStop(completed, [prompt, closing, row("r1"), row("r2")], observedAt), expected);
+    assert.deepEqual(detectLimitStop(latestPromptEvidence(completed, [prompt, closing, row("r1")]), observedAt), expected);
+    assert.deepEqual(detectLimitStop(latestPromptEvidence(completed, [prompt, closing, row("r1"), row("r2")]), observedAt), expected);
   }
-  assert.deepEqual(detectLimitStop(completed, [
+  assert.deepEqual(detectLimitStop(latestPromptEvidence(completed, [
     prompt,
     { type: "assistant_message", text: "You've hit your 5-hour limit · ", messageId: "limit" },
     row("r1"),
     { type: "assistant_message", text: "resets 1:40am (Asia/Singapore)", messageId: "limit" },
     row("r2"),
-  ], observedAt), expected, "a row between chunks of one message");
+  ]), observedAt), expected, "a row between chunks of one message");
 });
 
 test("a plugin row never joins separate messages or hides later activity", () => {
@@ -100,66 +98,66 @@ test("a plugin row never joins separate messages or hides later activity", () =>
     { type: "reasoning", text: "Checking the build." },
     { type: "tool_call", callId: "c1", name: "Bash", status: "completed", detail: { type: "unknown" } },
   ] as AgentTimelineItem[]) {
-    assert.equal(detectLimitStop(completed, [prompt, notice, row, later, row], observedAt), null, later.type);
+    assert.equal(detectLimitStop(latestPromptEvidence(completed, [prompt, notice, row, later, row]), observedAt), null, later.type);
   }
-  assert.equal(detectLimitStop(completed, [
+  assert.equal(detectLimitStop(latestPromptEvidence(completed, [
     prompt,
     { type: "assistant_message", text: "You've hit your session limit · resets 3", messageId: "a" },
     row,
     { type: "assistant_message", text: "pm (Asia/Seoul)", messageId: "b" },
-  ], observedAt), null, "chunks with different IDs stay apart across a row");
-  assert.equal(detectLimitStop(completed, [prompt, row], observedAt), null);
-  assert.equal(detectLimitStop(completed, [row], observedAt), null);
+  ]), observedAt), null, "chunks with different IDs stay apart across a row");
+  assert.equal(detectLimitStop(latestPromptEvidence(completed, [prompt, row]), observedAt), null);
+  assert.equal(detectLimitStop(latestPromptEvidence(completed, [row]), observedAt), null);
 });
 
 test("an earlier limit mention does not turn a subsequent normal message into a stop", () => {
   for (const withIds of [true, false]) {
-    assert.equal(detectLimitStop(completed, [
+    assert.equal(detectLimitStop(latestPromptEvidence(completed, [
       prompt,
       { type: "assistant_message", text: "You've hit your session limit · resets 3pm (Asia/Seoul)", ...(withIds ? { messageId: "quote" } : {}) },
       { type: "assistant_message", text: "That was the old error; the task is now complete.", ...(withIds ? { messageId: "done" } : {}) },
-    ], observedAt), null);
+    ]), observedAt), null);
   }
 });
 
 test("a long discussion stays excluded even when its last chunk mentions a limit", () => {
-  assert.equal(detectLimitStop(completed, [
+  assert.equal(detectLimitStop(latestPromptEvidence(completed, [
     prompt,
     { type: "assistant_message", text: "Parser implementation details. ".repeat(100), messageId: "essay" },
     { type: "assistant_message", text: "The example error says you've hit your session limit.", messageId: "essay" },
-  ], observedAt), null);
+  ]), observedAt), null);
 });
 
 test("Claude's temporary server throttle overrides the rate_limit code and other apparent notices", () => {
   const message = "API Error: Server is temporarily limiting requests (not your usage limit) · Request rejected";
   for (const code of ["rate_limit", undefined]) {
-    assert.equal(detectLimitStop({ kind: "failed", error: { code, message } }, [
+    assert.equal(detectLimitStop(latestPromptEvidence({ kind: "failed", error: { code, message } }, [
       prompt, { type: "error", message: "You're out of usage credits" },
-    ], observedAt), null);
+    ]), observedAt), null);
   }
-  assert.equal(detectLimitStop(failed(message + ": Too many requests"), [], observedAt), null);
-  assert.deepEqual(detectLimitStop({ kind: "failed", error: {
+  assert.equal(detectLimitStop(latestPromptEvidence(failed(message + ": Too many requests"), []), observedAt), null);
+  assert.deepEqual(detectLimitStop(latestPromptEvidence({ kind: "failed", error: {
     code: "rate_limit", message: "You've hit your 5-hour limit · resets 3:27pm (Asia/Seoul)",
-  } }, [], observedAt), { resetAt: new Date("2026-10-06T06:27:00.000Z") });
+  } }, []), observedAt), { resetAt: new Date("2026-10-06T06:27:00.000Z") });
 });
 
 test("Codex distinguishes usage exhaustion from ambiguous rate limits and retry failures", () => {
   for (const code of ["rateLimitExceeded", "responseTooManyFailedAttempts", "apiKeySpendLimitExceeded", "otherUsageLimitExceeded"]) {
-    assert.equal(detectLimitStop({ kind: "failed", error: { code, message: "Request rejected" } }, [], observedAt), null);
+    assert.equal(detectLimitStop(latestPromptEvidence({ kind: "failed", error: { code, message: "Request rejected" } }, []), observedAt), null);
   }
-  assert.deepEqual(detectLimitStop({ kind: "failed", error: {
+  assert.deepEqual(detectLimitStop(latestPromptEvidence({ kind: "failed", error: {
     code: "responseTooManyFailedAttempts",
     message: "exceeded retry limit, last status: 429 Too Many Requests. Try again later. If this keeps happening, check your provider's rate limits.",
-  } }, [], observedAt), { resetAt: null });
-  assert.equal(detectLimitStop({ kind: "failed", error: {
+  } }, []), observedAt), { resetAt: null });
+  assert.equal(detectLimitStop(latestPromptEvidence({ kind: "failed", error: {
     code: "usageLimitExceeded", message: "insufficient_quota: billing quota exhausted",
-  } }, [], observedAt), null);
+  } }, []), observedAt), null);
 });
 
 test("structured failures use stated renewals and ignore diagnostic timestamps", () => {
-  const reset = (message: string) => detectLimitStop({ kind: "failed", error: {
+  const reset = (message: string) => detectLimitStop(latestPromptEvidence({ kind: "failed", error: {
     code: "usageLimitExceeded", message,
-  } }, [], observedAt);
+  } }, []), observedAt);
   assert.deepEqual(reset("Request logged at 2026-10-06T07:00:00Z"), { resetAt: null });
   assert.deepEqual(reset("Last retry at 2026-10-06T07:00:00Z failed"), { resetAt: null });
   assert.deepEqual(reset("Usage limit reached. Resets at 3pm or 5pm."), { resetAt: null });
@@ -173,48 +171,48 @@ test("structured failures use stated renewals and ignore diagnostic timestamps",
 
 test("explicit rate-limit failure codes work without matching provider wording", () => {
   for (const code of ["rate_limit", "rate_limit_exceeded", "rate_limit_error", "usage_limit_reached", "usage_limit_exceeded", "usageLimitExceeded"]) {
-    assert.deepEqual(detectLimitStop({ kind: "failed", error: { code, message: "Request rejected" } }, [prompt], observedAt), { resetAt: null });
+    assert.deepEqual(detectLimitStop(latestPromptEvidence({ kind: "failed", error: { code, message: "Request rejected" } }, [prompt]), observedAt), { resetAt: null });
   }
-  assert.deepEqual(detectLimitStop({ kind: "failed", error: {
+  assert.deepEqual(detectLimitStop(latestPromptEvidence({ kind: "failed", error: {
     code: "rate_limit_exceeded", message: `Diagnostic details. ${"detail ".repeat(150)} Retry in 2 hours.`,
-  } }, [prompt], observedAt), { resetAt: new Date("2026-10-06T05:00:00.000Z") });
+  } }, [prompt]), observedAt), { resetAt: new Date("2026-10-06T05:00:00.000Z") });
 });
 
 test("Antigravity Google quota refusal carries compact relative reset units", () => {
   const message =
     'Cloud Code Assist API error (429): {"error":{"code":429,"message":"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 6h53m44s.","status":"RESOURCE_EXHAUSTED"}}';
-  const stop = detectLimitStop(failed(message), [prompt], observedAt);
+  const stop = detectLimitStop(latestPromptEvidence(failed(message), [prompt]), observedAt);
   const expectedMs = observedAt.getTime() + (6 * 3600 + 53 * 60 + 44) * 1000;
   assert.deepEqual(stop, { resetAt: new Date(expectedMs) });
 });
 
 test("Antigravity's real quota notice: Paseo passes agy's result error through unchanged", () => {
   const message = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 97h9m49s.";
-  const stop = detectLimitStop(failed(message), [prompt], observedAt);
+  const stop = detectLimitStop(latestPromptEvidence(failed(message), [prompt]), observedAt);
   assert.deepEqual(stop, { resetAt: new Date(observedAt.getTime() + (97 * 3600 + 9 * 60 + 49) * 1000) });
 });
 
 test("only the duration right after the marker counts, not digits in a later request ID", () => {
-  const stop = detectLimitStop(failed("Rate limit reached. Try again in 20s. (request id: req_8h3kd5m2)"), [prompt], observedAt);
+  const stop = detectLimitStop(latestPromptEvidence(failed("Rate limit reached. Try again in 20s. (request id: req_8h3kd5m2)"), [prompt]), observedAt);
   assert.deepEqual(stop, { resetAt: new Date(observedAt.getTime() + 20_000) });
 });
 
 test("generic failure codes and billing/context errors do not trigger code-based resumes", () => {
   for (const code of ["429", "error", "context_length_exceeded", "insufficient_quota"]) {
-    assert.equal(detectLimitStop({ kind: "failed", error: { code, message: "Request rejected" } }, [prompt], observedAt), null);
+    assert.equal(detectLimitStop(latestPromptEvidence({ kind: "failed", error: { code, message: "Request rejected" } }, [prompt]), observedAt), null);
   }
   for (const message of ["insufficient_quota: billing quota exhausted", "context_length_exceeded: prompt is too long"]) {
-    assert.equal(detectLimitStop({ kind: "failed", error: { code: "rate_limit_exceeded", message } }, [prompt], observedAt), null);
+    assert.equal(detectLimitStop(latestPromptEvidence({ kind: "failed", error: { code: "rate_limit_exceeded", message } }, [prompt]), observedAt), null);
   }
 });
 
 test("Claude legacy epoch notice", () => {
-  const stop = detectLimitStop(failed("Claude AI usage limit reached|1791266400"), [prompt], observedAt);
+  const stop = detectLimitStop(latestPromptEvidence(failed("Claude AI usage limit reached|1791266400"), [prompt]), observedAt);
   assert.deepEqual(stop, { resetAt: new Date(1791266400 * 1000) });
 });
 
 test("a limit notice without a time is detected with an unknown reset", () => {
-  assert.deepEqual(detectLimitStop(failed("Rate limit exceeded"), [prompt], observedAt), { resetAt: null });
+  assert.deepEqual(detectLimitStop(latestPromptEvidence(failed("Rate limit exceeded"), [prompt]), observedAt), { resetAt: null });
 });
 
 test("workspace credit notices are limit stops without a guessed reset", () => {
@@ -222,21 +220,21 @@ test("workspace credit notices are limit stops without a guessed reset", () => {
     "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.",
     "Your AI credits balance is too low to continue.",
     "You hit your spend cap set in your workspace. Increase your spend cap to continue.",
-  ]) assert.deepEqual(detectLimitStop(failed(message), [], observedAt), { resetAt: null });
+  ]) assert.deepEqual(detectLimitStop(latestPromptEvidence(failed(message), []), observedAt), { resetAt: null });
 });
 
 test("a synthetic credit notice with an explicit reset preserves that time", () => {
-  assert.deepEqual(detectLimitStop(failed("Your workspace is out of credits. Try again in 2 hours."), [], observedAt), {
+  assert.deepEqual(detectLimitStop(latestPromptEvidence(failed("Your workspace is out of credits. Try again in 2 hours."), []), observedAt), {
     resetAt: new Date("2026-10-06T05:00:00.000Z"),
   });
 });
 
 test("API billing codes and prepaid exhaustion win over generic quota patterns", () => {
   for (const message of ["RESOURCE_EXHAUSTED: prepaid credits depleted", "Quota exceeded. Check your plan and billing details."]) {
-    assert.equal(detectLimitStop(failed(message), [], observedAt), null);
+    assert.equal(detectLimitStop(latestPromptEvidence(failed(message), []), observedAt), null);
   }
   for (const code of ["billing_error", "insufficient_quota", "credit_balance_exhausted", "payment_required"]) {
-    assert.equal(detectLimitStop({ kind: "failed", error: { code, message: "Rate limit exceeded" } }, [], observedAt), null);
+    assert.equal(detectLimitStop(latestPromptEvidence({ kind: "failed", error: { code, message: "Rate limit exceeded" } }, []), observedAt), null);
   }
 });
 
@@ -246,36 +244,35 @@ test("context-window overflow is not a usage limit", () => {
     "prompt is too long: 212000 tokens > 200000 maximum",
     "context_length_exceeded: This model's maximum context length is 272000 tokens",
   ]) {
-    assert.equal(detectLimitStop(failed(message), [prompt], observedAt), null, message);
+    assert.equal(detectLimitStop(latestPromptEvidence(failed(message), [prompt]), observedAt), null, message);
   }
 });
 
 test("ordinary failures and normal turns are not usage limits", () => {
-  assert.equal(detectLimitStop(failed("Claude run failed"), [prompt], observedAt), null);
-  assert.equal(detectLimitStop(failed("Codex app-server session is closed"), [prompt], observedAt), null);
+  assert.equal(detectLimitStop(latestPromptEvidence(failed("Claude run failed"), [prompt]), observedAt), null);
+  assert.equal(detectLimitStop(latestPromptEvidence(failed("Codex app-server session is closed"), [prompt]), observedAt), null);
   assert.equal(
-    detectLimitStop(completed, [prompt, { type: "assistant_message", text: "Done. All tests pass." }], observedAt),
+    detectLimitStop(latestPromptEvidence(completed, [prompt, { type: "assistant_message", text: "Done. All tests pass." }]), observedAt),
     null,
   );
   assert.equal(
-    detectLimitStop({ kind: "canceled", reason: "interrupted" }, [prompt], observedAt),
+    detectLimitStop(latestPromptEvidence({ kind: "canceled", reason: "interrupted" }, [prompt]), observedAt),
     null,
   );
 });
 
 test("discussion of limits is not a limit stop", () => {
   const essay = `I added handling for when "you've hit your usage limit" appears. ${"Details. ".repeat(120)}`;
-  assert.equal(detectLimitStop(completed, [prompt, { type: "assistant_message", text: essay }], observedAt), null);
+  assert.equal(detectLimitStop(latestPromptEvidence(completed, [prompt, { type: "assistant_message", text: essay }]), observedAt), null);
   // A notice quoted earlier in the turn is not the turn's closing output.
   assert.equal(
     detectLimitStop(
-      completed,
-      [
+      latestPromptEvidence(completed, [
         prompt,
         { type: "assistant_message", text: "You've hit your limit · resets 3pm (Asia/Seoul)" },
         { type: "reasoning", text: "That was a quote from the log." },
         { type: "assistant_message", text: "Fixed the parser." },
-      ],
+      ]),
       observedAt,
     ),
     null,
@@ -283,13 +280,12 @@ test("discussion of limits is not a limit stop", () => {
   // Only the latest turn counts.
   assert.equal(
     detectLimitStop(
-      completed,
-      [
+      latestPromptEvidence(completed, [
         { type: "user_message", text: "old" },
         { type: "assistant_message", text: "You've hit your limit · resets 3pm" },
         prompt,
         { type: "assistant_message", text: "Continuing." },
-      ],
+      ]),
       observedAt,
     ),
     null,
@@ -305,9 +301,9 @@ const OPENCODE_FREE_LIMIT = "Free usage limit reached. Connect a provider or sub
 
 test("OpenCode Go and free limit messages are limit stops without a stated reset", () => {
   for (const message of [OPENCODE_GO_LIMIT, OPENCODE_GO_LIMIT_UNNAMED, OPENCODE_FREE_LIMIT]) {
-    assert.deepEqual(detectLimitStop(failed(message), [prompt], observedAt), { resetAt: null }, message);
+    assert.deepEqual(detectLimitStop(latestPromptEvidence(failed(message), [prompt]), observedAt), { resetAt: null }, message);
     assert.deepEqual(
-      detectLimitStop(completed, [prompt, { type: "assistant_message", text: `[System Error] ${message}` }], observedAt),
+      detectLimitStop(latestPromptEvidence(completed, [prompt, { type: "assistant_message", text: `[System Error] ${message}` }]), observedAt),
       { resetAt: null },
       `stored timeline: ${message}`,
     );
@@ -316,7 +312,7 @@ test("OpenCode Go and free limit messages are limit stops without a stated reset
 
 test("OpenCode credit and model spend messages are not limit stops", () => {
   for (const message of ["Credit limit exceeded.", "You've reached the spend limit for this model. Switch models to keep going."]) {
-    assert.equal(detectLimitStop(failed(message), [prompt], observedAt), null, message);
+    assert.equal(detectLimitStop(latestPromptEvidence(failed(message), [prompt]), observedAt), null, message);
   }
 });
 
@@ -357,7 +353,7 @@ test("one notice read as a provider's structured error and as a notice in the tu
   for (const [notice, structured, inTurn] of cases) {
     const text = notice.includes("|") ? notice : `Usage limit reached. ${notice}`;
     const coded = { kind: "failed" as const, error: { code: "rate_limit_exceeded", message: text } };
-    assert.deepEqual(detectLimitStop(coded, [prompt], observedAt), { resetAt: structured }, `structured: ${notice}`);
-    assert.deepEqual(detectLimitStop(completed, [prompt, { type: "error", message: text }], observedAt), { resetAt: inTurn }, `in the turn: ${notice}`);
+    assert.deepEqual(detectLimitStop(latestPromptEvidence(coded, [prompt]), observedAt), { resetAt: structured }, `structured: ${notice}`);
+    assert.deepEqual(detectLimitStop(latestPromptEvidence(completed, [prompt, { type: "error", message: text }]), observedAt), { resetAt: inTurn }, `in the turn: ${notice}`);
   }
 });
