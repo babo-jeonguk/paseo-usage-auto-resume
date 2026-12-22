@@ -26,7 +26,7 @@ export function createRowFile<T>(options: {
     tail = next.catch(() => undefined);
     return next;
   };
-  // Each problem is reported once, not on every 30-second read until the next write.
+  // Each problem is reported once, not on every 30-second read.
   const reported = new Set<string>();
   const report = (problem: string, detail?: string) => {
     if (reported.has(problem)) return;

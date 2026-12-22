@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import disk, { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
@@ -3492,18 +3492,32 @@ test("a restart leaves a send that replaced the one it found", async () => {
   assert.deepEqual(await recorded(), []);
 });
 
-test("a stop seen while the job file cannot be read for a moment gets its one reservation and costs no other", async () => {
+test("a stop seen while each read of the job file is refused once gets its one reservation and costs no other", async (t) => {
   const { api, resumer } = await setup({ a1: { provider: "codex" } });
   await store.update("other", () => ({ ...cutOff("other"), state: "pending" as const }));
-  const path = join(dir, "jobs.json"), aside = join(dir, "aside.json");
-  await rename(path, aside);
-  await mkdir(join(path, "in the way"), { recursive: true });
-  const ended = resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  await rm(path, { recursive: true });
-  await rename(aside, path);
-  await ended;
+  const read = disk.readFile;
+  let refused = 0, refuse = true;
+  const reads = t.mock.method(disk, "readFile", (...args: Parameters<typeof read>) => {
+    if (args[0] !== join(dir, "jobs.json")) return read(...args);
+    refuse = !refuse;
+    if (refuse) return read(...args);
+    refused += 1;
+    return Promise.reject(Object.assign(new Error("EBUSY: jobs.json"), { code: "EBUSY" }));
+  });
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  reads.mock.restore();
+  assert.ok(refused >= 2, "the look at the reservation and the change were both refused");
   assert.deepEqual((await store.list()).map((job) => `${job.agentId} ${job.state}`), ["other pending", "a1 pending"]);
+});
+
+test("a continue that cannot be claimed is not sent", async () => {
+  await store.update("a1", () => ({ ...cutOff("a1"), state: "pending" as const, dueAt: clock.toISOString() }));
+  const { api, sent, readSubscription } = fakePaseo(new Map([["a1", { provider: "codex" }]]));
+  const resumer = createResumer({ store: { ...store, update: () => Promise.reject(new Error("EBUSY: jobs.json")) }, history, now: () => clock, readSubscription });
+  const { errors } = await capturingConsole(() => resumer.attach(api));
+  assert.match(errors.at(-1)!.join(" "), /resume check failed for a1.*EBUSY/);
+  assert.deepEqual(sent, []);
+  assert.deepEqual((await store.list()).map((job) => job.state), ["pending"]);
 });
 
 test("a first connection that cannot read the reservations is logged, and a later check sends what is due", async () => {
