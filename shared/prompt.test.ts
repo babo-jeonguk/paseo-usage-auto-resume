@@ -42,8 +42,9 @@ test("overload ignores customization, appends the note, and neither built-in pro
     for (const summary of [text, `I followed these instructions: ${text}`]) {
       const timeline = [{ type: "assistant_message" as const, text: summary }];
       for (const outcome of [{ kind: "completed" as const }, { kind: "failed" as const, error: { message: summary } }]) {
-        assert.equal(detectLimitStop(latestPromptEvidence(outcome, timeline), new Date()), null);
-        for (const source of ["codex", "claude", "antigravity"] as const) assert.equal(detectOverloadStop(latestPromptEvidence(outcome, timeline), source), false);
+        const turn = latestPromptEvidence(outcome, timeline);
+        assert.equal(detectLimitStop(turn, new Date()), null);
+        for (const source of ["codex", "claude", "antigravity"] as const) assert.equal(detectOverloadStop(turn, source), false);
       }
     }
   }
