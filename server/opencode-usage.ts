@@ -3,8 +3,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { isExhausted, type QuotaWindow } from "./quota";
-import { unknownCheck, type SubscriptionCheck } from "./subscription";
+import { isExhausted, unknownCheck, type QuotaWindow, type SubscriptionCheck } from "./quota";
 
 const USAGE_TIMEOUT_MS = 15_000;
 const GO_USAGE_URL = "https://opencode.ai/zen/go/v1/usage";

@@ -13,7 +13,8 @@ import { createHistoryStore, type HistoryStore } from "./history";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings } from "../shared/settings";
 import { continuePrompt } from "../shared/prompt";
 import { accountEmail } from "./usage";
-import { createSubscriptionReader, unknownCheck, type SubscriptionCheck, type SubscriptionReader } from "./subscription";
+import { createSubscriptionReader, type SubscriptionReader } from "./subscription";
+import { unknownCheck, type SubscriptionCheck } from "./quota";
 
 const START = new Date("2026-10-06T03:00:00.000Z");
 const MINUTE = 60_000;

@@ -1,9 +1,8 @@
 import type { HistoryEntry, HistoryOutcome, HistoryReason } from "../shared/rpc";
 import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
-import type { AgentTimelineEntry, PaseoAgent } from "./paseo-types";
+import { subscriptionModel, type AgentTimelineEntry, type PaseoAgent } from "./paseo-types";
 import type { ResumeJob } from "./store";
 import type { UsageSource } from "../shared/settings";
-import { subscriptionModel } from "./subscription";
 import { detectLimitStop } from "./limit";
 import { detectOverloadStop } from "./overload";
 import { isNotificationOnlyTurn, type LiveTurnView } from "./timeline";

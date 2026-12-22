@@ -1,18 +1,18 @@
-import type { AgentTimelineEntry, AgentTimelineItem, PaseoAgent, PaseoApi } from "./paseo-types";
+import { subscriptionModel, type AgentTimelineEntry, type AgentTimelineItem, type PaseoAgent, type PaseoApi } from "./paseo-types";
 import type { PluginHookEvents, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, canceled, isLater, NEW_MESSAGE, resolveLiveSettlement, turnAction, turnEventOf, type Cancellation, type Gate, type Outcome, type TurnEvent } from "./decisions";
 import { claimed, isSameJob, noted, pinned, postponed, replan, replanOverload, rescheduled, sent, switched, verified, type Pin, type Plan } from "./reservation";
 import { detectOverloadStop } from "./overload";
 import { detectLimitStop, type LimitStop } from "./limit";
-import type { HistoryRow, RescheduleResult, ResumeNowResult, ScheduledJob, SetNoteResult, Waiting } from "../shared/rpc";
+import type { HistoryRow, RescheduleResult, ResumeNowResult, ScheduledJob, SetNoteResult } from "../shared/rpc";
 import type { HistoryStore } from "./history";
 import type { JobStore, ResumeJob } from "./store";
-import { captureLaunch, captureTokens, createSubscriptionReader, subscriptionModel, unknownCheck, type LaunchContext, type LaunchTokens, type SubscriptionCheck, type SubscriptionReader } from "./subscription";
+import { captureLaunch, captureTokens, createSubscriptionReader, type LaunchContext, type LaunchTokens, type SubscriptionReader } from "./subscription";
 import { RETRY_DELAYS_MS, rescheduleWindow } from "../shared/schedule";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
 import { cliFor, providerLabels } from "./providers";
-import { isExhausted } from "./quota";
+import { autoDelay, planFor, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
 import { continuePrompt, DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
@@ -98,41 +98,6 @@ function log(message: string): void {
 
 const titleOf = (agent: Pick<PaseoAgent, "title">): string | null => agent.title?.trim() || null;
 
-function exhaustedReset(check: SubscriptionCheck, at: Date): Date | null {
-  const times = (check.windows ?? []).filter(isExhausted).map((w) => w.resetAt ? Date.parse(w.resetAt) : NaN);
-  // Every applicable exhausted window must have a known future reset.
-  return times.length && times.every((time) => Number.isFinite(time) && time > at.getTime()) ? new Date(Math.max(...times)) : null;
-}
-
-/** What the account says about sending now, before the notice's stated reset is considered. */
-type UsageHold =
-  | { kind: "ready" }
-  | { kind: "used_up"; renews: Date | null }
-  | { kind: "unverified"; waiting: Waiting };
-
-function usageHold(check: SubscriptionCheck, at: Date): UsageHold {
-  if (check.auth !== "subscription") return { kind: "unverified", waiting: "auth" };
-  if (check.status === "limited") return { kind: "used_up", renews: exhaustedReset(check, at) };
-  if (check.status !== "ready") return { kind: "unverified", waiting: "usage" };
-  return { kind: "ready" };
-}
-
-/**
- * Without a reset in the notice, the applicable usage windows decide when to continue.
- * Credits and spending notices are limit stops like any other.
- */
-function planFor(check: SubscriptionCheck, at: Date): Plan {
-  const hold = usageHold(check, at);
-  switch (hold.kind) {
-    case "unverified":
-      return { kind: "check", waiting: hold.waiting };
-    case "used_up":
-      return hold.renews ? { kind: "reset", resetAt: hold.renews } : { kind: "check", waiting: "usage" };
-    case "ready":
-      return { kind: "retry" };
-  }
-}
-
 const providerOff = (provider: string) => canceled("provider_off", `automatic resume is turned off for ${provider}`);
 const backgroundOff = () => canceled("background_off", "automatic resume is turned off for background agents");
 const subagentCanceled = () => canceled("subagent", "subagents are managed by their parent agent");
@@ -145,21 +110,6 @@ type DeliverMode = "auto" | "manual";
  * when its usage renews or can be checked again) belong to the tick alone.
  */
 type Delivery = ResumeNowResult | { result: "skipped" } | { result: "postponed" };
-
-/**
- * When a held continue can go: the used-up window's renewal, or a reset the notice stated, which
- * counts once the account is verified even while its usage is not. Null leaves only a check.
- */
-function renewalFor(hold: UsageHold, stated: Date | null): Date | null {
-  switch (hold.kind) {
-    case "used_up":
-      return hold.renews;
-    case "unverified":
-      return hold.waiting === "auth" ? null : stated;
-    case "ready":
-      return stated;
-  }
-}
 
 /** What an attempt reports when the row is no longer the one it was given. */
 const staleResult = (row: ResumeJob | null | undefined): ResumeNowResult =>
@@ -929,13 +879,10 @@ export function createResumer(options: {
    * auth or usage moves it to the next check. Stale when the observed session was invalidated.
    */
   async function postpone(job: ResumeJob, check: SubscriptionCheck, at: Date, launch: ResumeJob["launch"], valid: () => boolean, precheck?: () => Promise<boolean>): Promise<"postponed" | "stale" | "continue"> {
-    const hold = usageHold(check, at);
-    const stated = job.resetAt && Date.parse(job.resetAt) > at.getTime() ? new Date(job.resetAt) : null;
-    const renewsAt = renewalFor(hold, stated);
-    if (hold.kind === "ready" && !renewsAt) return "continue";
+    const delay = autoDelay(check, at, job.resetAt);
+    if (delay.kind === "continue") return "continue";
     if (precheck && !(await precheck())) return "stale";
     if (!valid()) return "stale";
-    const waiting = hold.kind === "unverified" ? hold.waiting : "usage";
     let stale = false;
     await store.update(job.agentId, (current) => {
       if (!valid()) {
@@ -943,7 +890,7 @@ export function createResumer(options: {
         return undefined;
       }
       return current && isSameJob(current, job) && current.enabled
-        ? postponed(current, { renewsAt, waiting, identity: check.identity, at, usedUp: hold.kind === "used_up", launch: verifiedLaunch(check, launch) }) : undefined;
+        ? postponed(current, { renewsAt: delay.renewsAt, waiting: delay.waiting, identity: check.identity, at, usedUp: delay.usedUp, launch: verifiedLaunch(check, launch) }) : undefined;
     });
     return stale ? "stale" : "postponed";
   }
