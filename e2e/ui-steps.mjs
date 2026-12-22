@@ -5,8 +5,8 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { chmod, writeFile } from 'node:fs/promises';
 
-export async function uiPhase(ctx) {
-  const { step, note, rpc, mkAgent, hit, setUsage, jobOf, editJob, readJobs, readHistory, continues, writeSettings, waitFor, sleep, origin, out, home, API, DEFAULT_MARK } = ctx;
+export async function uiPhase(run) {
+  const { step, note, rpc, mkAgent, hit, setUsage, jobOf, editJob, readJobs, readHistory, newContinues, writeSettings, waitFor, sleep, origin, out, home } = run;
   const S = 'claude-ui';
   const isWin = process.platform === 'win32';
   const pwRoot = process.env.PW_ROOT ?? (isWin ? null : process.env.HOME + '/.npm/_npx/e41f203b7505f1fb/node_modules/');
@@ -201,10 +201,9 @@ export async function uiPhase(ctx) {
       await prompt.fill(CUSTOM);
       await page.getByRole('button', { name: 'Save', exact: true }).click();
       await sleep(2500);
-      const before = continues('claude', CUSTOM).length;
+      const fresh = newContinues('claude', CUSTOM);
       await editJob(u2.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
-      await waitFor(async () => continues('claude', CUSTOM).length === before + 1, 'custom continue sent', 200000, 1000);
-      const req = continues('claude', CUSTOM).at(-1);
+      const req = await fresh.one();
       assert.ok(req.last.includes(NOTE) && req.last.includes('Additional instructions from the user for this continue:'));
       const after = await jobOf(u2.id);
       assert.ok(!after || !after.note, 'note kept after sending');
@@ -228,7 +227,7 @@ export async function uiPhase(ctx) {
         await expect(panel.getByText('Send the continue now?', { exact: true })).toBeVisible();
         await panel.getByRole('button', { name: 'Send', exact: true }).click();
       };
-      const before = await jobOf(u3.id), sent0 = continues('claude').length;
+      const before = await jobOf(u3.id), fresh = newContinues('claude');
       await setUsage({ usage: 'limited', until: iso(Date.now() + 40 * 60000) });
       await resumeNow();
       await expect(page.getByText(/^Usage is still used up until /)).toBeVisible({ timeout: 30000 });
@@ -238,13 +237,11 @@ export async function uiPhase(ctx) {
       await resumeNow();
       await expect(toast('Couldn’t verify the account. Check the CLI login.')).toBeVisible({ timeout: 30000 });
       assert.deepEqual(await jobOf(u3.id), before);
-      assert.equal(continues('claude').length, sent0);
+      fresh.none();
       await setUsage({});
       await resumeNow();
       await expect(toast('Continue sent')).toBeVisible({ timeout: 30000 });
-      await waitFor(async () => continues('claude').length === sent0 + 1, 'continue sent', 200000, 1000);
-      await sleep(5000);
-      assert.equal(continues('claude').length, sent0 + 1);
+      await fresh.one();
       await waitFor(async () => !(await jobOf(u3.id)), 'row cleared', 200000, 1000);
       assert.equal((await readHistory()).find((e) => e.agentId === u3.id && e.outcome === 'continued')?.trigger, 'manual');
       return 'toasts "Usage is still used up until ..." and "Couldn’t verify the account..." with reservation unchanged and nothing sent; then "Continue sent", exactly 1 continue, history manual';
@@ -508,10 +505,10 @@ export async function uiPhase(ctx) {
       await waitFor(async () => (await jobOf(r1.id))?.enabled === false, 'switched off', 20000, 300);
       // The header detail; Recent activity's summary also ends in "· 1 skipped".
       await expect(page.getByText(/^(Next (check )?at \d\d:\d\d|Next check \d\d:\d\d · Next at \d\d:\d\d|Next at \d\d:\d\d · Next check \d\d:\d\d|Next check and resume at \d\d:\d\d) · 1 skipped$/)).toBeVisible({ timeout: 15000 });
-      const sent0 = continues('claude').length;
+      const fresh = newContinues('claude');
       await editJob(r1.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
       await waitFor(async () => (await readHistory()).some((h) => h.agentId === r1.id && h.outcome === 'skipped'), 'skipped', 240000, 1000);
-      assert.equal(continues('claude').length, sent0, 'a continue was sent');
+      fresh.none();
       assert.equal(await jobOf(r1.id), undefined);
       assert.ok(!(await readJobs()).some((j) => j.note === NOTE), 'note kept after the skip');
       return 'switch off -> "1 skipped" in the header; at the due time history skipped, row and its note gone, 0 continues';

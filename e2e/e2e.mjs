@@ -18,6 +18,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { dirname, join, delimiter } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { continueEvidence } from './continue-evidence.mjs';
 import { patchEntry } from './patch-plugin.mjs';
 import { runResources } from './run-resources.mjs';
 
@@ -106,14 +107,6 @@ const modelState = {};
 const setModel = (api, v) => { modelState[api] = v; return replace(modelCtl, JSON.stringify(modelState)); };
 const allRequests = () => readFileSync(modelLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 const API = { claude: 'claude', codex: 'codex', antigravity: 'agy', opencode: 'opencode' };
-// agy puts the continue in an earlier user turn and repeats it in later requests, so count distinct user turns (they carry a timestamp).
-const continues = (suite, mark = DEFAULT_MARK) => {
-  const reqs = allRequests().filter((r) => r.api === API[suite] && r.counted && !r.url.includes('flash-lite'));
-  if (suite !== 'antigravity') return reqs.filter((r) => r.last.includes(mark));
-  const seen = new Map();
-  for (const r of reqs) for (const t of r.turns ?? []) if (t.includes(mark) && !seen.has(t)) seen.set(t, { ...r, last: t });
-  return [...seen.values()];
-};
 const writeSettings = async (id, version, values) => { await mkdir(settingsDir, { recursive: true }); await writeFile(join(settingsDir, id + '.json'), JSON.stringify({ version, values })); };
 
 // ---- processes ----------------------------------------------------------------------------
@@ -202,6 +195,8 @@ const resources = runResources({
 
 // ---- plugin helpers -----------------------------------------------------------------------
 const rpc = async (method, input = {}) => resources.client.invokePluginRpc(PLUGIN, method, input);
+// New continues since the call: `const fresh = newContinues(S)`, act, then `await fresh.one()`.
+const newContinues = continueEvidence({ requests: allRequests, apis: API, defaultMark: DEFAULT_MARK, waitFor, sleep, handOver: () => rpc('auto-resume.list') });
 const pluginInfo = async () => { const j = JSON.parse(await paseo('plugin', 'ls', PLUGIN, '--json')); return Array.isArray(j) ? j.find((p) => p.id === PLUGIN) ?? j[0] : j; };
 const pluginDir = async () => { const i = await pluginInfo(); return i.path ?? i.directory ?? i.dir; };
 const pluginRevision = async () => { const i = await pluginInfo(); return i.installation?.currentRevision ?? i.commit ?? i.revision ?? ''; };
@@ -360,12 +355,9 @@ const checkClosedAgent = (S, provider, title) => step(16, S, 'a reservation whos
   // Reading the timeline here would reopen the agent.
   const status = await agentStatus(k.id);
   assert.equal(status, 'closed', 'agent status after the restart');
-  const sent0 = continues(S).length;
+  const fresh = newContinues(S);
   await editJob(k.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
-  // The list RPC hands the restarted plugin the Paseo API its tick needs.
-  await waitFor(async () => { await rpc('auto-resume.list').catch(() => {}); return continues(S).length === sent0 + 1; }, 'continue to the closed agent', 240000, 3000);
-  await sleep(6000);
-  assert.equal(continues(S).length, sent0 + 1, 'more than one continue');
+  await fresh.one({ afterRestart: true });
   const outcomes = (await readHistory()).filter((h) => h.agentId === k.id).map((h) => `${h.outcome}${h.reason ? '/' + h.reason : ''}`);
   assert.deepEqual(outcomes, ['continued'], 'history');
   assert.ok((await timelineText(k.id)).join('\n').includes(DEFAULT_MARK), 'continue not in the same agent timeline');
@@ -408,7 +400,6 @@ const stopAtLimit = async (agent, suite, state) => {
 };
 
 // ==========================================================================================
-const ctx = { step, note, results, rpc, client: () => resources.client, mkAgent, hit, setModel, setUsage, jobOf, editJob, readJobs, readHistory, writeJobs, continues, writeSettings, waitFor, sleep, origin, out, jobsFile, historyFile, root, API, DEFAULT_MARK, timelineText, home };
 await resources.use(async () => {
 try {
   resources.helper('fake-models.mjs', [String(modelPort), modelCtl, modelLog]);
@@ -424,7 +415,7 @@ try {
     await resources.client.installPluginSource({ source });
     await patchInstalled();
     const { runOverload } = await import('./overload.mjs');
-    await runOverload({ ...ctx, suites, paseoVersion, daemonLog, binaries: { claude: args.claude, codex: args.codex, antigravity: args.agy }, run, baseEnv });
+    await runOverload({ suites, step, client: () => resources.client, rpc, mkAgent, setModel, jobOf, readHistory, waitFor, sleep, API, out, paseoVersion, daemonLog, binaries: { claude: args.claude, codex: args.codex, antigravity: args.agy }, run, baseEnv });
   } else {
   // ---- 1. install the older release from GitHub ------------------------------------------------------
   await step(1, 'claude', `install ${OLD_REF} through paseo plugin install (git source + ref)`, async () => {
@@ -571,10 +562,9 @@ try {
       assert.equal((await jobOf(b.id)).note, NOTE);
       await writeSettings('resume', 1, { continuePrompt: CUSTOM });
       await sleep(1500);
-      const before = continues(S, CUSTOM).length;
+      const fresh = newContinues(S, CUSTOM);
       await editJob(b.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
-      await waitFor(async () => continues(S, CUSTOM).length === before + 1, 'custom continue reaches the model', 180000, 1000);
-      const req = continues(S, CUSTOM).at(-1);
+      const req = await fresh.one();
       assert.ok(req.last.includes(NOTE), 'note missing in sent text');
       assert.ok(req.last.includes('Additional instructions from the user for this continue:'), 'heading missing');
       const after = await jobOf(b.id);
@@ -588,7 +578,7 @@ try {
     const c = await mkAgent('Resume now');
     await step(6, S, 'Resume now: used_up / unverified leave the reservation and send nothing; ready sends exactly one (manual)', async () => {
       const jobC = await hit(c, S);
-      const before = await jobOf(c.id), sentBefore = continues(S).length;
+      const before = await jobOf(c.id), fresh = newContinues(S);
       const until = iso(Date.now() + 40 * 60000);
       await setUsage({ usage: 'limited', until });
       const r1 = await rpc('auto-resume.resume-now', { agentId: c.id, id: jobC.id, dueAt: jobC.dueAt });
@@ -598,13 +588,11 @@ try {
       assert.equal(r2.result, 'unverified', JSON.stringify(r2));
       assert.deepEqual(await jobOf(c.id), before, 'reservation changed by blocked Resume now');
       await sleep(2500);
-      assert.equal(continues(S).length, sentBefore, 'a continue was sent while blocked');
+      fresh.none();
       await setUsage({});
       const r3 = await rpc('auto-resume.resume-now', { agentId: c.id, id: jobC.id, dueAt: jobC.dueAt });
       assert.deepEqual(r3, { result: 'sent' });
-      await waitFor(async () => continues(S).length === sentBefore + 1, 'continue reached the model', 180000, 1000);
-      await sleep(5000);
-      assert.equal(continues(S).length, sentBefore + 1, 'more than one continue');
+      await fresh.one();
       await waitFor(async () => !(await jobOf(c.id)), 'row cleared', 180000, 1000);
       const h = (await readHistory()).find((e) => e.agentId === c.id && e.outcome === 'continued');
       assert.equal(h?.trigger, 'manual');
@@ -614,11 +602,9 @@ try {
     const d = await mkAgent('Automatic tick');
     await step(7, S, 'tick sends exactly one continue to the same agent, no new agent, row clears after next turn', async () => {
       await hit(d, S);
-      const n0 = await agentCount(), sent0 = continues(S).length;
+      const n0 = await agentCount(), fresh = newContinues(S);
       await editJob(d.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
-      await waitFor(async () => continues(S).length === sent0 + 1, 'tick continue', 240000, 1000);
-      await sleep(6000);
-      assert.equal(continues(S).length, sent0 + 1, 'more than one continue');
+      await fresh.one();
       await waitFor(async () => !(await jobOf(d.id)), 'row cleared', 240000, 1000);
       const n1 = await agentCount();
       const tl = (await timelineText(d.id)).join('\n');
@@ -632,10 +618,10 @@ try {
     await step(8, S, 'a reservation turned off is skipped at its due time', async () => {
       const jobE = await hit(e, S);
       assert.deepEqual(await rpc('auto-resume.set-enabled', { agentId: e.id, id: jobE.id, dueAt: jobE.dueAt, enabled: false }), { changed: true });
-      const sent0 = continues(S).length;
+      const fresh = newContinues(S);
       await editJob(e.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
       await waitFor(async () => (await readHistory()).some((h) => h.agentId === e.id && h.outcome === 'skipped'), 'skipped', 240000, 1000);
-      assert.equal(continues(S).length, sent0);
+      fresh.none();
       assert.equal(await jobOf(e.id), undefined);
       return 'history skipped, job removed, 0 continues';
     });
@@ -651,7 +637,7 @@ try {
         assert.equal(await jobOf(g.id), undefined);
         return 'history ' + (await readHistory()).filter((h) => h.agentId === g.id).map((h) => `${h.outcome}/${h.reason}`).join(',');
       });
-      if (UI) { const m = await import(pathToFileURL(join(here, 'ui-steps.mjs'))); await m.uiPhase(ctx); }
+      if (UI) { const m = await import(pathToFileURL(join(here, 'ui-steps.mjs'))); await m.uiPhase({ step, note, rpc, mkAgent, hit, setUsage, jobOf, editJob, readJobs, readHistory, newContinues, writeSettings, waitFor, sleep, origin, out, home }); }
       // 11
       await checkStartupScan(S, 'claude', 'Missed while disabled');
       // 16
@@ -714,7 +700,7 @@ try {
   }
   for (const { S, manual: { agent: a, job }, tick: { agent: b, job: tickJob } } of limited) {
     await step(6, S, 'Resume now sends exactly one continue (manual)', async () => {
-      const sent0 = continues(S).length;
+      const fresh = newContinues(S);
       if (S === 'codex') {
         await setUsage({ usage: 'limited', until: iso(Date.now() + 40 * 60000) });
         const r1 = await rpc('auto-resume.resume-now', { agentId: a.id, id: job.id, dueAt: job.dueAt });
@@ -723,9 +709,7 @@ try {
       }
       const r = await rpc('auto-resume.resume-now', { agentId: a.id, id: job.id, dueAt: job.dueAt });
       assert.deepEqual(r, { result: 'sent' });
-      await waitFor(async () => continues(S).length === sent0 + 1, 'continue reached the model', 240000, 1000);
-      await sleep(6000);
-      assert.equal(continues(S).length, sent0 + 1);
+      await fresh.one();
       const after = await afterContinue(a.id, job.id, S === 'antigravity' ? 45000 : 240000);
       judgeContinue(6, S, after);
       assert.equal((await readHistory()).find((e) => e.agentId === a.id && e.outcome === 'continued')?.trigger, 'manual');
@@ -733,11 +717,9 @@ try {
     });
     await step(7, S, 'tick sends exactly one continue to the same agent', async () => {
       const continued = tickJob ?? await hit(b, S, limitWith(S, resetSec));
-      const n0 = await agentCount(), sent0 = continues(S).length;
+      const n0 = await agentCount(), fresh = newContinues(S);
       await editJob(b.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
-      await waitFor(async () => continues(S).length === sent0 + 1, 'tick continue', 240000, 1000);
-      await sleep(6000);
-      assert.equal(continues(S).length, sent0 + 1);
+      await fresh.one();
       const after = await afterContinue(b.id, continued.id, S === 'antigravity' ? 45000 : 240000);
       judgeContinue(7, S, after);
       assert.ok(after.tail.join('\n').includes(DEFAULT_MARK));
@@ -808,11 +790,9 @@ try {
       assert.notEqual(job.id, rescan.row.id, 'the new stop kept the rescan row instead of replacing it');
       const cancelsAfter = (await readHistory()).filter((h) => h.agentId === bgA.id && h.outcome === 'canceled' && h.reason === 'new_message').length;
       assert.equal(cancelsAfter, cancelsBefore + 1, 'the rescan row was not canceled as a newer message');
-      const sent0 = continues('claude').length;
+      const fresh = newContinues('claude');
       await editJob(bgA.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
-      await waitFor(async () => continues('claude').length === sent0 + 1, 'tick continue', 240000, 1000);
-      await sleep(6000);
-      assert.equal(continues('claude').length, sent0 + 1, 'more than one continue');
+      await fresh.one();
       await waitFor(async () => !(await jobOf(bgA.id)), 'row cleared', 240000, 1000);
       assert.ok((await timelineText(bgA.id)).join('\n').includes(DEFAULT_MARK), 'continue not in the background agent timeline');
       return `switch on: rescan reserved 17a's last stop (${rescan.row.resetAt}), then the new stop replaced it; tick: 1 continue, row cleared, continue text in the same background agent timeline; still hidden from the default list: ${!(await listed(bgA.id))}`;
@@ -878,7 +858,7 @@ try {
     if (crash) await resources.crash(); else await resources.stop();
     await setModel(API[provider], { mode: 'text' });
     if (due) await editJob(a.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
-    const sent0 = continues(provider).length, rec0 = recoveryPrompts(provider);
+    const fresh = newContinues(provider), rec0 = recoveryPrompts(provider);
     await resources.start();
     // A connected app polls the plugin's list RPC, which hands the restarted plugin the Paseo API
     // its tick needs (same as items 11 and 16); keep polling while recovery and the tick settle.
@@ -889,7 +869,7 @@ try {
     const out = {
       case: name, provider, recovery, crash, due,
       recoveryPrompts: recoveryPrompts(provider) - rec0,
-      pluginContinues: continues(provider).length - sent0,
+      pluginContinues: fresh.count(),
       reservationLeft: await jobOf(a.id).then((j) => j ? `${j.id} due ${j.dueAt}` : null),
       history: (await readHistory()).filter((h) => h.agentId === a.id).map((h) => `${h.outcome}${h.reason ? '/' + h.reason : ''}`),
       recordBefore: { lastStatus: before.lastStatus, resumeOnStartup: before.resumeOnStartup, lastError: before.lastError ?? null },
@@ -936,11 +916,9 @@ try {
     });
     await step(19, 'opencode', '19b the tick continues the OpenCode agent exactly once, in the same agent', async () => {
       assert.ok(ocA, '19a did not create the agent');
-      const sent0 = continues('opencode').length;
+      const fresh = newContinues('opencode');
       await editJob(ocA.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
-      await waitFor(async () => continues('opencode').length === sent0 + 1, 'tick continue', 240000, 1000);
-      await sleep(6000);
-      assert.equal(continues('opencode').length, sent0 + 1, 'more than one continue');
+      await fresh.one();
       await waitFor(async () => !(await jobOf(ocA.id)), 'row cleared', 240000, 1000);
       assert.ok((await timelineText(ocA.id)).join('\n').includes(DEFAULT_MARK), 'continue not in the same agent timeline');
       return `1 continue, row cleared, continue in the same OpenCode agent timeline; history ${(await readHistory()).filter((h) => h.agentId === ocA.id).map((h) => h.outcome).join(',')}`;
