@@ -2,7 +2,7 @@ import { subscriptionModel, type AgentTimelineEntry, type AgentTimelineItem, typ
 import type { PluginHookEvents, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, canceled, isLater, NEW_MESSAGE, resolveLiveSettlement, turnAction, turnEventOf, type Cancellation, type Gate, type Outcome, type TurnEvent } from "./decisions";
-import { claimed, isSameJob, noted, pinned, postponed, replan, replanOverload, rescheduled, sent, switched, verified, type Pin, type Plan } from "./reservation";
+import { claimEligible, claimed, finishClaim, isSameJob, noted, pinned, postponed, replan, replanOverload, rescheduled, retirement, scanWaits, switched, turnOwns, verified, type Pin, type Plan, type Retire } from "./reservation";
 import { detectOverloadStop } from "./overload";
 import { detectLimitStop, type LimitStop } from "./limit";
 import type { HistoryRow, RescheduleResult, ResumeNowResult, ScheduledJob, SetNoteResult } from "../shared/rpc";
@@ -359,10 +359,6 @@ export function createResumer(options: {
     await settleRecovered();
   }
 
-  /** Whether a stored row is still the exact reservation a turn event saw. */
-  const pinMatches = (current: ResumeJob | null, row: ResumeJob | null, stateName: ResumeJob["state"]) =>
-    !!current && !!row && current.id === row.id && current.state === stateName && current.baseline === row.baseline;
-
   /** Shared settlement of a turn event's cancel or quiet sent clear against its pinned row. */
   async function applyOrdinaryAction(
     agentId: string,
@@ -373,9 +369,9 @@ export function createResumer(options: {
   ) {
     const action = turnAction(row, agent, event, provider);
     if (action.cancel && action.cancel.reason !== "new_message") {
-      await retire(agentId, (current) => pinMatches(current, row, "pending"), action.cancel);
+      await retire(agentId, { kind: "turnPending", seen: row }, action.cancel);
     }
-    if (action.clearSent) await store.update(agentId, (current) => (pinMatches(current, row, "sent") ? null : undefined));
+    if (action.clearSent) await store.update(agentId, (current) => retirement(current, { kind: "turnSent", seen: row }) === "cleared" ? null : undefined);
     return action;
   }
 
@@ -491,8 +487,7 @@ export function createResumer(options: {
     // A missed stop is planned unless a reservation is still waiting or being sent; after a sent
     // continue it counts as one more.
     // A pending row of a provider the agent has left does not wait: `replan` replaces it.
-    const waits = (row: ResumeJob | null | undefined) => !!row && (row.state === "sending" || (row.state === "pending" && row.provider === seen.provider));
-    if (options.onlyIfNone && waits(previous)) return;
+    if (options.onlyIfNone && scanWaits(previous, seen.provider)) return;
     // The session may have closed or been replaced while the stop was being observed; never read
     // credentials for a route that no longer matches this observation, but still settle an
     // independently proven ordinary finish.
@@ -513,10 +508,10 @@ export function createResumer(options: {
       const gate = await admitAtMutation(api, agent.id, seen.provider, source, options.turn, observation);
       if (!gate.allowed) return;
       const valid = gate.valid!;
-      const pinned = (current: ResumeJob) => !options.turn || samePinnedRow(current, options.turn);
-      const own = (current: ResumeJob) => current.provider === seen.provider;
-      await retire(agent.id, (current) => pinned(current) && own(current) && current.state === "pending",
-        { ...API_ROUTE, title: titleOf(agent) }, { clearSent: (current) => pinned(current) && own(current), guard: valid });
+      const request: Retire = options.turn
+        ? { kind: "api", provider: seen.provider, seen: { row: options.turn.seenRow, initialMarker: options.turn.initialMarker } }
+        : { kind: "api", provider: seen.provider };
+      await retire(agent.id, request, { ...API_ROUTE, title: titleOf(agent) }, valid);
       return;
     }
     const settings = await readSettings();
@@ -550,8 +545,8 @@ export function createResumer(options: {
     let written = null as ResumeJob | null;
     await store.update(agent.id, (current) => {
       if (!valid()) return undefined;
-      if (options.onlyIfNone && waits(current)) return undefined;
-      if (options.turn && !canWriteTurn(current, options.turn)) return undefined;
+      if (options.onlyIfNone && scanWaits(current, seen.provider)) return undefined;
+      if (options.turn && !turnOwns(current, { row: options.turn.seenRow, initialMarker: options.turn.initialMarker })) return undefined;
       const next = overload ? replanOverload(current, stop, random) : replan(current, stop);
       if (!next) return undefined;
       // A plan only ends the row it found.
@@ -568,25 +563,6 @@ export function createResumer(options: {
     // Recorded outside the update so the job file is never held waiting on the history file.
     if (ended) await record(ended.row, { ...ended.outcome, title: titleOf(agent) });
     if (written) await retireIfSwitchedOff(written);
-  }
-
-  /** Whether a stored row is still the reservation a turn event saw, not a replacement or newer plan. */
-  function samePinnedRow(current: ResumeJob, turn: TurnState): boolean {
-    const pinned = turn.seenRow;
-    return !!pinned && current.id === pinned.id && !isLater(current.baseline, pinned.baseline);
-  }
-
-  /** A turn-event stop still belongs to the row it saw, unless that row was replaced or replanned newer. */
-  function canWriteTurn(current: ResumeJob | null, turn: TurnState): boolean {
-    if (!turn.seenRow) return current === null;
-    if (!current) {
-      // A stop for a strictly later prompt owns a fresh plan even when another hook already
-      // retired the seen pending row for that same prompt.
-      return turn.seenRow.state === "pending" &&
-        turn.initialMarker !== null && turn.initialMarker !== undefined &&
-        isLater(turn.initialMarker, turn.seenRow.baseline);
-    }
-    return samePinnedRow(current, turn);
   }
 
   /**
@@ -671,8 +647,7 @@ export function createResumer(options: {
   /** A pending row seen by this event is retired for a marker newer than its stored baseline, once. */
   async function retireNewer(agentId: string, row: ResumeJob | null, marker: string | null): Promise<boolean> {
     if (!row || row.state !== "pending" || !marker) return false;
-    return retire(agentId, (current) =>
-      current.id === row.id && current.state === "pending" && isLater(marker, current.baseline), NEW_MESSAGE);
+    return retire(agentId, { kind: "newer", seen: row, marker }, NEW_MESSAGE);
   }
 
   /**
@@ -683,16 +658,15 @@ export function createResumer(options: {
    * back on meanwhile is left alone. Unreadable settings retire nothing.
    */
   async function retireIfSwitchedOff(job: ResumeJob): Promise<void> {
-    const pending = (current: ResumeJob) => current.id === job.id && current.state === "pending";
     const settings = await readSettings();
     if (settings && !isProviderOn(job.provider, settings)) {
-      if (await retire(job.agentId, (current) => pending(current) && !isProviderOn(current.provider, settings), providerOff(job.provider))) return;
+      if (await retire(job.agentId, { kind: "providerOff", settings, id: job.id }, providerOff(job.provider))) return;
     }
     if (settings && !settings.resumeBackground) {
-      if (await retire(job.agentId, (current) => pending(current) && current.background === true, backgroundOff())) return;
+      if (await retire(job.agentId, { kind: "backgroundOff", settings, id: job.id }, backgroundOff())) return;
     }
     if ((await overloadRetry()) === false) {
-      await retire(job.agentId, (current) => pending(current) && current.kind === "overload", canceled("overload_off", "overload retry turned off"));
+      await retire(job.agentId, { kind: "overloadOff", id: job.id }, canceled("overload_off", "overload retry turned off"));
     }
   }
 
@@ -754,21 +728,22 @@ export function createResumer(options: {
   }
 
   /**
-   * Removes the agent's job when `matches` accepts the current row, then logs and records why.
-   * A sent record `matches` rejects is removed in the same update without a report when
-   * `clearSent` accepts it; a continue still being sent keeps its claim.
-   * Returns whether a matching job was removed; one that changed meanwhile is left alone, or only
-   * cleared, and nothing is recorded.
+   * Applies a stored reservation change when it matches the current row, then logs and records why.
+   * A removal reports its outcome; a quietly cleared sent record is not recorded. A continue still
+   * being sent keeps its claim. Returns whether a matching job was removed; one that changed
+   * meanwhile is left alone, or only cleared, and nothing is recorded.
    */
-  async function retire(agentId: string, matches: (current: ResumeJob) => boolean, outcome: Outcome, options: { clearSent?: (current: ResumeJob) => boolean; guard?: () => boolean } = {}): Promise<boolean> {
+  async function retire(agentId: string, request: Retire, outcome: Outcome, guard?: AtWrite): Promise<boolean> {
     // Assigned inside the callback, which TypeScript does not follow.
     let removed = null as ResumeJob | null;
     await store.update(agentId, (current) => {
-      if (options.guard && !options.guard()) return undefined;
-      if (!current) return undefined;
-      if (!matches(current)) return current.state === "sent" && options.clearSent?.(current) ? null : undefined;
-      removed = current;
-      return null;
+      if (guard && !guard()) return undefined;
+      const r = retirement(current, request);
+      if (r === "removed") {
+        removed = current;
+        return null;
+      }
+      return r === "cleared" ? null : undefined;
     });
     if (!removed) return false;
     log(outcome.outcome === "interrupted" ? `dropped interrupted continue for ${agentId}` : `${outcome.outcome} ${agentId}: ${outcome.detail}`);
@@ -779,7 +754,7 @@ export function createResumer(options: {
   /** An archived agent's reservation goes with it; a continue already sent is cleared quietly. */
   async function forget(agentId: string): Promise<void> {
     sessions.forgotten(agentId);
-    await retire(agentId, (job) => job.state === "pending", canceled("archived", "agent was archived"), { clearSent: () => true });
+    await retire(agentId, { kind: "archived" }, canceled("archived", "agent was archived"));
   }
 
   /**
@@ -817,7 +792,7 @@ export function createResumer(options: {
     const same = (current: ResumeJob) => isSameJob(current, job);
     const staleDelivery = (): Delivery => ({ result: "changed" });
     const cancel = async (outcome: Cancellation, guard?: () => boolean): Promise<Delivery> => {
-      const removed = await retire(job.agentId, same, { ...outcome, trigger }, guard ? { guard } : {});
+      const removed = await retire(job.agentId, { kind: "checked", checked: job }, { ...outcome, trigger }, guard);
       return removed ? { result: "canceled", reason: outcome.reason } : { result: "changed" };
     };
     const gated = async (gate: Exclude<Gate, null>, title: string | null): Promise<Delivery> => {
@@ -825,7 +800,7 @@ export function createResumer(options: {
       if (gate === "wait") return { result: "busy" };
       if (gate !== "skip") return cancel({ ...gate, title });
       // Switching it back on just now keeps it; the next tick sends it.
-      const removed = await retire(job.agentId, (current) => same(current) && !current.enabled, { outcome: "skipped", detail: "turned off in Auto Resume" });
+      const removed = await retire(job.agentId, { kind: "checkedSkip", checked: job }, { outcome: "skipped", detail: "turned off in Auto Resume" });
       return removed ? { result: "skipped" } : { result: "changed" };
     };
     const labsGate = async (title: string | null): Promise<Delivery | null> => {
@@ -947,11 +922,9 @@ export function createResumer(options: {
     let note: string | undefined;
     let prior: ResumeJob | null = null;
     const claimId = randomUUID();
-    const owns = (current: ResumeJob | null | undefined): current is ResumeJob =>
-      current?.state === "sending" && current.id === job.id && current.claimId === claimId;
     const finalValid = observation.against(latestAgent)();
     const latest = await store.update(job.agentId, (current) => {
-      if (!current || !isSameJob(current, job) || (!manual && !current.enabled)) return undefined;
+      if (!claimEligible(current, job, mode)) return undefined;
       if (!finalValid || !observation.current()) return undefined;
       won = true;
       prior = current;
@@ -959,13 +932,14 @@ export function createResumer(options: {
       return claimed(current, check.identity, verifiedLaunch(check, session.launch), claimId);
     });
     if (!won) return staleResult(latest);
+    const ticket = { prior: prior!, claimId };
     // Read once claimed, so a prompt saved while the agent was being checked is the one sent. A
     // failure here must not leave the claim behind, so it falls back to the built-in prompt.
     const custom = (await readResumeSettings())?.continuePrompt ?? null;
     if (!observation.current()) {
       // The session was replaced while the prompt settings were read: restore the exact pending
       // row only while it is still this claim, never a newer or replaced row.
-      await store.update(job.agentId, (current) => (owns(current) ? prior! : undefined));
+      await store.update(job.agentId, (current) => finishClaim(current, ticket, "restore"));
       return staleDelivery();
     }
     try {
@@ -975,14 +949,14 @@ export function createResumer(options: {
       // A send cut by the daemon closing may already have gone, and its claim is what the next
       // start's recover() drops as interrupted. Only a real send failure is reported as one.
       if (isConnectionClosed(error)) throw error;
-      await store.update(job.agentId, (current) => (owns(current) ? null : undefined));
+      await store.update(job.agentId, (current) => finishClaim(current, ticket, "failed"));
       console.error(`[usage-auto-resume] could not continue ${job.agentId}`, String(error));
       await record(job, { outcome: "send_failed", title: latestTitle, trigger });
       return { result: "send_failed" };
     }
     // The sent row stays until the agent's next turn ends, which clears it without a report. The
     // note went with the continue, so the user's text is not kept any longer.
-    await store.update(job.agentId, (current) => (owns(current) ? sent(current) : undefined));
+    await store.update(job.agentId, (current) => finishClaim(current, ticket, "sent"));
     log(`continued ${job.agentId}${manual ? " on request" : ""}`);
     await record(job, { outcome: "continued", title: latestTitle, trigger });
     return { result: "sent" };
@@ -1013,8 +987,7 @@ export function createResumer(options: {
     for (const job of jobs) {
       if (job.state !== "pending" || isProviderOn(job.provider, settings)) continue;
       // The row stored when the write happens decides, so a reservation turned on again meanwhile stays.
-      await retire(job.agentId, (current) => current.state === "pending" && !isProviderOn(current.provider, settings),
-        providerOff(job.provider));
+      await retire(job.agentId, { kind: "providerOff", settings }, providerOff(job.provider));
     }
     // Pass 2: the background switch, only once an agent can be read and it is off.
     if (settings.resumeBackground || !paseo) return;
@@ -1034,8 +1007,7 @@ export function createResumer(options: {
       // replaced meanwhile: only the reservation checked above is retired.
       const latest = await readSettings();
       if (!latest || latest.resumeBackground) return;
-      await retire(job.agentId, (current) => current.state === "pending" && current.id === job.id
-        && !latest.resumeBackground && current.background === true, backgroundOff());
+      await retire(job.agentId, { kind: "backgroundOff", settings: latest, id: job.id }, backgroundOff());
     }
   }
 
@@ -1044,8 +1016,7 @@ export function createResumer(options: {
     if ((await overloadRetry()) !== false) return;
     for (const job of await store.list()) {
       if (job.kind !== "overload" || job.state !== "pending") continue;
-      await retire(job.agentId, (current) => current.state === "pending" && current.kind === "overload",
-        canceled("overload_off", "overload retry turned off"));
+      await retire(job.agentId, { kind: "overloadOff" }, canceled("overload_off", "overload retry turned off"));
     }
   }
 
@@ -1102,7 +1073,7 @@ export function createResumer(options: {
   async function recover(): Promise<void> {
     for (const job of await store.list()) {
       if (job.state !== "sending") continue;
-      await retire(job.agentId, (current) => current.state === "sending", { outcome: "interrupted" });
+      await retire(job.agentId, { kind: "interrupted" }, { outcome: "interrupted" });
     }
   }
 

@@ -2,6 +2,7 @@ import type { Waiting } from "../shared/rpc";
 import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS, overloadDue, type OverloadStep } from "../shared/schedule";
 import { ACCOUNT_CHANGED, canceled, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
 import type { ResumeJob } from "./store";
+import { isProviderOn, type ProviderSettings } from "../shared/settings";
 
 // How a reservation's row changes. Each transition states which fields it keeps, sets or drops,
 // so no writer builds a row by hand; the resumer decides which one applies and writes it.
@@ -198,6 +199,139 @@ export const sent = (current: ResumeJob): ResumeJob => {
   const { claimId: _claimId, ...rest } = current;
   return { ...rest, state: "sent", note: undefined, userChosenTime: undefined };
 };
+
+/** What a turn event saw: the row, and the latest user message time its first agent read gave. */
+export interface TurnSeen {
+  row: ResumeJob | null;
+  initialMarker: string | null | undefined;
+}
+
+/**
+ * The stored reservation change a caller asks for, naming the row it observed:
+ * - `turnPending` / `turnSent`: the exact row a turn event saw, by id and literal baseline, pending or sent.
+ * - `newer`: the row a turn event saw, still pending and older than a strictly newer message.
+ * - `api`: a reservation of the provider an API billing stop ran on, or the one its turn event saw.
+ * - `checked` / `checkedSkip`: the row a due-time attempt checked, unchanged, or still turned off.
+ * - `archived`: any pending reservation; a sent record is cleared quietly.
+ * - `interrupted`: a send left in flight by a crash.
+ * - `providerOff` / `backgroundOff` / `overloadOff`: pending reservations a switch turned off, all of
+ *   them or only the one an id names.
+ */
+export type Retire =
+  | { kind: "turnPending"; seen: ResumeJob | null }
+  | { kind: "turnSent"; seen: ResumeJob | null }
+  | { kind: "newer"; seen: ResumeJob | null; marker: string }
+  | { kind: "api"; provider: string; seen?: TurnSeen }
+  | { kind: "checked"; checked: ResumeJob }
+  | { kind: "checkedSkip"; checked: ResumeJob }
+  | { kind: "archived" }
+  | { kind: "interrupted" }
+  | { kind: "providerOff"; settings: ProviderSettings; id?: string }
+  | { kind: "backgroundOff"; settings: ProviderSettings; id: string }
+  | { kind: "overloadOff"; id?: string };
+
+/** What a retirement does to the stored row: remove it, clear a sent record quietly, or leave it. */
+export type Retirement = "removed" | "cleared" | "kept";
+
+/** A stored row is still the exact row a turn event saw: the same id, literal baseline and state. */
+const sawRow = (current: ResumeJob, seen: ResumeJob | null, stateName: ResumeJob["state"]): boolean =>
+  !!seen && current.id === seen.id && current.state === stateName && current.baseline === seen.baseline;
+
+/** The row belongs to the provider an API billing stop ran on, and still to the row its turn event saw. */
+const apiPinned = (current: ResumeJob, provider: string, seen: TurnSeen | undefined): boolean =>
+  current.provider === provider &&
+  (!seen || (!!seen.row && current.id === seen.row.id && !isLater(current.baseline, seen.row.baseline)));
+
+/**
+ * Whether a stored reservation change removes the current row or quietly clears its sent record.
+ * A removal is decided first; a sent record is cleared only by the kinds that clear sent records
+ * (a turn's end, an API billing stop, archiving), when its clear rule matches. An empty slot is kept.
+ */
+export function retirement(current: ResumeJob | null, request: Retire): Retirement {
+  if (!current) return "kept";
+  const removes = (() => {
+    switch (request.kind) {
+      case "turnPending":
+        return sawRow(current, request.seen, "pending");
+      case "turnSent":
+        return false;
+      case "newer":
+        return !!request.seen && current.id === request.seen.id && current.state === "pending" &&
+          isLater(request.marker, current.baseline);
+      case "api":
+        return current.state === "pending" && apiPinned(current, request.provider, request.seen);
+      case "checked":
+        return isSameJob(current, request.checked);
+      case "checkedSkip":
+        return isSameJob(current, request.checked) && !current.enabled;
+      case "archived":
+        return current.state === "pending";
+      case "interrupted":
+        return current.state === "sending";
+      case "providerOff":
+        return current.state === "pending" && !isProviderOn(current.provider, request.settings) &&
+          (request.id === undefined || current.id === request.id);
+      case "backgroundOff":
+        return current.state === "pending" && current.id === request.id && !request.settings.resumeBackground &&
+          current.background === true;
+      case "overloadOff":
+        return current.state === "pending" && current.kind === "overload" &&
+          (request.id === undefined || current.id === request.id);
+    }
+  })();
+  if (removes) return "removed";
+  if (current.state !== "sent") return "kept";
+  switch (request.kind) {
+    case "turnSent":
+      return sawRow(current, request.seen, "sent") ? "cleared" : "kept";
+    case "api":
+      return apiPinned(current, request.provider, request.seen) ? "cleared" : "kept";
+    case "archived":
+      return "cleared";
+    default:
+      return "kept";
+  }
+}
+
+/**
+ * Whether a live stop owns the slot it writes: the row the turn event saw, unless replaced or planned
+ * for a newer message; an empty slot belongs to a turn that saw it empty, or to a strictly newer
+ * prompt after its pending row was retired by another hook.
+ */
+export function turnOwns(current: ResumeJob | null, seen: TurnSeen): boolean {
+  if (!seen.row) return current === null;
+  if (!current) {
+    return seen.row.state === "pending" &&
+      seen.initialMarker !== null && seen.initialMarker !== undefined &&
+      isLater(seen.initialMarker, seen.row.baseline);
+  }
+  return current.id === seen.row.id && !isLater(current.baseline, seen.row.baseline);
+}
+
+/** Whether a missed stop must wait: a reservation is being sent, or is pending for the stop's provider. */
+export const scanWaits = (row: ResumeJob | null | undefined, provider: string): boolean =>
+  !!row && (row.state === "sending" || (row.state === "pending" && row.provider === provider));
+
+/** Whether a due-time attempt may claim the checked row; the tick also needs it turned on. */
+export function claimEligible(current: ResumeJob | null, checked: ResumeJob, mode: "auto" | "manual"): current is ResumeJob {
+  return current !== null && isSameJob(current, checked) && (mode === "manual" || current.enabled);
+}
+
+/** The row a winning claim started from and the claim id it wrote, held to finish that claim. */
+export interface ClaimTicket {
+  prior: ResumeJob;
+  claimId: string;
+}
+
+/**
+ * Finishes a claim only while the stored row is still its send: `restore` returns the exact prior
+ * row, `failed` removes it, and `sent` marks the current row sent. Any other row is left alone.
+ */
+export function finishClaim(current: ResumeJob | null, ticket: ClaimTicket, action: "restore" | "failed" | "sent"): ResumeJob | null | undefined {
+  if (!current || current.state !== "sending" || current.id !== ticket.prior.id || current.claimId !== ticket.claimId) return undefined;
+  if (action === "restore") return ticket.prior;
+  return action === "failed" ? null : sent(current);
+}
 
 /** A final capacity failure: pending jobs win, otherwise reserve the next bounded stage, which neither advances nor restarts the limit retry sequence. */
 export function replanOverload(current: ResumeJob | null, stop: Omit<Stop, "plan">, random: () => number): Replan {
