@@ -12,9 +12,12 @@ Closes #
 <!--
 For user-facing changes, describe the same task before and after.
 What did the user do, and what did they see or experience?
-For UI changes, include screenshots of both versions with the same data
-and viewport. Use public-safe examples. You can use this table in place
-of the bullets, with a short description above each screenshot.
+
+For UI changes, show screenshots from the base and current head side by side.
+Use the same public-safe data and viewport. Refresh the screenshots if the UI changes.
+
+The table below can replace only the Before and After bullets.
+Keep Verification and Not verified. Describe each screenshot above the image.
 
 | Before | After |
 | --- | --- |
