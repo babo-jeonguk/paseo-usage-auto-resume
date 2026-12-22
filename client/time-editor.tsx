@@ -1,8 +1,10 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
+import { useReducer } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { ScheduledJob } from "../shared/rpc";
-import { dayChoices, relativeLabel, relativeSpoken, timeEdit, type TimeEditorStart, type TimeEntry } from "./format";
+import { readTimeField, type TimeDraft, type TimeEntry } from "./edit-session";
+import { relativeLabel, relativeSpoken } from "./format";
 import { SpokenText } from "./spoken-text";
 
 type Theme = PluginScreenProps["theme"];
@@ -48,7 +50,7 @@ function createTimeEditorStyles(theme: Theme, compact: boolean) {
  * Replaces the time line while a time is typed. The draft lives with the surface, so a row drawn again
  * keeps it. It opens on the reservation's own time, which saves as is; the server has the final say on
  * any other. Days are counted from the moment it opened; the window check reads the current time on each
- * render, not this surface's clock.
+ * render, not this surface's clock, and Save checks it again.
  */
 export function TimeEditor(props: {
   job: ScheduledJob;
@@ -58,7 +60,7 @@ export function TimeEditor(props: {
   stackDays?: boolean;
   theme: Theme;
   /** The opening entry and the entry as typed. */
-  time: { start: TimeEditorStart; entry: TimeEntry };
+  time: TimeDraft;
   onChange(entry: TimeEntry): void;
   /** Saving is off, as while the reservation could not be refreshed; the typed time stays. */
   locked?: boolean;
@@ -67,17 +69,19 @@ export function TimeEditor(props: {
 }) {
   const { job, now, theme } = props;
   const styles = createTimeEditorStyles(theme, props.compact);
-  const { start, entry } = props.time;
+  const { entry } = props.time;
   const { text, day } = entry;
   // The days the user picked from stay the same calendar days while the editor is open.
-  const choices = dayChoices(job.dueAt, start.openedAt);
-  const { dueAt, unchanged, problem } = timeEdit(job, start, entry);
-  const blocked = !!problem || !!props.locked;
+  const field = readTimeField(props.time, job, !!props.locked);
+  const { choices, feedback, disabled: blocked } = field;
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
   const save = () => {
-    if (blocked) return;
+    const result = field.save();
     // The reservation's own time: nothing moves and nothing is recorded, so saving only closes the editor.
-    if (unchanged) props.onCancel();
-    else if (dueAt) props.onSave(dueAt);
+    if (result.kind === "close") props.onCancel();
+    else if (result.kind === "move") props.onSave(result.dueAt);
+    // An enabled field that stays means the time fell out of range since it was drawn; draw it again to say why.
+    else if (!blocked) redraw();
   };
   // A third day (a weekly reset) does not fit beside the field and buttons on a phone.
   const daysBelow = props.stackDays || (props.compact && choices.length > 2);
@@ -146,13 +150,13 @@ export function TimeEditor(props: {
         </Pressable>
       </View>
       {daysBelow ? days : null}
-      {problem ? (
+      {feedback.kind === "problem" ? (
         <Text style={styles.editError} accessibilityLiveRegion="polite">
-          {problem}
+          {feedback.message}
         </Text>
       ) : (
-        <SpokenText style={styles.editHint} spoken={`${job.waiting ? "Checks again" : "Continues"} ${relativeSpoken(dueAt!, now)}.`}>
-          {job.waiting ? "Checks again" : "Continues"} {relativeLabel(dueAt!, now)}.
+        <SpokenText style={styles.editHint} spoken={`${job.waiting ? "Checks again" : "Continues"} ${relativeSpoken(feedback.dueAt, now)}.`}>
+          {job.waiting ? "Checks again" : "Continues"} {relativeLabel(feedback.dueAt, now)}.
         </SpokenText>
       )}
     </View>
