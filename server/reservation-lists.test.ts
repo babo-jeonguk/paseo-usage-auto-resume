@@ -9,7 +9,7 @@ import type { ResumeJob } from "./store";
 // costs, and what fails the whole request.
 
 const DUE = "2026-10-06T05:02:00.000Z", LATER = "2026-10-06T09:00:00.000Z";
-const CLOSED = () => new Error("Daemon client closed");
+const CLOSED = new Error("Daemon client closed");
 
 const job = (agentId: string, fields: Partial<ResumeJob> = {}): ResumeJob => ({
   id: `${agentId}-row`, agentId, provider: "codex", resetAt: null, dueAt: DUE, baseline: null, attempts: 0, retries: 0,
@@ -61,11 +61,14 @@ test("a reservation row takes its schedule from the store and its name and place
       job("late", { dueAt: LATER, kind: "overload", waiting: "usage", note: "Run the tests.", enabled: false, background: true }),
       job("gone", { state: "sending", resetAt: DUE }),
       job("sent", { state: "sent" }),
+      job("front", { dueAt: "2026-10-06T10:00:00.000Z" }),
     ],
-    agents: { late: () => ({ title: "  Fix login ", workspaceId: "w1", background: false, project: { projectName: "app", workspaceName: "main" } }) },
+    agents: { front: () => ({ background: true }), late: () => ({ title: "  Fix login ", workspaceId: "w1", background: false, project: { projectName: "app", workspaceName: "main" } }) },
     labels: () => [{ provider: "codex", label: " Codex Work " }],
   });
-  assert.deepEqual(await w.scheduled(), [
+  const [front, ...others] = (await w.scheduled()).reverse();
+  assert.deepEqual([front?.agentId, front?.background], ["front", false]);
+  assert.deepEqual(others.reverse(), [
     {
       id: "gone-row", agentId: "gone", provider: "codex", providerLabel: "Codex Work", workspaceId: null, title: null, projectName: null, workspaceName: null,
       resetAt: DUE, dueAt: DUE, enabled: true, sending: true, waiting: undefined, note: undefined, background: false,
@@ -126,7 +129,7 @@ test("a closed connection fails the request, whichever read meets it, and leaves
   const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
   process.on("unhandledRejection", onUnhandled);
   try {
-    const closed = () => { throw CLOSED(); };
+    const closed = () => { throw CLOSED; };
     const rows = { jobs: [job("a1", { background: undefined }), job("a2")], entries: [entry("a1"), entry("a2")] };
     const agents = { a1: () => ({}), a2: () => ({}) };
     for (const [name, w] of Object.entries({
@@ -136,8 +139,8 @@ test("a closed connection fails the request, whichever read meets it, and leaves
       "one agent": world({ ...rows, agents: { ...agents, a2: closed } }),
       "the background flag": world({ ...rows, agents, background: async () => closed() }),
     })) {
-      await assert.rejects(w.scheduled(), /Daemon client closed/, `scheduled: ${name}`);
-      await assert.rejects(w.history(), /Daemon client closed/, `history: ${name}`);
+      await assert.rejects(w.scheduled(), (error) => error === CLOSED, `scheduled: ${name}`);
+      await assert.rejects(w.history(), (error) => error === CLOSED, `history: ${name}`);
     }
     await settled();
     await new Promise((resolve) => setTimeout(resolve, 10));
