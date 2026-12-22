@@ -6,6 +6,7 @@ import type { UsageSource } from "../shared/settings";
 import type { AgentTimelineItem } from "./paseo-types";
 import { detectLimitStop } from "./limit";
 import { detectOverloadStop } from "./overload";
+import { latestPromptEvidence } from "./timeline";
 
 const sources: UsageSource[] = ["codex", "claude", "antigravity"];
 const dir = new URL("./fixtures/", import.meta.url);
@@ -20,13 +21,14 @@ test("every provider has a captured final result", () => {
 test("real CLI final results match only their provider, including Claude's completed notice", () => {
   for (const f of fixtures) {
     // Limit detection runs first, so it must leave every captured overload alone.
-    assert.equal(detectLimitStop(f.outcome, f.timeline, new Date()), null, `${f.source} as a limit`);
-    for (const source of sources) assert.equal(detectOverloadStop(f.outcome, f.timeline, source), source === f.source, `${f.source} as ${source}`);
-    assert.equal(detectOverloadStop({ kind: "canceled", reason: "user" }, f.timeline, f.source), false);
+    const turn = latestPromptEvidence(f.outcome, f.timeline);
+    assert.equal(detectLimitStop(turn, new Date()), null, `${f.source} as a limit`);
+    for (const source of sources) assert.equal(detectOverloadStop(turn, source), source === f.source, `${f.source} as ${source}`);
+    assert.equal(detectOverloadStop(latestPromptEvidence({ kind: "canceled", reason: "user" }, f.timeline), f.source), false);
     if (f.outcome.kind === "failed") {
-      assert.equal(detectOverloadStop(f.outcome, [{ type: "assistant_message", text: "Partial work finished" }], f.source), true);
+      assert.equal(detectOverloadStop(latestPromptEvidence(f.outcome, [{ type: "assistant_message", text: "Partial work finished" }]), f.source), true);
       for (const suffix of [" billing_error", " context_length_exceeded", " authentication failed"]) {
-        assert.equal(detectOverloadStop({ kind: "failed", error: { message: f.outcome.error.message + suffix } }, [], f.source), false);
+        assert.equal(detectOverloadStop(latestPromptEvidence({ kind: "failed", error: { message: f.outcome.error.message + suffix } }, []), f.source), false);
       }
     }
   }
@@ -34,16 +36,18 @@ test("real CLI final results match only their provider, including Claude's compl
 
 test("ordinary output, generic unavailable errors and other capacity products never match", () => {
   for (const text of ["The server was overloaded", "503 UNAVAILABLE", "500 overloaded_error", "502 Bad Gateway", "504 timeout", "stream was interrupted", "Policy-restricted capacity is unavailable. Please try again later.", "Flex capacity unavailable."]) {
+    const failed = latestPromptEvidence({ kind: "failed", error: { message: text } });
+    const completed = latestPromptEvidence({ kind: "completed" }, [{ type: "assistant_message", text }]);
     for (const source of sources) {
-      assert.equal(detectOverloadStop({ kind: "failed", error: { message: text } }, [], source), false, text);
-      assert.equal(detectOverloadStop({ kind: "completed" }, [{ type: "assistant_message", text }], source), false, text);
+      assert.equal(detectOverloadStop(failed, source), false, text);
+      assert.equal(detectOverloadStop(completed, source), false, text);
     }
   }
 });
 
 test("Claude matches its CLI's own overload classes and nothing that only mentions them", () => {
   const completed = { kind: "completed" } as const;
-  const notice = (text: string) => detectOverloadStop(completed, [{ type: "assistant_message", text }], "claude");
+  const notice = (text: string) => detectOverloadStop(latestPromptEvidence(completed, [{ type: "assistant_message", text }]), "claude");
   for (const text of [
     "API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment.",
     'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
@@ -62,14 +66,14 @@ test("Claude reads only the short final synthetic notice and joins only chunks f
   const notice = "API Error: 529 Overloaded.";
   const assistant = (text: string, messageId?: string): AgentTimelineItem => ({ type: "assistant_message", text, messageId });
   const completed = { kind: "completed" } as const;
-  assert.equal(detectOverloadStop(completed, [assistant(notice)], "claude"), true);
+  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice)]), "claude"), true);
   for (const text of [`Earlier: ${notice}`, notice + "x".repeat(300), notice + " billing"]) {
-    assert.equal(detectOverloadStop(completed, [assistant(text)], "claude"), false);
+    assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(text)]), "claude"), false);
   }
-  assert.equal(detectOverloadStop(completed, [assistant(notice), { type: "user_message", text: "Next task" }], "claude"), false);
-  assert.equal(detectOverloadStop(completed, [assistant(notice), assistant("Done")], "claude"), false);
-  assert.equal(detectOverloadStop(completed, [assistant("API Error: 529 ", "m"), assistant("Overloaded.", "m")], "claude"), true);
-  assert.equal(detectOverloadStop(completed, [assistant("API Error: 529 ", "a"), assistant("Overloaded.", "b")], "claude"), false);
+  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice), { type: "user_message", text: "Next task" }]), "claude"), false);
+  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice), assistant("Done")]), "claude"), false);
+  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant("API Error: 529 ", "m"), assistant("Overloaded.", "m")]), "claude"), true);
+  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant("API Error: 529 ", "a"), assistant("Overloaded.", "b")]), "claude"), false);
 });
 
 test("rows another plugin appends do not hide Claude's closing overload notice", () => {
@@ -77,12 +81,12 @@ test("rows another plugin appends do not hide Claude's closing overload notice",
   const assistant = (text: string, messageId?: string): AgentTimelineItem => ({ type: "assistant_message", text, messageId });
   const row: AgentTimelineItem = { type: "plugin", id: "r1", pluginId: "stats", kind: "turn-stats", version: 1, data: { ms: 42_000 } };
   const completed = { kind: "completed" } as const;
-  assert.equal(detectOverloadStop(completed, [assistant(notice), row], "claude"), true);
-  assert.equal(detectOverloadStop(completed, [assistant(notice, "m"), row, row], "claude"), true);
-  assert.equal(detectOverloadStop(completed, [assistant("API Error: 529 ", "m"), row, assistant("Overloaded.", "m"), row], "claude"), true);
-  assert.equal(detectOverloadStop(completed, [assistant("API Error: 529 ", "a"), row, assistant("Overloaded.", "b")], "claude"), false);
-  assert.equal(detectOverloadStop(completed, [assistant(notice), row, { type: "user_message", text: "Next task" }, row], "claude"), false);
-  assert.equal(detectOverloadStop(completed, [assistant(notice), row, assistant("Done")], "claude"), false);
-  assert.equal(detectOverloadStop(completed, [row], "claude"), false);
-  assert.equal(detectOverloadStop({ kind: "canceled", reason: "user" }, [assistant(notice), row], "claude"), false);
+  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice), row]), "claude"), true);
+  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice, "m"), row, row]), "claude"), true);
+  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant("API Error: 529 ", "m"), row, assistant("Overloaded.", "m"), row]), "claude"), true);
+  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant("API Error: 529 ", "a"), row, assistant("Overloaded.", "b")]), "claude"), false);
+  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice), row, { type: "user_message", text: "Next task" }, row]), "claude"), false);
+  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice), row, assistant("Done")]), "claude"), false);
+  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [row]), "claude"), false);
+  assert.equal(detectOverloadStop(latestPromptEvidence({ kind: "canceled", reason: "user" }, [assistant(notice), row]), "claude"), false);
 });

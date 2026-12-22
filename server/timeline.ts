@@ -1,3 +1,4 @@
+import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
 import type { AgentTimelineEntry, AgentTimelineItem } from "./paseo-types";
 
 /** A preceding provider row shows the notification turn starts within the tail. */
@@ -10,23 +11,52 @@ export function isNotificationOnlyTurn(timeline: readonly AgentTimelineEntry[], 
     item.metadata?.synthetic === true && item.metadata?.source === "claude_task_notification");
 }
 
-/** The evidence the latest tail holds about one ended turn, separate from whether to admit it. */
-export interface LiveTurnView {
+/** What one turn left as evidence, chosen once by the path that knows which turn it is. */
+export interface TurnEvidence {
+  readonly outcome: PluginTurnOutcome;
   /** Provider rows carry turn IDs, so only rows of the exact turn can be its evidence. */
-  identified: boolean;
-  /** A newer turn or later prompt follows this turn in the tail. */
-  stale: boolean;
-  /** A nonblank provider row of the exact hooked turn is present in this tail. */
-  present: boolean;
-  /** A provider row precedes that first exact row, so the turn is not clipped at the tail boundary. */
-  preceded: boolean;
-  /** This turn's provider items after its latest prompt, and only those that may supply notices. */
-  items: AgentTimelineItem[];
+  readonly identified: boolean;
+  /** The message of each error row and each non-info notification row, in timeline order. */
+  readonly notices: readonly string[];
   /** The closing assistant text of this turn's final output, or empty when it is not final. */
-  closing: string;
+  readonly closing: string;
+}
+
+/** The evidence the latest tail holds about one ended turn, separate from whether to admit it. */
+export interface LiveTurnView extends TurnEvidence {
+  /** A newer turn or later prompt follows this turn in the tail. */
+  readonly stale: boolean;
+  /** A nonblank provider row of the exact hooked turn is present in this tail. */
+  readonly present: boolean;
+  /** A provider row precedes that first exact row, so the turn is not clipped at the tail boundary. */
+  readonly preceded: boolean;
 }
 
 const nonblank = (value: string | null | undefined): value is string => !!value && value.trim() !== "";
+
+/** The rows after the latest user prompt, or all rows when there is none. */
+function afterLatestPrompt<T>(rows: readonly T[], typeOf: (row: T) => string): T[] {
+  const promptIndex = rows.findLastIndex((row) => typeOf(row) === "user_message");
+  return rows.slice(promptIndex + 1);
+}
+
+function noticesOf(items: readonly AgentTimelineItem[]): string[] {
+  const texts: string[] = [];
+  for (const item of items) {
+    if (item.type === "error") texts.push(item.message);
+    else if (item.type === "notification" && item.level !== "info") texts.push(item.message);
+  }
+  return texts;
+}
+
+/** The evidence of the latest prompt's turn when no turn ID is known. */
+export function latestPromptEvidence(
+  outcome: PluginTurnOutcome,
+  items: readonly AgentTimelineItem[] = [],
+): TurnEvidence {
+  const turnItems = afterLatestPrompt(items, (item) => item.type);
+  return { outcome, identified: false, notices: noticesOf(turnItems), closing: closingAssistantText(turnItems) };
+}
 
 /**
  * Reads the latest tail for one ended turn. Tails without turn IDs keep the legacy latest-prompt
@@ -34,20 +64,27 @@ const nonblank = (value: string | null | undefined): value is string => !!value 
  * provider row or a submitted untagged prompt after the turn's first row makes the view stale.
  * Closing output is never joined across unknown rows or promoted past later provider activity.
  */
-export function liveTurnView(entries: readonly AgentTimelineEntry[], turnId: string | null | undefined): LiveTurnView {
+export function liveTurnView(
+  entries: readonly AgentTimelineEntry[],
+  turnId: string | null | undefined,
+  outcome: PluginTurnOutcome,
+): LiveTurnView {
   const providerRows = entries.filter(({ item }) => item.type !== "plugin");
   const hookTurnId = nonblank(turnId) ? turnId : null;
   const rowTurn = (entry: AgentTimelineEntry): string | null => nonblank(entry.turnId) ? entry.turnId : null;
   const identified = providerRows.some((entry) => rowTurn(entry) !== null);
   if (!identified) {
-    const promptIndex = providerRows.findLastIndex(({ item }) => item.type === "user_message");
-    const items = providerRows.slice(promptIndex + 1).map(({ item }) => item);
-    return { identified: false, stale: false, present: false, preceded: false, items, closing: closingAssistantText(items) };
+    return {
+      ...latestPromptEvidence(outcome, providerRows.map(({ item }) => item)),
+      stale: false,
+      present: false,
+      preceded: false,
+    };
   }
   if (hookTurnId === null) {
     const stale = providerRows.some(({ item, turnId: rowId }) =>
       item.type === "user_message" && nonblank(rowId));
-    return { identified: true, stale, present: false, preceded: false, items: [], closing: "" };
+    return { outcome, identified: true, stale, present: false, preceded: false, notices: [], closing: "" };
   }
   const anchor = providerRows.findIndex((entry) => rowTurn(entry) === hookTurnId);
   let stale = false;
@@ -65,20 +102,27 @@ export function liveTurnView(entries: readonly AgentTimelineEntry[], turnId: str
       }
     }
   }
-  const promptIndex = providerRows.findLastIndex(({ item }) => item.type === "user_message");
-  const items = providerRows.slice(promptIndex + 1)
+  const items = afterLatestPrompt(providerRows, ({ item }) => item.type)
     .filter((entry) => rowTurn(entry) === hookTurnId)
     .map(({ item }) => item);
   const suffixStart = providerRows.findLastIndex((entry) => rowTurn(entry) !== hookTurnId) + 1;
   const closing = closingAssistantText(providerRows.slice(suffixStart).map(({ item }) => item));
-  return { identified: true, stale, present: anchor !== -1, preceded: anchor > 0, items, closing };
+  return {
+    outcome,
+    identified: true,
+    stale,
+    present: anchor !== -1,
+    preceded: anchor > 0,
+    notices: noticesOf(items),
+    closing,
+  };
 }
 
 /**
  * Read the final provider message, ignoring rows appended by other plugins. Join only
  * chunks with the same non-empty message ID; provider activity still ends the message.
  */
-export function closingAssistantText(timeline: readonly AgentTimelineItem[]): string {
+function closingAssistantText(timeline: readonly AgentTimelineItem[]): string {
   let index = timeline.length - 1;
   while (index >= 0 && timeline[index]?.type === "plugin") index--;
   const last = timeline[index];

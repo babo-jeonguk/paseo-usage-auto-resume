@@ -198,7 +198,7 @@ function tailEvidence(
   turnId: string | null,
   observedAt: Date,
 ): TailEvidence {
-  const view = liveTurnView(entries, turnId);
+  const view = liveTurnView(entries, turnId, outcome);
   return {
     identified: view.identified,
     stale: view.stale,
@@ -206,10 +206,10 @@ function tailEvidence(
     wholeFinish: view.preceded && view.closing.trim() !== "",
     judge() {
       if (outcome.kind === "completed" && isNotificationOnlyTurn(entries, turnId)) return { kind: "notification-only" };
-      const limit = detectLimitStop(outcome, view.items, observedAt, view);
+      const limit = detectLimitStop(view, observedAt);
       if (limit) return { kind: "limit", resetAt: limit.resetAt };
       return (source: UsageSource | null): EndVerdict => {
-        if (source && detectOverloadStop(outcome, view.items, source, view.closing)) return { kind: "overload", source };
+        if (source && detectOverloadStop(view, source)) return { kind: "overload", source };
         if (outcome.kind === "completed") return { kind: "finished" };
         if (outcome.kind === "failed") return { kind: "failed" };
         return { kind: "stopped" };
