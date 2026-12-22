@@ -29,6 +29,13 @@ export const ACCOUNT_CHANGED = canceled("account_changed", "account or model cha
 export const API_ROUTE = canceled("api_route", "authentication uses API billing");
 const TURN_FINISHED = canceled("turn_finished", "a turn finished before the scheduled continue");
 
+/** Automatic resume is turned off for this provider. */
+export const providerOff = (provider: string) => canceled("provider_off", `automatic resume is turned off for ${provider}`);
+/** Automatic resume is turned off for background agents. */
+export const backgroundOff = () => canceled("background_off", "automatic resume is turned off for background agents");
+/** A subagent is the parent agent's to resume. */
+export const subagentCanceled = () => canceled("subagent", "subagents are managed by their parent agent");
+
 /** Statuses a continue can be sent in when no turn is running. */
 const RESUMABLE = new Set<PaseoAgent["status"]>(["idle", "error", "closed"]);
 

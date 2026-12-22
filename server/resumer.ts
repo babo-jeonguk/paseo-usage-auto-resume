@@ -1,7 +1,7 @@
 import { subscriptionModel, type AgentTimelineEntry, type AgentTimelineItem, type PaseoAgent, type PaseoApi } from "./paseo-types";
 import type { PluginHookEvents, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
-import { ACCOUNT_CHANGED, agentGate, API_ROUTE, canceled, isLater, NEW_MESSAGE, resolveLiveSettlement, turnAction, turnEventOf, type Cancellation, type Gate, type Outcome, type TurnEvent } from "./decisions";
+import { API_ROUTE, backgroundOff, canceled, isLater, NEW_MESSAGE, providerOff, resolveLiveSettlement, subagentCanceled, turnAction, turnEventOf, type Cancellation, type Outcome, type TurnEvent } from "./decisions";
 import { claimEligible, claimed, finishClaim, isSameJob, noted, pinned, postponed, replan, replanOverload, rescheduled, retirement, scanWaits, switched, turnOwns, verified, type Pin, type Plan, type Retire } from "./reservation";
 import { detectOverloadStop } from "./overload";
 import { detectLimitStop, type LimitStop } from "./limit";
@@ -12,8 +12,9 @@ import { createSubscriptionReader, type LaunchContext, type SubscriptionReader }
 import { RETRY_DELAYS_MS, rescheduleWindow } from "../shared/schedule";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
 import { cliFor, providerLabels } from "./providers";
-import { autoDelay, planFor, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
+import { planFor, unknownCheck, type SubscriptionCheck } from "./quota";
 import { continuePrompt, DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
+import { checkCli, checkLabs, checkProvider, decideLive, decideUsage, scopePlan, type UsageDecision } from "./delivery-policy";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
@@ -86,10 +87,6 @@ function log(message: string): void {
 }
 
 const titleOf = (agent: Pick<PaseoAgent, "title">): string | null => agent.title?.trim() || null;
-
-const providerOff = (provider: string) => canceled("provider_off", `automatic resume is turned off for ${provider}`);
-const backgroundOff = () => canceled("background_off", "automatic resume is turned off for background agents");
-const subagentCanceled = () => canceled("subagent", "subagents are managed by their parent agent");
 
 /** The tick's attempt at a due job, or Resume now's on the user's request. */
 type DeliverMode = "auto" | "manual";
@@ -761,9 +758,7 @@ export function createResumer(options: {
    * A used-up window, or a stated reset still ahead, moves a due job to when it renews; unverified
    * auth or usage moves it to the next check. Stale when the observed session was invalidated.
    */
-  async function postpone(job: ResumeJob, check: SubscriptionCheck, at: Date, launch: ResumeJob["launch"], valid: () => boolean, precheck?: () => Promise<boolean>): Promise<"postponed" | "stale" | "continue"> {
-    const delay = autoDelay(check, at, job.resetAt);
-    if (delay.kind === "continue") return "continue";
+  async function postpone(job: ResumeJob, usage: Extract<UsageDecision, { kind: "postpone" }>, check: SubscriptionCheck, at: Date, launch: ResumeJob["launch"], valid: () => boolean, precheck?: () => Promise<boolean>): Promise<"postponed" | "stale"> {
     if (precheck && !(await precheck())) return "stale";
     if (!valid()) return "stale";
     let stale = false;
@@ -773,7 +768,7 @@ export function createResumer(options: {
         return undefined;
       }
       return current && isSameJob(current, job) && current.enabled
-        ? postponed(current, { renewsAt: delay.renewsAt, waiting: delay.waiting, identity: check.identity, at, usedUp: delay.usedUp, launch: verifiedLaunch(check, launch) }) : undefined;
+        ? postponed(current, { renewsAt: usage.renewsAt, waiting: usage.waiting, identity: check.identity, at, usedUp: usage.usedUp, launch: verifiedLaunch(check, launch) }) : undefined;
     });
     return stale ? "stale" : "postponed";
   }
@@ -795,25 +790,18 @@ export function createResumer(options: {
       const removed = await retire(job.agentId, { kind: "checked", checked: job }, { ...outcome, trigger }, guard);
       return removed ? { result: "canceled", reason: outcome.reason } : { result: "changed" };
     };
-    const gated = async (gate: Exclude<Gate, null>, title: string | null): Promise<Delivery> => {
-      // A turn holds the continue without reading usage; the tick tries again after it.
-      if (gate === "wait") return { result: "busy" };
-      if (gate !== "skip") return cancel({ ...gate, title });
-      // Switching it back on just now keeps it; the next tick sends it.
-      const removed = await retire(job.agentId, { kind: "checkedSkip", checked: job }, { outcome: "skipped", detail: "turned off in Auto Resume" });
-      return removed ? { result: "skipped" } : { result: "changed" };
-    };
     const labsGate = async (title: string | null): Promise<Delivery | null> => {
       if (job.kind !== "overload") return null;
-      const on = await overloadRetry();
-      if (on === null) return { result: "unavailable" };
-      return on ? null : cancel({ ...canceled("overload_off", "overload retry turned off"), title });
+      const labs = checkLabs(job, await overloadRetry());
+      if (labs.kind === "unavailable") return { result: "unavailable" };
+      if (labs.kind === "cancel") return cancel({ ...labs.outcome, title });
+      return null;
     };
-    const checkProvider = async (title: string | null): Promise<Delivery | ProviderSettings> => {
-      const settings = await readSettings();
-      if (!settings) return { result: "unavailable" };
-      if (!isProviderOn(job.provider, settings)) return cancel({ ...providerOff(job.provider), title });
-      return settings;
+    const providerGate = async (title: string | null): Promise<Delivery | ProviderSettings> => {
+      const p = checkProvider(job, await readSettings());
+      if (p.kind === "unavailable") return { result: "unavailable" };
+      if (p.kind === "cancel") return cancel({ ...p.outcome, title });
+      return p.settings;
     };
     const checkAgent = async (
       agent: PaseoAgent | null,
@@ -822,25 +810,32 @@ export function createResumer(options: {
       title: string | null,
     ): Promise<Delivery | PaseoAgent> => {
       // A subagent is the parent's to resume: a reservation made before this check ends here, ahead
-      // of the background switch and every other check, like an agent that is gone.
-      if (agent && isSubagent(agent)) return cancel({ ...subagentCanceled(), title });
-      // Step 2 precedes the agent's state: the stored flag decides on its own, even when the agent
-      // is gone, and a row written before the switch existed reads the agent when it still exists.
-      if (!settings.resumeBackground && (job.background === true || (agent && (await isBackground(api, agent))))) {
-        return cancel({ ...backgroundOff(), title });
+      // of the background switch and every other check, like an agent that is gone. Step 2 precedes
+      // the agent's state: the stored flag decides on its own, even when the agent is gone, and a
+      // row written before the switch existed reads the agent when it still exists.
+      const plan = scopePlan(job, settings, agent);
+      const scope = typeof plan === "object"
+        ? (await isBackground(api, plan.readBackgroundFor) ? "blockedBackground" : "ordinary")
+        : plan;
+      const live = decideLive(job, mode, { source, agent, scope });
+      if (live.kind === "cancel") return cancel({ ...live.outcome, title });
+      // A turn holds the continue without reading usage; the tick tries again after it.
+      if (live.kind === "busy") return { result: "busy" };
+      if (live.kind === "skip") {
+        // Switching it back on just now keeps it; the next tick sends it.
+        const removed = await retire(job.agentId, { kind: "checkedSkip", checked: job }, { outcome: "skipped", detail: "turned off in Auto Resume" });
+        return removed ? { result: "skipped" } : { result: "changed" };
       }
-      const gate = agentGate(job, agent, mode, source);
-      if (gate) return gated(gate, title);
-      // agentGate returned null, which it only does for an agent it found.
-      return agent!;
+      return live.agent;
     };
 
     const labs = await labsGate(null);
     if (labs) return labs;
-    const settings = await checkProvider(null);
+    const settings = await providerGate(null);
     if ("result" in settings) return settings;
-    const source = cliFor((await api.config.get()).config, job.provider);
-    if (!source) return cancel(canceled("unsupported_cli", `${job.provider} no longer runs Claude, Codex, Antigravity, or OpenCode`));
+    const cli = checkCli(job, cliFor((await api.config.get()).config, job.provider));
+    if (cli.kind === "cancel") return cancel(cli.outcome);
+    const { source } = cli;
     const observation = sessions.begin(job.agentId);
     const preAgent = agentOrThrow(await paseoResumeReads(api).agent(job.agentId));
     observation.bindFirst(preAgent);
@@ -853,41 +848,30 @@ export function createResumer(options: {
     const session = observation.route(job.provider, job);
     const check = await inspect(api, agent, source, at, session);
     if (!observation.current()) return staleDelivery();
-    if (check.auth === "api") {
+    const usage = decideUsage(job, mode, at, check);
+    if (usage.kind === "cancel") {
       if (!(await earlySessionValid())) return staleDelivery();
-      return cancel({ ...API_ROUTE, title }, observation.current);
+      return cancel({ ...usage.outcome, title }, observation.current);
     }
-    if (job.identity && check.identity && job.identity !== check.identity) {
-      if (!(await earlySessionValid())) return staleDelivery();
-      return cancel({ ...ACCOUNT_CHANGED, title }, observation.current);
-    }
-    // A pinned identity that the check cannot confirm cannot authorize a ready continue.
-    const effective = job.identity && check.auth === "subscription" && check.status === "ready" && !check.identity
-      ? { ...check, status: "unknown" as const }
-      : check;
-    if (manual) {
-      // Only the account's own usage holds a continue the user asked for; the notice may be outdated.
-      const hold = usageHold(effective, at);
-      if (hold.kind !== "ready") {
-        if (!(await earlySessionValid()) || !observation.current()) return staleDelivery();
-        // Blocked, it keeps its time and switch, but the account and the session that verified it are still saved.
-        const update = { identity: check.identity, launch: verifiedLaunch(check, session.launch) };
-        if (verified(job, update)) {
-          let applied = false;
-          await store.update(job.agentId, (current) => {
-            if (!observation.current() || !current || !same(current)) return undefined;
-            const next = verified(current, update);
-            if (!next) return undefined;
-            applied = true;
-            return next;
-          });
-          if (!applied && !observation.current()) return staleDelivery();
-        }
+    if (usage.kind === "keep") {
+      if (!(await earlySessionValid()) || !observation.current()) return staleDelivery();
+      // Blocked, it keeps its time and switch, but the account and the session that verified it are still saved.
+      const update = { identity: check.identity, launch: verifiedLaunch(check, session.launch) };
+      if (verified(job, update)) {
+        let applied = false;
+        await store.update(job.agentId, (current) => {
+          if (!observation.current() || !current || !same(current)) return undefined;
+          const next = verified(current, update);
+          if (!next) return undefined;
+          applied = true;
+          return next;
+        });
+        if (!applied && !observation.current()) return staleDelivery();
       }
-      if (hold.kind === "used_up") return { result: "used_up", until: hold.renews?.toISOString() ?? null };
-      if (hold.kind === "unverified") return { result: "unverified", waiting: hold.waiting };
-    } else {
-      const held = await postpone(job, effective, at, session.launch, observation.current, earlySessionValid);
+      return usage.answer;
+    }
+    if (usage.kind === "postpone") {
+      const held = await postpone(job, usage, check, at, session.launch, observation.current, earlySessionValid);
       if (held === "stale") return staleDelivery();
       if (held === "postponed") return { result: "postponed" };
     }
@@ -905,7 +889,7 @@ export function createResumer(options: {
     // background flag, and Labs last, so a switch turned off during any of them is seen.
     const latestAgent = agentOrThrow(await paseoResumeReads(api).agent(job.agentId));
     const latestTitle = (latestAgent && titleOf(latestAgent)) ?? title;
-    const currentSettings = await checkProvider(latestTitle);
+    const currentSettings = await providerGate(latestTitle);
     if ("result" in currentSettings) return currentSettings;
     const rechecked = await checkAgent(latestAgent, currentSettings, source, latestTitle);
     if ("result" in rechecked) return rechecked;
