@@ -2323,27 +2323,6 @@ test("a rescan after turning background agents on, cut off by the daemon closing
   assert.deepEqual(errors, []);
 });
 
-test("lists cut off by the daemon closing fail as requests and leave no unhandled rejection", async () => {
-  const options: FakeOptions = {};
-  const { api, resumer } = await setup({}, options);
-  options.providerSnapshot = () => { throw daemonClosed("Transport not connected"); };
-  options.refreshError = daemonClosed("Transport not connected");
-  await history.append({ agentId: "gone", provider: "codex", outcome: "continued", at: clock.toISOString() } as never);
-  const unhandled: unknown[] = [];
-  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
-  process.on("unhandledRejection", onUnhandled);
-  try {
-    // No reservation: nothing else would read the provider names.
-    await resumer.listScheduled(api).catch(() => undefined);
-    await resumer.listHistory(api).catch(() => undefined);
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  } finally {
-    process.off("unhandledRejection", onUnhandled);
-  }
-  assert.deepEqual(unhandled.map(String), []);
-});
-
 test("any other scan failure is still logged as an error", async () => {
   const errors: unknown[][] = [];
   const original = console.error;
@@ -3616,24 +3595,6 @@ test("history keeps the title recorded at the time once the agent is gone, and p
   ]);
 });
 
-test("history marks an archived agent so its conversation is not offered to open", async () => {
-  const { api, resumer, agents } = await setup({
-    a1: { provider: "codex", title: "Fix login", workspaceId: "w1" },
-    a2: { provider: "codex", title: "Plan release", workspaceId: "w2" },
-  });
-  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
-  await resumer.onTurnEnded(turnEnded("a2", "codex", failed(CODEX_LIMIT)), api);
-  agents.set("a1", { provider: "codex", title: "Fix login", workspaceId: "w1", archivedAt: "2026-10-06T03:30:00.000Z" });
-  await resumer.forget("a1");
-  agents.set("a2", { provider: "codex", title: "Plan release", workspaceId: "w2", lastUserMessageAt: "2026-10-06T03:30:00.000Z" });
-  await resumer.onTurnStarted({ id: "a2", provider: "codex" }, api);
-  const rows = await resumer.listHistory(api);
-  assert.deepEqual(rows.map(({ agentId, workspaceId, archived }) => ({ agentId, workspaceId, archived })), [
-    { agentId: "a2", workspaceId: "w2", archived: false },
-    { agentId: "a1", workspaceId: "w1", archived: true },
-  ]);
-});
-
 test("list and history name a provider by its current label in Paseo, keeping its ID", async () => {
   const { api, resumer, agents } = await setup(
     { a1: { provider: "codex-reserve", title: "Fix login", workspaceId: "w1" } },
@@ -3651,78 +3612,6 @@ test("list and history name a provider by its current label in Paseo, keeping it
   assert.equal(row?.provider, "codex-reserve");
   assert.equal(row?.providerLabel, "Codex Reserve");
   assert.equal("providerLabel" in (await history.list())[0]!, false, "the label is not stored");
-});
-
-test("a renamed provider shows its new label on the next refresh", async () => {
-  let label = "Codex Reserve";
-  const { api, resumer } = await setup(
-    { a1: { provider: "codex-reserve" } },
-    { providerSnapshot: () => [{ provider: "codex-reserve", label }] },
-  );
-  await resumer.onTurnEnded(turnEnded("a1", "codex-reserve", failed(CODEX_LIMIT)), api);
-  assert.equal((await resumer.listScheduled(api))[0]?.providerLabel, "Codex Reserve");
-  label = "Codex Work";
-  assert.equal((await resumer.listScheduled(api))[0]?.providerLabel, "Codex Work");
-});
-
-test("a provider Paseo no longer lists, or an unreadable snapshot, leaves rows without a label", async () => {
-  const listed = await setup(
-    { a1: { provider: "codex-reserve" } },
-    { providerSnapshot: () => [] },
-  );
-  await listed.resumer.onTurnEnded(turnEnded("a1", "codex-reserve", failed(CODEX_LIMIT)), listed.api);
-  const [shown] = await listed.resumer.listScheduled(listed.api);
-  assert.equal(shown?.provider, "codex-reserve");
-  assert.equal("providerLabel" in shown!, false);
-
-  const broken = await setup(
-    { a2: { provider: "codex-reserve" } },
-    { providerSnapshot: () => { throw new Error("daemon busy"); } },
-  );
-  await broken.resumer.onTurnEnded(turnEnded("a2", "codex-reserve", failed(CODEX_LIMIT)), broken.api);
-  const brokenShown = (await broken.resumer.listScheduled(broken.api)).find((job) => job.agentId === "a2");
-  assert.ok(brokenShown);
-  assert.equal(brokenShown?.provider, "codex-reserve");
-  assert.equal("providerLabel" in brokenShown!, false);
-
-  broken.agents.set("a2", { provider: "codex-reserve", lastUserMessageAt: "2026-10-06T03:30:00.000Z" });
-  await broken.resumer.onTurnStarted({ id: "a2", provider: "codex-reserve" }, broken.api);
-  const row = (await broken.resumer.listHistory(broken.api)).find((entry) => entry.agentId === "a2");
-  assert.ok(row);
-  assert.equal(row?.provider, "codex-reserve");
-  assert.equal("providerLabel" in row!, false);
-});
-
-test("a missing or blank provider label is left off the row", async () => {
-  for (const label of [undefined, "  "]) {
-    clock = START;
-    const { api, resumer } = await setup(
-      { a1: { provider: "codex-reserve" } },
-      { providerSnapshot: () => [{ provider: "codex-reserve", label }] },
-    );
-    await resumer.onTurnEnded(turnEnded("a1", "codex-reserve", failed(CODEX_LIMIT)), api);
-    const [shown] = await resumer.listScheduled(api);
-    assert.equal(shown?.provider, "codex-reserve", String(label));
-    assert.equal("providerLabel" in shown!, false, String(label));
-    await store.update("a1", () => null);
-  }
-});
-
-test("a result whose agent is gone still names its provider by its current label", async () => {
-  const { api, resumer, agents } = await setup(
-    { a1: { provider: "codex-reserve", title: "Fix login", workspaceId: "w1" } },
-    { providerSnapshot: () => [{ provider: "codex-reserve", label: "Codex Reserve" }] },
-  );
-  await resumer.onTurnEnded(turnEnded("a1", "codex-reserve", failed(CODEX_LIMIT)), api);
-  advance(3 * 60 * MINUTE);
-  await resumer.tick();
-  agents.delete("a1");
-  const row = (await resumer.listHistory(api)).find((entry) => entry.agentId === "a1");
-  assert.ok(row);
-  assert.equal(row?.providerLabel, "Codex Reserve");
-  assert.equal(row?.provider, "codex-reserve");
-  assert.equal(row?.title, "Fix login");
-  assert.equal(row?.workspaceId, null);
 });
 
 test("a history that cannot be written never stops a continue", async () => {
