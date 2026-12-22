@@ -138,13 +138,22 @@ const CLOCK_TIME = /(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b(?:\s*\(([^)]+)\))?/i;
 const STATED_ISO_INSTANT = new RegExp("^" + ISO_INSTANT.source, "i");
 const STATED_CLOCK_TIME = new RegExp("^" + CLOCK_TIME.source, "i");
 const STATED_DATE = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*|\s+)\d{4}(?:\s+\d{1,2}:\d{2}(?:\s*[ap]m)?)?\b/i;
-const CLOCK_RESET = new RegExp(/(?:resets?|renews?|try again|available again)(?:\s+(?:at|after|until))?\s+/.source + CLOCK_TIME.source, "i");
-const RENEWAL_CUE = /\b(try again|resets?|retry|available again|renews?)\b(?:\s*:\s*|\s+)/gi;
+// What every renewal rule reads as a cue. Each rule adds its own prepositions, boundaries and colon
+// handling; `retry` counts only before a duration or in a structured error.
+const RENEWAL_CUE_SOURCE = "(?:resets?|renews?|try again|available again)";
+const CLOCK_RESET = new RegExp(`${RENEWAL_CUE_SOURCE}(?:\\s+(?:at|after|until))?\\s+` + CLOCK_TIME.source, "i");
+const RENEWAL_CUE = new RegExp(`\\b(${RENEWAL_CUE_SOURCE}|retry)\\b(?:\\s*:\\s*|\\s+)`, "gi");
+const RELATIVE_RESET = new RegExp(`(?:${RENEWAL_CUE_SOURCE}|retry)\\s+(?:in|after)\\s+`, "i");
+const DATED_RESET = new RegExp(`${RENEWAL_CUE_SOURCE}(?:\\s+(?:at|on|after))?\\s+([^\\n.(]{4,80})`, "i");
 const REPEATED_CUE = new RegExp("^" + RENEWAL_CUE.source, "i");
 const RENEWAL_ALTERNATIVE = /^[ \t]+or[ \t]+/i;
 const RENEWAL_END = /^[ \t]*(?:$|\r?\n|[!?;·"]|\.(?!\d))/;
 
-/** Missing is undefined so a conflicting final error (null) cannot fall back to a timeline notice. */
+/**
+ * A structured provider error is long and diagnostic, so its stated renewal must be unambiguous:
+ * every marked time has to agree. Missing is undefined so a conflicting final error (null) cannot
+ * fall back to a timeline notice.
+ */
 function statedRenewal(texts: readonly string[], observedAt: Date): Date | null | undefined {
   let reset: Date | undefined;
   for (const text of texts) {
@@ -187,10 +196,8 @@ function renewalValue(text: string, observedAt: Date, allowAbsolute: boolean, in
   const relative = /^(in|after)\s+/i.exec(text);
   const durationText = relative ? text.slice(relative[0].length) : text;
   if (relative || inheritDuration) {
-    const duration = DURATION.exec(durationText);
-    if (duration) {
-      return { instant: durationInstant(duration[0], observedAt), rest: durationText.slice(duration[0].length), relative: true };
-    }
+    const duration = durationPrefix(durationText, observedAt);
+    if (duration) return { ...duration, relative: true };
   }
   if (!allowAbsolute || relative?.[1]?.toLowerCase() === "in") return null;
   const value = text.replace(/^(?:at|on|after|until)\s+/i, "");
@@ -207,7 +214,10 @@ function renewalValue(text: string, observedAt: Date, allowAbsolute: boolean, in
   return date ? { instant: datedInstant(date[0]), rest: value.slice(date[0].length), relative: false } : null;
 }
 
-/** Extracts the renewal instant from a limit notice. */
+/**
+ * Extracts the renewal instant from a limit notice. A notice is short, so the first time it states
+ * is taken; that is why it stays apart from `statedRenewal`.
+ */
 export function parseResetAt(text: string, observedAt: Date): Date | null {
   return epochResetAt(text) ?? relativeResetAt(text, observedAt) ?? absoluteResetAt(text, observedAt);
 }
@@ -223,15 +233,16 @@ function epochInstant(value: number): Date {
 }
 
 function relativeResetAt(text: string, observedAt: Date): Date | null {
-  const marker = /(?:try again|resets?|retry|available again|renews?)\s+(?:in|after)\s+/i.exec(text);
-  return marker ? durationResetAt(text.slice(marker.index + marker[0].length), observedAt) : null;
+  const marker = RELATIVE_RESET.exec(text);
+  const duration = marker ? durationPrefix(text.slice(marker.index + marker[0].length), observedAt) : null;
+  return duration ? duration.instant : null;
 }
 
-function durationResetAt(text: string, observedAt: Date): Date | null {
-  // Only the duration right after the marker ("2 hours 13 minutes", "6h53m44s"); later digits,
-  // such as a request ID, are not part of it.
+// Only the duration right after the marker ("2 hours 13 minutes", "6h53m44s"); later digits,
+// such as a request ID, are not part of it.
+function durationPrefix(text: string, observedAt: Date): { instant: Date | null; rest: string } | null {
   const duration = DURATION.exec(text);
-  return duration ? durationInstant(duration[0], observedAt) : null;
+  return duration ? { instant: durationInstant(duration[0], observedAt), rest: text.slice(duration[0].length) } : null;
 }
 
 function durationInstant(duration: string, observedAt: Date): Date | null {
@@ -252,7 +263,7 @@ function absoluteResetAt(text: string, observedAt: Date): Date | null {
   const clock = clockResetAt(text, observedAt);
   if (clock) return clock;
   // Codex weekly: "try again at Oct 9th, 2026 4:13 AM". Date.parse rejects ordinal suffixes.
-  const dated = /(?:resets?|renews?|try again|available again)(?:\s+(?:at|on|after))?\s+([^\n.(]{4,80})/i.exec(text);
+  const dated = DATED_RESET.exec(text);
   const instant = dated && datedInstant(dated[1]!);
   return instant && instant.getTime() > observedAt.getTime() ? instant : null;
 }
