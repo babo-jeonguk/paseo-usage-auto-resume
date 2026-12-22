@@ -291,6 +291,11 @@ test("overload facts that cannot be read leave the finish Labs off would see, fi
   await late.ended();
   assert.deepEqual(late.trace, [...FIRST, "tail", "labs", "cli", "agent", "jobs", "history"]);
   assert.deepEqual([await late.row(), late.said.includes(said)], [null, false]);
+  // The switch itself failing late is no verdict at all: the turn end fails before the last agent read.
+  const failing = await world(t, job(), { labs: broken, tails: [tail(LIMIT), tail("All done.", "turn-1")] });
+  await assert.rejects(failing.ended(), /settings are busy/);
+  assert.deepEqual(failing.trace, [...FIRST, "tail", "labs"]);
+  assert.deepEqual([(await failing.row())?.id, await failing.results(), failing.said], ["A", [], []]);
 });
 
 test("a connection closed while overload facts are read ends the turn end there, first and late", async (t) => {
