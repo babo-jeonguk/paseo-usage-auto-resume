@@ -5,7 +5,7 @@ import type { ResumeNowResult, ScheduledJob } from "../shared/rpc";
 import type { EditEvent } from "./edit-session";
 import { RESUME_NOW_UNFINISHED, SCHEDULE_CHANGED, noteRefusal, refusalLabel, resumeNowToast } from "./format";
 import { historyQueryKey, jobsQueryKey } from "./query-keys";
-import { controlsEdits, listEdits, noteEdit } from "./reservation-edits";
+import { controlsEdits, listEdits, noteEdit, resumeConfirmKey } from "./reservation-edits";
 import { onScheduleChanged } from "./schedule-changes";
 
 const HOST = "host";
@@ -256,6 +256,19 @@ test("only a sent continue leaves the list and closes the popover, after its toa
     assert.equal(f.jobs()!.length, result.result === "sent" ? 1 : 2);
     assert.deepEqual(f.log, ["cancel", `toast ${tone}: ${message}`, ...(result.result === "sent" ? ["close"] : []), "wake", "invalidate jobs", "invalidate history"]);
   }
+});
+
+test("an open Resume now confirmation lasts only while the same reservation is shown at the same time", () => {
+  const shown = job("a", 5);
+  const key = resumeConfirmKey(shown);
+  // A refresh brings a new object, and may change what the confirmation is not about.
+  for (const same of [{}, { enabled: false }, { sending: true }, { title: "Renamed" }, { note: "Rerun the tests" }]) {
+    assert.equal(resumeConfirmKey({ ...shown, ...same }), key, JSON.stringify(same));
+  }
+  // A message sent at the limit replaces the reservation with one for the same reset, so at the same time.
+  assert.notEqual(resumeConfirmKey({ ...shown, id: "a-2" }), key, "replaced at the same time");
+  assert.notEqual(resumeConfirmKey({ ...shown, dueAt: at(6) }), key, "moved");
+  assert.notEqual(resumeConfirmKey(job("b", 5, { id: shown.id })), key, "another conversation");
 });
 
 test("a Resume now without an answer says so, refreshes both lists and waits for them", async (t) => {
