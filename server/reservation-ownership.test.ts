@@ -124,7 +124,14 @@ test("turning a provider off sweeps pending rows of a disabled provider; with an
   assert.equal(of(job({ id: "B" }), { kind: "providerOff", settings: off("codex"), id: "A" }), "kept");
 });
 
-test("the background switch retires only the named pending reservation that was made for a background agent", () => {
+test("after a plan, the background switch already read as off retires the named background reservation without reading it again", () => {
+  assert.equal(of(job({ background: true }), { kind: "backgroundOff", id: "A" }), "removed");
+  assert.equal(of(job({ background: true, id: "B" }), { kind: "backgroundOff", id: "A" }), "kept");
+  assert.equal(of(job({ background: false }), { kind: "backgroundOff", id: "A" }), "kept");
+  assert.equal(of(job({ background: true, state: "sending" }), { kind: "backgroundOff", id: "A" }), "kept");
+});
+
+test("reconciliation retires only the named background reservation while the latest settings it read keep the switch off", () => {
   assert.equal(of(job({ background: true }), { kind: "backgroundOff", settings: bgOff, id: "A" }), "removed");
   assert.equal(of(job({ background: true, id: "B" }), { kind: "backgroundOff", settings: bgOff, id: "A" }), "kept");
   assert.equal(of(job({ background: false }), { kind: "backgroundOff", settings: bgOff, id: "A" }), "kept");

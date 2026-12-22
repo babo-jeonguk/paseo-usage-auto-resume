@@ -5,8 +5,6 @@ import type { ResumeJob } from "./store";
 export interface MarkerLedger {
   /** The agent's last message time captured before the async timeline read; undefined when unobserved. */
   readonly initialMarker: string | null | undefined;
-  /** The latest verified marker by timestamp across all observations; undefined when none was observed. */
-  readonly latestMarker: string | null | undefined;
   /** Records a marker one agent read gave; the latest only moves forward in time. */
   observe(marker: string | null): void;
   /** Sets the initial marker from a later read, only when the first read could not supply one. */
@@ -27,6 +25,7 @@ export function createMarkerLedger(
 ): MarkerLedger {
   const { seenRow } = start;
   let initialMarker = start.initialMarker;
+  /** The latest verified marker by timestamp across all observations; undefined when none was observed. */
   let latestMarker = start.latestMarker;
   /** Undefined before an attempt, the last attempted marker, or null once the pending row was retired. */
   let retiredMarker: string | null | undefined = undefined;
@@ -44,7 +43,6 @@ export function createMarkerLedger(
 
   return {
     get initialMarker() { return initialMarker; },
-    get latestMarker() { return latestMarker; },
     observe,
     repairInitial(marker: string | null): void {
       if (initialMarker === undefined) initialMarker = marker;

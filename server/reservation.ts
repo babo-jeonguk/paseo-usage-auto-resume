@@ -215,7 +215,8 @@ export interface TurnSeen {
  * - `archived`: any pending reservation; a sent record is cleared quietly.
  * - `interrupted`: a send left in flight by a crash.
  * - `providerOff` / `backgroundOff` / `overloadOff`: pending reservations a switch turned off, all of
- *   them or only the one an id names.
+ *   them or only the one an id names. `backgroundOff` with settings also needs those settings to keep
+ *   the switch off; without them the caller has already seen it off.
  */
 export type Retire =
   | { kind: "turnPending"; seen: ResumeJob | null }
@@ -227,7 +228,7 @@ export type Retire =
   | { kind: "archived" }
   | { kind: "interrupted" }
   | { kind: "providerOff"; settings: ProviderSettings; id?: string }
-  | { kind: "backgroundOff"; settings: ProviderSettings; id: string }
+  | { kind: "backgroundOff"; settings?: ProviderSettings; id: string }
   | { kind: "overloadOff"; id?: string };
 
 /** What a retirement does to the stored row: remove it, clear a sent record quietly, or leave it. */
@@ -272,8 +273,8 @@ export function retirement(current: ResumeJob | null, request: Retire): Retireme
         return current.state === "pending" && !isProviderOn(current.provider, request.settings) &&
           (request.id === undefined || current.id === request.id);
       case "backgroundOff":
-        return current.state === "pending" && current.id === request.id && !request.settings.resumeBackground &&
-          current.background === true;
+        return current.state === "pending" && current.id === request.id && current.background === true &&
+          (!request.settings || !request.settings.resumeBackground);
       case "overloadOff":
         return current.state === "pending" && current.kind === "overload" &&
           (request.id === undefined || current.id === request.id);

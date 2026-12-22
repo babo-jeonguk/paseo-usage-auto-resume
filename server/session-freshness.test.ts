@@ -46,9 +46,10 @@ test("a close or a forget invalidates; a reopen with identical settings still co
 
 test("the route prefers the session opened on the asked provider, then that provider's saved launch, never its tokens", () => {
   const fresh = createSessionFreshness();
-  const request = open({ env: { CODEX_HOME: "/codex", CODEX_API_KEY: "secret-token" } });
+  const request = open({ env: { CODEX_HOME: "/codex", CODEX_ACCESS_TOKEN: "synthetic-token" } });
   fresh.opened(request);
-  assert.deepEqual(fresh.begin("a1").route("codex", saved({})), { launch: captureLaunch(request), tokens: captureTokens(request) });
+  assert.deepEqual(captureTokens(request), { CODEX_ACCESS_TOKEN: "synthetic-token" });
+  assert.deepEqual(fresh.begin("a1").route("codex", saved({})), { launch: captureLaunch(request), tokens: { CODEX_ACCESS_TOKEN: "synthetic-token" } });
   const other = saved({});
   assert.deepEqual(fresh.begin("a1").route("claude", saved({ provider: "claude", launch: other.launch })), { launch: other.launch, tokens: undefined });
   assert.deepEqual(fresh.begin("a1").route("claude", other), { launch: undefined, tokens: undefined });

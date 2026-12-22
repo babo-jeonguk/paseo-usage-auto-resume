@@ -19,19 +19,19 @@ function retirer(results: boolean[] = []) {
   return { calls, retire };
 }
 
-test("the latest marker only moves forward in time, and an observed null is not the same as none", () => {
-  const ledger = createMarkerLedger({ seenRow: null, initialMarker: undefined, latestMarker: undefined }, retirer().retire);
-  assert.equal(ledger.latestMarker, undefined);
+test("the latest marker only moves forward in time", async () => {
+  const { calls, retire } = retirer([false, false, false]);
+  const ledger = createMarkerLedger({ seenRow: job({ baseline: null }), initialMarker: undefined, latestMarker: undefined }, retire);
   ledger.observe(null);
-  assert.equal(ledger.latestMarker, null);
+  assert.equal(ledger.newer(), false);
   ledger.observe(T2);
-  assert.equal(ledger.latestMarker, T2);
+  await ledger.retireNewer();
   ledger.observe(T1);
-  assert.equal(ledger.latestMarker, T2);
   ledger.observe(null);
-  assert.equal(ledger.latestMarker, T2);
+  await ledger.retireNewer();
   ledger.observe(T3);
-  assert.equal(ledger.latestMarker, T3);
+  await ledger.retireNewer();
+  assert.deepEqual(calls.map((call) => call.marker), [T2, T3]);
 });
 
 test("a marker advanced only past an initial marker that was observed", () => {

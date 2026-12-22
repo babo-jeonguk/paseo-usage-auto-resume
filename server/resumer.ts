@@ -494,8 +494,8 @@ export function createResumer(options: {
       // reported. The session stays open, so its capture stays too: its next stop must find the
       // same route. A turn event acts only on the row it saw for both its pending row and sent record.
       const gate = await admitAtMutation(api, agent.id, seen.provider, source, options.turn, observation);
-      if (!gate.allowed) return;
-      const valid = gate.valid!;
+      if (!gate.valid) return;
+      const valid = gate.valid;
       const request: Retire = options.turn
         ? { kind: "api", provider: seen.provider, seen: { row: options.turn.seenRow, initialMarker: options.turn.markers.initialMarker } }
         : { kind: "api", provider: seen.provider };
@@ -518,8 +518,8 @@ export function createResumer(options: {
       return;
     }
     const gate = await admitAtMutation(api, agent.id, seen.provider, source, options.turn, observation);
-    if (!gate.allowed) return;
-    const valid = gate.valid!;
+    if (!gate.valid) return;
+    const valid = gate.valid;
     const resetAt = gate.stop ? gate.stop.resetAt : stated;
     if (stated && !resetAt) return;
     const plan: Plan = resetAt ? { kind: "reset", resetAt } : planFor(check, at);
@@ -565,7 +565,7 @@ export function createResumer(options: {
     source: UsageSource,
     turn: TurnState | undefined,
     observation: Observation,
-  ): Promise<{ allowed: boolean; valid?: AtWrite; stop?: LimitStop; agent?: PaseoAgent | null }> {
+  ): Promise<{ valid: AtWrite | null; stop?: LimitStop; agent?: PaseoAgent | null }> {
     const readOf = (final: FinalTurnObservation): AgentRead =>
       final.unreadable
         ? { kind: "unreadable", cause: undefined }
@@ -574,21 +574,21 @@ export function createResumer(options: {
       read: AgentRead,
       unreadable: "allow" | "deny",
       stop?: LimitStop,
-    ): { allowed: boolean; valid?: AtWrite; stop?: LimitStop; agent?: PaseoAgent | null } => {
+    ): { valid: AtWrite | null; stop?: LimitStop; agent?: PaseoAgent | null } => {
       const agent = agentOrNull(read);
       const valid = observation.admit(provider, read, unreadable);
-      if (!valid) return { allowed: false, agent };
-      return stop ? { allowed: true, valid, stop, agent } : { allowed: true, valid, agent };
+      if (!valid) return { valid: null, agent };
+      return stop ? { valid, stop, agent } : { valid, agent };
     };
     if (!turn) {
       const read = await paseoResumeReads(api).agent(agentId);
       return admitted(read, "allow");
     }
     const final = await observeFinalTurn(api, agentId, provider, source, turn);
-    if (final.stale) return { allowed: false, agent: final.agent };
+    if (final.stale) return { valid: null, agent: final.agent };
     if (final.decision) {
       const decision = final.decision;
-      if (decision.kind === "ignore") return { allowed: false, agent: final.agent };
+      if (decision.kind === "ignore") return { valid: null, agent: final.agent };
       if (decision.kind === "confirmedLimit") {
         return admitted(readOf(final), !turn.identified ? "allow" : "deny", { resetAt: decision.resetAt });
       }
@@ -598,7 +598,7 @@ export function createResumer(options: {
       // An independently proven ordinary finish settles even when the session changed; stale
       // evidence can still never authorize a plan or API cleanup.
       await settleFinalOrdinary(agentId, provider, turn, final);
-      return { allowed: false, agent: final.agent };
+      return { valid: null, agent: final.agent };
     }
     return admitted(readOf(final), !turn.identified ? "allow" : "deny");
   }
@@ -622,7 +622,7 @@ export function createResumer(options: {
       if (await retire(job.agentId, { kind: "providerOff", settings, id: job.id }, providerOff(job.provider))) return;
     }
     if (settings && !settings.resumeBackground) {
-      if (await retire(job.agentId, { kind: "backgroundOff", settings, id: job.id }, backgroundOff())) return;
+      if (await retire(job.agentId, { kind: "backgroundOff", id: job.id }, backgroundOff())) return;
     }
     if ((await overloadRetry()) === false) {
       await retire(job.agentId, { kind: "overloadOff", id: job.id }, canceled("overload_off", "overload retry turned off"));

@@ -24,7 +24,9 @@ const settings = (fields: Partial<ProviderSettings> = {}): ProviderSettings => (
 const check = (fields: Partial<SubscriptionCheck> = {}): SubscriptionCheck => ({ auth: "subscription", status: "ready", ...fields });
 const reasonOf = (result: { kind: string; outcome?: { reason?: string } }) => result.kind === "cancel" ? result.outcome?.reason : result.kind;
 
-test("Labs is read only for an overload reservation: unreadable waits, off cancels", () => {
+test("the Labs switch decides only an overload reservation: unreadable waits, off cancels", () => {
+  assert.deepEqual(checkLabs(job(), null), { kind: "go" });
+  assert.deepEqual(checkLabs(job(), false), { kind: "go" });
   assert.deepEqual(checkLabs(job({ kind: "overload" }), null), { kind: "unavailable" });
   assert.equal(reasonOf(checkLabs(job({ kind: "overload" }), false)), "overload_off");
   assert.deepEqual(checkLabs(job({ kind: "overload" }), true), { kind: "go" });
@@ -74,6 +76,9 @@ test("the live decision follows the agent checks in order", () => {
   assert.equal(live(agent({ status: "initializing" })), "agent_busy");
   assert.equal(live(agent({ pendingPermissions: [{}] })), "permission");
   assert.equal(live(agent({ status: "running" })), "busy");
+  assert.equal(live(agent({ status: "running", pendingPermissions: [{}] })), "permission");
+  assert.equal(live(agent({ status: "initializing", pendingPermissions: [{}] })), "agent_busy");
+  assert.equal(live(agent({ status: "running", archivedAt: "2026-10-06T00:00:00.000Z" })), "archived");
   assert.equal(live(agent(), "auto", job({ enabled: false })), "skip");
   assert.equal(live(agent(), "manual", job({ enabled: false })), "proceed");
 });
