@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { subscriptionModel, type PaseoAgent, type PaseoApi } from "./paseo-types";
 import type { UsageSource } from "../shared/settings";
-import { providerLaunch } from "./usage";
+import { providerLaunch } from "./provider-config";
 import { createClaudeCredentialReader, type ClaudeCredentialReader } from "./claude-credentials";
 import { CLI_STOP_GRACE_MS, cliHome, runCli, spawnCli, stopProcessTree } from "./cli-launch";
 import { createOpenCodeUsageReader } from "./opencode-usage";
