@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test, type TestContext } from "node:test";
 import type { ScheduledJob } from "../shared/rpc";
-import { editorLocks, editSession, openEditor, type EditEvent, type EditSession } from "./edit-session";
+import { editorLocks, editSession, openEditor, readTimeField, type EditEvent, type EditSession } from "./edit-session";
 
 const DUE = "2026-10-06T05:02:00.000Z";
 const job = (fields: Partial<ScheduledJob> = {}): ScheduledJob => ({
@@ -149,4 +149,131 @@ test("opening an editor records the moment it is opened, not the surface's last 
     assert.ok(event.type === "open" && event.now >= before && event.now <= after, editor);
     assert.deepEqual({ ...event, now: 0 }, { type: "open", kind: editor, job: job(), now: 0 });
   }
+});
+
+// The time editor, as a surface uses it: opened by the reducer, typed into, read on render and saved.
+
+const on = (day: number, hours: number, minutes: number, seconds = 0, ms = 0) => new Date(2026, 9, day, hours, minutes, seconds, ms);
+/** A time editor on `row`, opened at `opened`; the clock starts there and moves only when told to. */
+function timeEditor(t: TestContext, row: ScheduledJob, opened = NOW) {
+  let clock = opened;
+  t.mock.method(Date, "now", () => clock);
+  let state = editSession(null, openEditor("time", row));
+  let shown = row;
+  return {
+    at: (time: Date) => { clock = time.getTime(); },
+    type: (text: string, day: number) => { state = editSession(state, { type: "set-time", entry: { text, day } }); },
+    refresh: (fields: Partial<ScheduledJob>) => { shown = { ...shown, ...fields }; state = editSession(state, { type: "sync", jobs: [shown] }); },
+    entry: () => state!.time!.entry,
+    read: (locked = false) => readTimeField(state!.time!, shown, locked),
+  };
+}
+const EARLY = (time: string) => ({ kind: "problem", message: `Too early — earliest is ${time}.` });
+const time = (date: Date) => ({ kind: "time", dueAt: date.toISOString() });
+const move = (date: Date) => ({ kind: "move", dueAt: date.toISOString() });
+
+test("a typed time is read on the chosen day in local time, and moves the reservation there", (t) => {
+  const editor = timeEditor(t, job({ dueAt: on(9, 4, 13).toISOString() }));
+  for (const [text, day, expected] of [
+    ["07:30", 1, on(7, 7, 30)], ["7:35", 1, on(7, 7, 35)], ["2215", 0, on(6, 22, 15)], ["705", 1, on(7, 7, 5)], [" 23:59 ", 3, on(9, 23, 59)],
+  ] as const) {
+    editor.type(text, day);
+    const field = editor.read();
+    assert.deepEqual([field.feedback, field.disabled, field.save()], [time(expected), false, move(expected)], text);
+  }
+  for (const bad of ["", "24:00", "12:60", "noon", "1:2", "12:345", "7.30"]) {
+    editor.type(bad, 0);
+    const field = editor.read();
+    assert.deepEqual([field.feedback, field.disabled, field.save()], [{ kind: "problem", message: "Enter a time like 07:30." }, true, { kind: "stay" }], bad);
+    assert.equal(editor.entry().text, bad, "what was typed stays");
+  }
+});
+
+test("the days offered are today and tomorrow, plus the reservation's own day when it is later", (t) => {
+  const near = [{ offset: 0, label: "Today" }, { offset: 1, label: "Tomorrow" }];
+  assert.deepEqual(timeEditor(t, job({ dueAt: on(6, 18, 53).toISOString() })).read().choices, near);
+  t.mock.restoreAll();
+  const weekly = timeEditor(t, job({ dueAt: on(9, 4, 13, 9).toISOString() }));
+  assert.deepEqual(weekly.read().choices, [...near, { offset: 3, label: "Fri, Oct 9" }]);
+  assert.deepEqual(weekly.entry(), { text: "04:13", day: 3 }, "it opens on that day");
+});
+
+test("the reservation's own minute only closes the editor, however it is spelled and whatever the range", (t) => {
+  for (const [name, row, spellings] of [
+    ["a reset with seconds", job({ resetAt: on(6, 18, 51, 27).toISOString(), dueAt: on(6, 18, 53, 27).toISOString() }), ["18:53", "1853", " 18:53"]],
+    ["a jittered overload retry", job({ kind: "overload", dueAt: on(6, 17, 1, 41, 512).toISOString() }), ["17:01"]],
+    ["a check within the minute", job({ waiting: "usage", dueAt: on(6, 17, 1, 30).toISOString() }), ["17:01"]],
+    ["turned off", job({ enabled: false, dueAt: on(6, 9, 5).toISOString() }), ["09:05", "9:05", "905"]],
+    ["due yesterday", job({ dueAt: on(5, 18, 53, 27).toISOString() }), ["18:53"]],
+  ] as const) {
+    const editor = timeEditor(t, row);
+    assert.equal(editor.entry().day, 0, name);
+    editor.at(on(6, 19, 0));
+    for (const text of spellings) {
+      editor.type(text, 0);
+      const field = editor.read();
+      assert.deepEqual([field.feedback, field.disabled, field.save()], [{ kind: "time", dueAt: row.dueAt }, false, { kind: "close" }], `${name}: ${text}`);
+    }
+    // The same minute on another day is a new time, whole minutes only.
+    const [hours, minutes] = [new Date(row.dueAt).getHours(), new Date(row.dueAt).getMinutes()];
+    editor.type(spellings[0], 1);
+    assert.deepEqual(editor.read().save(), move(on(7, hours, minutes)), `${name}: tomorrow`);
+    t.mock.restoreAll();
+  }
+});
+
+test("a reservation due yesterday opens on today, so a changed minute is today's", (t) => {
+  const editor = timeEditor(t, job({ dueAt: on(5, 18, 53, 27).toISOString() }));
+  editor.type("18:54", 0);
+  assert.deepEqual(editor.read().save(), move(on(6, 18, 54)));
+});
+
+test("a changed minute is checked against the reservation's reset as last refreshed", (t) => {
+  const editor = timeEditor(t, job({ resetAt: on(6, 18, 51, 27).toISOString(), dueAt: on(6, 18, 53, 27).toISOString() }));
+  editor.type("18:52", 0);
+  assert.deepEqual(editor.read().feedback, { kind: "problem", message: "Too early — the limit resets at 18:51. Earliest is 18:54." });
+  editor.type("18:54", 0);
+  assert.deepEqual(editor.read().save(), move(on(6, 18, 54)), "the earliest it names saves");
+  editor.refresh({ resetAt: on(6, 19, 0).toISOString() });
+  assert.deepEqual(editor.read().feedback, { kind: "problem", message: "Too early — the limit resets at 19:00. Earliest is 19:02." });
+});
+
+test("an editor open across midnight keeps the days it offered when it opened", (t) => {
+  // Opened at 23:59:55 for 00:30:27 tomorrow; read again five seconds after midnight.
+  const row = job({ dueAt: on(7, 0, 30, 27).toISOString() });
+  const editor = timeEditor(t, row, on(6, 23, 59, 55).getTime());
+  const { choices } = editor.read();
+  editor.at(on(7, 0, 0, 5));
+  editor.refresh({});
+  assert.deepEqual(editor.read().choices, choices);
+  assert.deepEqual([editor.read().feedback, editor.read().save()], [{ kind: "time", dueAt: row.dueAt }, { kind: "close" }]);
+  editor.type("00:45", 1);
+  assert.deepEqual(editor.read().save(), move(on(7, 0, 45)), "Tomorrow is still October 7");
+  editor.type("23:59", 0);
+  assert.deepEqual(editor.read().feedback, EARLY("00:02"), "Today is October 6, now past");
+  t.mock.restoreAll();
+  // Counted from the new day, a reservation two days out would be tomorrow's and lose its own choice.
+  const further = timeEditor(t, job({ dueAt: on(8, 4, 13).toISOString() }), on(6, 23, 59, 55).getTime());
+  further.at(on(7, 0, 0, 5));
+  assert.deepEqual(further.read().choices.map(({ offset }) => offset), [0, 1, 2]);
+});
+
+test("a time that falls out of the range before Save is pressed is not sent", (t) => {
+  const editor = timeEditor(t, job({ waiting: "usage", dueAt: on(6, 17, 30).toISOString() }), on(6, 17, 0, 59).getTime());
+  editor.type("17:02", 0);
+  const shown = editor.read();
+  assert.deepEqual([shown.feedback, shown.disabled], [time(on(6, 17, 2)), false]);
+  editor.at(on(6, 17, 1, 5));
+  assert.deepEqual(shown.save(), { kind: "stay" }, "the button drawn before");
+  assert.deepEqual([editor.read().feedback, editor.read().disabled], [EARLY("17:03"), true], "drawn again, it says why");
+  editor.type("17:03", 0);
+  assert.deepEqual(editor.read().save(), move(on(6, 17, 3)));
+});
+
+test("a locked time editor saves nothing and keeps showing the time typed", (t) => {
+  const editor = timeEditor(t, job({ dueAt: on(6, 18, 53).toISOString() }));
+  assert.deepEqual([editor.read(true).disabled, editor.read(true).save()], [true, { kind: "stay" }], "not even an unchanged one closes");
+  editor.type("19:30", 0);
+  const field = editor.read(true);
+  assert.deepEqual([field.feedback, field.disabled, field.save()], [time(on(6, 19, 30)), true, { kind: "stay" }]);
 });

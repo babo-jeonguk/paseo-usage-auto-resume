@@ -10,7 +10,7 @@ import { editorLocks, openEditor } from "./edit-session";
 import { NoteEditor } from "./note-editor";
 import { SpokenText } from "./spoken-text";
 import { jobsQueryKey } from "./query-keys";
-import { controlsEdits } from "./reservation-edits";
+import { controlsEdits, resumeConfirmKey } from "./reservation-edits";
 import { useScheduleChanges } from "./use-changes";
 import { accentText, bodyText, chipText, clockText, headingText, mutedText } from "./text-styles";
 import { filled, outlined, pressFeedback } from "./button-styles";
@@ -163,8 +163,8 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
               <Icon name="Pencil" size={16} color={colors.foregroundMuted} />
             </Pressable>
           ) : button("Add extra instructions", () => dispatch(openEditor("note", job)), "NotebookPen", noteLocked)}
-          {/* A sibling of the editor, so its key must not repeat the editor's. */}
-          <ResumeNow key={`resume-now-${job.dueAt}`} theme={theme} disabled={changeLocked} pending={resume.isPending}
+          {/* Keyed by what Send would carry, so a replacement at the same time starts a new question; its key must not repeat the editor's. */}
+          <ResumeNow key={resumeConfirmKey(job)} theme={theme} disabled={changeLocked} pending={resume.isPending}
             onSend={() => resume.mutate(job)} />
           {action.isPending ? <ActivityIndicator size="small" color={colors.foregroundMuted} /> : null}
         </>}

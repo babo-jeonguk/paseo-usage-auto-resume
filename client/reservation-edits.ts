@@ -38,6 +38,15 @@ function pin(job: ScheduledJob, agentId = job.agentId): Pin {
   return { agentId, id: job.id, dueAt: job.dueAt };
 }
 
+/**
+ * The key of an open Resume now confirmation: the pin Send would carry, so the question lasts
+ * exactly as long as what it would send. Time alone is not enough, because a new message at the
+ * limit replaces a reservation with another for the same reset, so at the same time.
+ */
+export function resumeConfirmKey(job: ScheduledJob): string {
+  return JSON.stringify(pin(job));
+}
+
 function assertChanged(result: { changed: boolean }) {
   if (!result.changed) throw new Error(SCHEDULE_CHANGED);
 }

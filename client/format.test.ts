@@ -6,9 +6,7 @@ import {
   bulkAction,
   charactersLeft,
   composerLabel,
-  dayChoices,
   dayLabel,
-  dayOffset,
   delayChoices,
   groupByDay,
   historyLabel,
@@ -27,9 +25,6 @@ import {
   resumeNowToast,
   sortProviders,
   summaryLabels,
-  timeEdit,
-  timeEditorStart,
-  timeOnDay,
 } from "./format";
 
 const job = (overrides: Partial<ScheduledJob>): ScheduledJob => ({
@@ -226,27 +221,6 @@ test("the CLI's own provider comes first, then the rest by name", () => {
   assert.deepEqual(sorted.map((entry) => entry.id), ["codex", "codex-reserve", "codex-sub"]);
 });
 
-test("a typed time lands on the chosen day in local time", () => {
-  assert.equal(timeOnDay("07:30", 1, now), new Date(2026, 9, 7, 7, 30).toISOString());
-  assert.equal(timeOnDay("7:05", 0, now), new Date(2026, 9, 6, 7, 5).toISOString());
-  assert.equal(timeOnDay("2215", 0, now), new Date(2026, 9, 6, 22, 15).toISOString());
-  assert.equal(timeOnDay(" 23:59 ", 3, now), new Date(2026, 9, 9, 23, 59).toISOString());
-  for (const bad of ["", "24:00", "12:60", "noon", "1:2", "12:345"]) assert.equal(timeOnDay(bad, 0, now), null, bad);
-});
-
-test("day choices are today and tomorrow, plus the job's own day when it is later", () => {
-  assert.deepEqual(dayChoices(new Date(2026, 9, 6, 18, 53).toISOString(), now), [
-    { offset: 0, label: "Today" },
-    { offset: 1, label: "Tomorrow" },
-  ]);
-  assert.deepEqual(dayChoices(new Date(2026, 9, 9, 4, 13).toISOString(), now), [
-    { offset: 0, label: "Today" },
-    { offset: 1, label: "Tomorrow" },
-    { offset: 3, label: "Fri, Oct 9" },
-  ]);
-  assert.equal(dayOffset(new Date(2026, 9, 9, 4, 13).toISOString(), now), 3);
-});
-
 test("a new time before the reset or over a week out is explained before it is sent", () => {
   const limited = job({ resetAt: new Date(2026, 9, 6, 18, 51).toISOString() });
   assert.equal(
@@ -260,92 +234,12 @@ test("a new time before the reset or over a week out is explained before it is s
   );
   assert.equal(rescheduleProblem(job({}), new Date(2026, 9, 13, 18, 2).toISOString(), now), "Pick a time within 7 days.");
   assert.equal(rescheduleProblem(job({}), new Date(2026, 9, 13, 18, 1).toISOString(), now), null);
-});
-
-test("the time editor opens on the reservation's own minute and day", () => {
-  assert.deepEqual(timeEditorStart(job({ dueAt: new Date(2026, 9, 6, 18, 53, 27).toISOString() }), now), { text: "18:53", day: 0, openedAt: now });
-  assert.deepEqual(timeEditorStart(job({ dueAt: new Date(2026, 9, 9, 4, 13, 9).toISOString() }), now), { text: "04:13", day: 3, openedAt: now });
-});
-
-// The editor as opened at `now`, then typed into; `at` is when its state is read.
-const edit = (row: ScheduledJob, text: string, day: number, at = now) => timeEdit(row, timeEditorStart(row, now), { text, day }, at);
-
-test("a reservation's own time is never too early, even when its seconds put it before the first whole minute", () => {
-  // Planned from a reset with seconds, as an older or current plan saves it: reset 18:51:27, due 18:53:27.
-  const limited = job({ resetAt: new Date(2026, 9, 6, 18, 51, 27).toISOString(), dueAt: new Date(2026, 9, 6, 18, 53, 27).toISOString() });
+  // A reset with seconds: the first whole minute after it is the earliest a user can type.
+  const seconds = job({ resetAt: new Date(2026, 9, 6, 18, 51, 27).toISOString() });
   assert.equal(
-    rescheduleProblem(limited, new Date(2026, 9, 6, 18, 53).toISOString(), now),
+    rescheduleProblem(seconds, new Date(2026, 9, 6, 18, 53).toISOString(), now),
     "Too early — the limit resets at 18:51. Earliest is 18:54.",
-    "18:53:00 alone is before the window",
   );
-  assert.deepEqual(edit(limited, "18:53", 0), { dueAt: limited.dueAt, unchanged: true, problem: null });
-  assert.deepEqual(edit(limited, "1853", 0), { dueAt: limited.dueAt, unchanged: true, problem: null }, "another spelling of the same minute");
-  // A changed minute is checked: the shown earliest saves, the minute before it is refused.
-  assert.deepEqual(edit(limited, "18:54", 0), { dueAt: new Date(2026, 9, 6, 18, 54).toISOString(), unchanged: false, problem: null });
-  assert.deepEqual(edit(limited, "18:52", 0), {
-    dueAt: new Date(2026, 9, 6, 18, 52).toISOString(),
-    unchanged: false,
-    problem: "Too early — the limit resets at 18:51. Earliest is 18:54.",
-  });
-  // Only the day changed: the same text on another day is a new time and is checked as one.
-  assert.deepEqual(edit(limited, "18:53", 1), { dueAt: new Date(2026, 9, 7, 18, 53).toISOString(), unchanged: false, problem: null });
-  assert.deepEqual(edit(limited, "7.30", 0), { dueAt: null, unchanged: false, problem: "Enter a time like 07:30." });
-});
-
-test("an overload retry's jittered time and a verification check within the minute open as valid", () => {
-  const retry = job({ kind: "overload", dueAt: new Date(2026, 9, 6, 17, 1, 41, 512).toISOString() });
-  assert.deepEqual(edit(retry, "17:01", 0), { dueAt: retry.dueAt, unchanged: true, problem: null }, "the jitter is kept, not resampled or rounded");
-  const check = job({ waiting: "usage", dueAt: new Date(2026, 9, 6, 17, 1, 30).toISOString() });
-  assert.deepEqual(edit(check, "17:01", 0), { dueAt: check.dueAt, unchanged: true, problem: null });
-  assert.equal(edit(check, "17:00", 0).problem, "Too early — earliest is 17:02.");
-});
-
-test("without a time given, the window is checked against the clock when the editor is read, not a surface's last tick", (t) => {
-  // A surface's clock ticks every 10–15 s; here it last ticked at 17:00:55 and the real time is 17:01:05.
-  const surfaceTick = new Date(2026, 9, 6, 17, 0, 55).getTime();
-  const real = new Date(2026, 9, 6, 17, 1, 5).getTime();
-  t.mock.method(Date, "now", () => real);
-  const check = job({ waiting: "usage", dueAt: new Date(2026, 9, 6, 17, 30).toISOString() });
-  const start = timeEditorStart(check, surfaceTick);
-  // The server would refuse 17:02 now (earliest 17:03), so the editor must too, and name 17:03.
-  assert.deepEqual(timeEdit(check, start, { text: "17:02", day: 0 }), {
-    dueAt: new Date(2026, 9, 6, 17, 2).toISOString(),
-    unchanged: false,
-    problem: "Too early — earliest is 17:03.",
-  });
-  assert.equal(timeEdit(check, start, { text: "17:03", day: 0 }).problem, null, "the earliest it names saves");
-  assert.deepEqual(timeEdit(check, start, start), { dueAt: check.dueAt, unchanged: true, problem: null }, "the opening time still saves as is");
-});
-
-test("an editor open across midnight keeps the days it offered when it opened", () => {
-  // Opened at 23:59:55 for 00:30:27 tomorrow; read again five seconds after midnight.
-  const opened = new Date(2026, 9, 6, 23, 59, 55).getTime();
-  const afterMidnight = new Date(2026, 9, 7, 0, 0, 5).getTime();
-  const late = job({ dueAt: new Date(2026, 9, 7, 0, 30, 27).toISOString() });
-  const start = timeEditorStart(late, opened);
-  assert.deepEqual(start, { text: "00:30", day: 1, openedAt: opened });
-  assert.deepEqual(timeEdit(late, start, start, afterMidnight), { dueAt: late.dueAt, unchanged: true, problem: null });
-  // Tomorrow as offered at 23:59 is still October 7, not the day after it.
-  assert.deepEqual(timeEdit(late, start, { text: "00:45", day: 1 }, afterMidnight), {
-    dueAt: new Date(2026, 9, 7, 0, 45).toISOString(),
-    unchanged: false,
-    problem: null,
-  });
-  // Today as offered at 23:59 is October 6, now past, and is checked against the current time.
-  assert.deepEqual(timeEdit(late, start, { text: "23:59", day: 0 }, afterMidnight), {
-    dueAt: new Date(2026, 9, 6, 23, 59).toISOString(),
-    unchanged: false,
-    problem: "Too early — earliest is 00:02.",
-  });
-});
-
-test("a reservation already past, even from yesterday, opens unchanged and saves as is", () => {
-  const overdue = job({ dueAt: new Date(2026, 9, 5, 18, 53, 27).toISOString() });
-  assert.deepEqual(timeEditorStart(overdue, now), { text: "18:53", day: 0, openedAt: now });
-  assert.deepEqual(edit(overdue, "18:53", 0), { dueAt: overdue.dueAt, unchanged: true, problem: null });
-  assert.deepEqual(edit(overdue, "18:53", 0, new Date(2026, 9, 6, 19, 0).getTime()), { dueAt: overdue.dueAt, unchanged: true, problem: null }, "after today's 18:53 too");
-  // Typed into, it is a new time today, checked as one.
-  assert.deepEqual(edit(overdue, "18:54", 0), { dueAt: new Date(2026, 9, 6, 18, 54).toISOString(), unchanged: false, problem: null });
 });
 
 test("the server's refusals read the same way", () => {
