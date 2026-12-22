@@ -21,8 +21,9 @@ test("every provider has a captured final result", () => {
 test("real CLI final results match only their provider, including Claude's completed notice", () => {
   for (const f of fixtures) {
     // Limit detection runs first, so it must leave every captured overload alone.
-    assert.equal(detectLimitStop(latestPromptEvidence(f.outcome, f.timeline), new Date()), null, `${f.source} as a limit`);
-    for (const source of sources) assert.equal(detectOverloadStop(latestPromptEvidence(f.outcome, f.timeline), source), source === f.source, `${f.source} as ${source}`);
+    const turn = latestPromptEvidence(f.outcome, f.timeline);
+    assert.equal(detectLimitStop(turn, new Date()), null, `${f.source} as a limit`);
+    for (const source of sources) assert.equal(detectOverloadStop(turn, source), source === f.source, `${f.source} as ${source}`);
     assert.equal(detectOverloadStop(latestPromptEvidence({ kind: "canceled", reason: "user" }, f.timeline), f.source), false);
     if (f.outcome.kind === "failed") {
       assert.equal(detectOverloadStop(latestPromptEvidence(f.outcome, [{ type: "assistant_message", text: "Partial work finished" }]), f.source), true);
@@ -35,9 +36,11 @@ test("real CLI final results match only their provider, including Claude's compl
 
 test("ordinary output, generic unavailable errors and other capacity products never match", () => {
   for (const text of ["The server was overloaded", "503 UNAVAILABLE", "500 overloaded_error", "502 Bad Gateway", "504 timeout", "stream was interrupted", "Policy-restricted capacity is unavailable. Please try again later.", "Flex capacity unavailable."]) {
+    const failed = latestPromptEvidence({ kind: "failed", error: { message: text } });
+    const completed = latestPromptEvidence({ kind: "completed" }, [{ type: "assistant_message", text }]);
     for (const source of sources) {
-      assert.equal(detectOverloadStop(latestPromptEvidence({ kind: "failed", error: { message: text } }, []), source), false, text);
-      assert.equal(detectOverloadStop(latestPromptEvidence({ kind: "completed" }, [{ type: "assistant_message", text }]), source), false, text);
+      assert.equal(detectOverloadStop(failed, source), false, text);
+      assert.equal(detectOverloadStop(completed, source), false, text);
     }
   }
 });
