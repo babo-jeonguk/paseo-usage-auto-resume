@@ -262,17 +262,17 @@ test("a turn proven ordinary late ends its own reservation once, whatever became
 
 test("a declined stop is read once more only when that could settle its reservation", async (t) => {
   const decline = async () => {};
-  const again = async (row: ResumeJob | null, first: Rows, outcome: PluginTurnOutcome = completed) => {
+  const tailReads = async (row: ResumeJob | null, first: Rows, outcome: PluginTurnOutcome = completed) => {
     const w = await world(t, row, { tails: [first], consider: decline });
     await w.ended(outcome);
-    return w.trace.filter((read) => read === "tail").length === 2;
+    return w.trace.filter((read) => read === "tail").length;
   };
-  assert.equal(await again(job(), tail(LIMIT)), true);
-  assert.equal(await again(job({ state: "sent" }), tail(LIMIT)), true);
-  assert.equal(await again(null, tail(LIMIT)), false);
-  assert.equal(await again(job({ state: "sending" }), tail(LIMIT)), false);
-  assert.equal(await again(job(), tail(LIMIT, "turn-1")), false);
-  assert.equal(await again(job(), tail("x"), { kind: "failed", error: { message: LIMIT } }), false);
+  assert.equal(await tailReads(job(), tail(LIMIT)), 2);
+  assert.equal(await tailReads(job({ state: "sent" }), tail(LIMIT)), 2);
+  assert.equal(await tailReads(null, tail(LIMIT)), 1);
+  assert.equal(await tailReads(job({ state: "sending" }), tail(LIMIT)), 1);
+  assert.equal(await tailReads(job(), tail(LIMIT, "turn-1")), 1);
+  assert.equal(await tailReads(job(), tail("x"), { kind: "failed", error: { message: LIMIT } }), 1);
   // A stop that is never offered is treated the same: a subagent's, and an overload the pending row outranks.
   const sub = await world(t, job(), { tails: [tail(LIMIT), tail("All done.", "turn-1")] });
   await sub.ended(completed, { parentAgentId: "p1" });

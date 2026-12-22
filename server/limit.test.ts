@@ -329,7 +329,7 @@ test("one notice read as a provider's structured error and as a notice in the tu
     return next;
   };
   // A structured error is long and diagnostic, so its time must be unambiguous. A short notice
-  // takes the first time it states.
+  // gives one time by a fixed order of forms and is not checked for agreement.
   const cases: Array<[notice: string, structured: Date | null, inTurn: Date | null]> = [
     ["Try again in 2 hours 13 minutes", iso("05:13:00"), iso("05:13:00")],
     ["Try again in 6h53m44s", iso("09:53:44"), iso("09:53:44")],
