@@ -259,16 +259,22 @@ test("only a sent continue leaves the list and closes the popover, after its toa
 });
 
 test("a Resume now without an answer says so, refreshes both lists and waits for them", async (t) => {
-  const f = fixture(t, [job("a", 1)]);
-  const history = deferred<void>();
-  f.refetch.history = history.promise;
-  let finished = false;
-  const done = f.run(controls(f, { resumeNow: () => Promise.reject(new Error("timeout")) }).resume, job("a", 1)).catch(() => { finished = true; });
-  await settle();
-  assert.equal(finished, false);
-  history.resolve();
-  await done;
-  assert.deepEqual(f.log, ["cancel", `toast error: ${RESUME_NOW_UNFINISHED}`, "wake", "invalidate jobs", "invalidate history"]);
+  for (const [first, last] of [["jobs", "history"], ["history", "jobs"]] as const) {
+    const f = fixture(t, [job("a", 1)]);
+    const refetches = { jobs: deferred<void>(), history: deferred<void>() };
+    f.refetch.jobs = refetches.jobs.promise;
+    f.refetch.history = refetches.history.promise;
+    let finished = false;
+    const done = f.run(controls(f, { resumeNow: () => Promise.reject(new Error("timeout")) }).resume, job("a", 1)).catch(() => { finished = true; });
+    await settle();
+    assert.equal(finished, false);
+    refetches[first].resolve();
+    await settle();
+    assert.equal(finished, false, `still waiting for ${last}`);
+    refetches[last].resolve();
+    await done;
+    assert.deepEqual(f.log, ["cancel", `toast error: ${RESUME_NOW_UNFINISHED}`, "wake", "invalidate jobs", "invalidate history"]);
+  }
 });
 
 // Extra instructions belong to the reservation, not to its time.

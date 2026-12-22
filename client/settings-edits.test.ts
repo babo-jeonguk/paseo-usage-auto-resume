@@ -42,13 +42,15 @@ function providers(t: TestContext, values: Partial<ProviderSettings> = {}) {
   const doc = document<ProviderSettings>({ ...DEFAULT_PROVIDER_SETTINGS, ...values });
   const edits = createSettingsEdits("providers");
   const { said, effects } = screen();
+  /** A render whose effects have not run yet. */
+  const bind = () => edits.bind(doc.render() as never, effects);
   const render = () => {
-    const bound = edits.bind(doc.render() as never, effects);
+    const bound = bind();
     bound.afterCommit();
     return bound.edits;
   };
   const ready = () => { const shown = render(); assert.ok(shown.status === "ready"); return shown; };
-  return { doc, edits, said, render, ready };
+  return { doc, edits, said, bind, render, ready };
 }
 function resume(t: TestContext, values: Partial<ResumeSettings> = {}) {
   const doc = document<ResumeSettings>({ ...DEFAULT_RESUME_SETTINGS, ...values });
@@ -66,12 +68,12 @@ const mine = { id: "mine", label: "My Codex" };
 
 test("a switch saves the whole document it was shown with, at that revision", async (t) => {
   const p = providers(t, { disabledProviders: ["zeta"], resumeBackground: true });
-  const before = structuredClone(p.doc.render().values);
+  const held = p.doc.render().values, before = structuredClone(held);
   const shown = p.ready();
   p.doc.publish({ values: { disabledProviders: [], resumeBackground: false }, revision: "r2" });
   const off = shown.provider(mine, false);
   assert.deepEqual(p.doc.writes, [{ op: "save", values: { disabledProviders: ["mine", "zeta"], resumeBackground: true }, revision: "r1" }]);
-  assert.deepEqual(before, { disabledProviders: ["zeta"], resumeBackground: true });
+  assert.deepEqual(held, before, "the values the switch was shown with are not edited in place");
   await p.doc.answer(true);
   assert.equal(await off, true);
   void p.ready().background(true);
@@ -121,6 +123,27 @@ test("a failed save is told once, beside its own control, when its error arrives
   await p.doc.answer(true);
   assert.equal(p.render().failureFor("background"), null);
   assert.equal(p.said.at(-1), "success: Background agents turned on");
+});
+
+test("a render keeps its own failure and error when another save fails before its effects run", async (t) => {
+  const p = providers(t);
+  void p.ready().provider(mine, false);
+  await p.doc.answer(false);
+  p.doc.publish({ saveError: CONFLICT });
+  const late = p.bind();
+  void p.ready().background(true);
+  p.said.length = 0;
+  await p.doc.answer(false);
+  assert.equal(late.edits.failureFor("background"), null);
+  assert.equal(late.edits.failureFor("mine")!.reload, true);
+
+  p.doc.publish({ saveError: "EACCES" });
+  const next = p.bind();
+  late.afterCommit();
+  assert.ok(!p.said.some((line) => line.includes("Resume background agents")), "the conflict is not told as the newer save's");
+  p.said.length = 0;
+  next.afterCommit();
+  assert.deepEqual(p.said, ["warn: [usage-auto-resume] settings save failed: EACCES", "error: Couldn’t turn on Resume background agents. Try again."]);
 });
 
 test("a conflict offers Reload, which clears the note only once it has reloaded and resends nothing", async (t) => {
