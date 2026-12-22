@@ -8,7 +8,7 @@ import { detectLimitStop, type LimitStop } from "./limit";
 import type { HistoryRow, RescheduleResult, ResumeNowResult, ScheduledJob, SetNoteResult } from "../shared/rpc";
 import type { HistoryStore } from "./history";
 import type { JobStore, ResumeJob } from "./store";
-import { captureLaunch, captureTokens, createSubscriptionReader, type LaunchContext, type LaunchTokens, type SubscriptionReader } from "./subscription";
+import { createSubscriptionReader, type LaunchContext, type SubscriptionReader } from "./subscription";
 import { RETRY_DELAYS_MS, rescheduleWindow } from "../shared/schedule";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
 import { cliFor, providerLabels } from "./providers";
@@ -18,7 +18,8 @@ import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
 import { isNotificationOnlyTurn, liveTurnView, promptRecordedAfter, type LiveTurnView } from "./timeline";
-import { agentOrNull, agentOrThrow, paseoResumeReads } from "./resume-reads";
+import { agentOrNull, agentOrThrow, paseoResumeReads, type AgentRead } from "./resume-reads";
+import { createSessionFreshness, eligibleFor, type AtWrite, type Observation } from "./session-freshness";
 
 /** Kept for callers that compare against the built-in prompt; sends go through `continuePrompt`. */
 export const CONTINUE_PROMPT = DEFAULT_CONTINUE_PROMPT;
@@ -65,18 +66,6 @@ interface FinalTurnObservation {
   stale: boolean;
   decision: ReturnType<typeof resolveLiveSettlement> | null;
 }
-
-/** The session route and invalidation epoch captured before reading an agent. */
-interface SessionObservation {
-  agentId: string;
-  epoch: number;
-  remembered: { provider: string; context: LaunchContext; tokens: LaunchTokens } | undefined;
-  /** The runtime session ID of the first agent read, once bound. */
-  sessionId: string | null | undefined;
-}
-
-const eligibleAgent = (agent: PaseoAgent | null, provider: string): agent is PaseoAgent =>
-  !!agent && !agent.archivedAt && agent.provider === provider;
 
 const activeTurnId = (agent: PaseoAgent | null): string | null => {
   const turnId = agent?.activeTurn?.turnId;
@@ -149,47 +138,9 @@ export function createResumer(options: {
   const random = options.random ?? Math.random;
   let paseo: ResumerApi | null = null;
   let ticking = false;
-  /**
-   * Each agent's latest session, with the provider it was opened on: the context a reservation
-   * saves, and beside it the automation token values, which stay in this map and are never saved
-   * or logged.
-   */
-  const launches = new Map<string, { provider: string; context: LaunchContext; tokens: LaunchTokens }>();
-  /** Each agent's session invalidation epoch, advanced synchronously on session open and forget. */
-  const sessionEpochs = new Map<string, number>();
-  const bumpSession = (agentId: string) => sessionEpochs.set(agentId, (sessionEpochs.get(agentId) ?? 0) + 1);
-  const observeSession = (agentId: string): SessionObservation => ({
-    agentId,
-    epoch: sessionEpochs.get(agentId) ?? 0,
-    remembered: launches.get(agentId),
-    sessionId: undefined,
-  });
-  const observationCurrent = (observation: SessionObservation) =>
-    (sessionEpochs.get(observation.agentId) ?? 0) === observation.epoch;
-  const runtimeSessionId = (agent: PaseoAgent | null | undefined): string | null => {
-    const id = agent?.runtimeInfo?.sessionId;
-    return typeof id === "string" && id.trim() ? id : null;
-  };
-  const bindSession = (observation: SessionObservation, agent: PaseoAgent | null | undefined): void => {
-    if (observation.sessionId === undefined) observation.sessionId = runtimeSessionId(agent);
-  };
-  const sessionCompatible = (observation: SessionObservation, agent: PaseoAgent | null | undefined): boolean => {
-    const id = runtimeSessionId(agent);
-    return !observation.sessionId || !id || observation.sessionId === id;
-  };
-  /**
-   * The session the agent opened on `provider` at the observation, else the context its reservation
-   * for that provider saved. A session or reservation of another provider is never used: Paseo
-   * 0.19 switches a conversation's provider under the same agent, and two profiles of one CLI keep
-   * their accounts in different places.
-   */
-  const routeOf = (observation: SessionObservation, provider: string, saved: ResumeJob | null | undefined) => {
-    const remembered = observation.remembered;
-    if (remembered?.provider === provider) return { launch: remembered.context, tokens: remembered.tokens };
-    return { launch: saved?.provider === provider ? saved.launch : undefined, tokens: undefined };
-  };
+  const sessions = createSessionFreshness();
   const readSubscription = options.readSubscription ?? createSubscriptionReader();
-  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens }: ReturnType<typeof routeOf>, mode?: "identity" | "usage") => {
+  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens }: ReturnType<Observation["route"]>, mode?: "identity" | "usage") => {
     try { return await readSubscription(api, agent, source, at, launch, mode, tokens); }
     catch (error) {
       // An unreadable account is that check's fallback; a closed connection says nothing about it.
@@ -214,18 +165,13 @@ export function createResumer(options: {
    */
   const verifiedLaunch = (check: SubscriptionCheck, launch: LaunchContext | undefined) => check.identity ? launch : undefined;
 
-  /** A closed agent invalidates in-flight session observations; its captured launch stays for a reopen. */
   function sessionClosed(agentId: string): void {
-    bumpSession(agentId);
+    sessions.closed(agentId);
   }
 
   // Only the fields read here, so the request type can grow across Paseo versions.
   function rememberSession(request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { labels?: PluginSessionOpenRequest["labels"] | null }): void {
-    // A subagent's session belongs to its parent; nothing here is resumed on its own.
-    if (request.purpose === "interactive" && !isSubagent(request)) {
-      bumpSession(request.agentId);
-      launches.set(request.agentId, { provider: request.provider, context: captureLaunch(request), tokens: captureTokens(request) });
-    }
+    sessions.opened(request);
   }
 
   /** The CLI behind a provider that is turned on, or null when its agents are not resumed. */
@@ -237,7 +183,7 @@ export function createResumer(options: {
   async function onTurnEnded(event: TurnEnded, api: ResumerApi): Promise<void> {
     try {
       const { outcome } = event;
-      const observation = observeSession(event.agent.id);
+      const observation = sessions.begin(event.agent.id);
       // A subagent is the parent's to resume, so its turn end is not inspected: with no row, or a
       // claim left sending, nothing is read or planned. A legacy row is still settled below.
       const subagent = isSubagent(event.agent);
@@ -260,7 +206,7 @@ export function createResumer(options: {
           latestMarker = undefined;
         } else {
           initialAgent = agentOrNull(observed);
-          bindSession(observation, initialAgent);
+          observation.bindFirst(initialAgent);
           initialMarker = initialAgent?.lastUserMessageAt ?? null;
           latestMarker = initialMarker;
         }
@@ -363,7 +309,7 @@ export function createResumer(options: {
       initialAgent: PaseoAgent | null;
       view: LiveTurnView | null;
       turn: TurnState;
-      observation: SessionObservation;
+      observation: Observation;
     },
   ): Promise<void> {
     const state = options.turn;
@@ -377,7 +323,7 @@ export function createResumer(options: {
       agent = agentOrNull(refreshed);
       if (refreshed.kind !== "unreadable") {
         observeMarker(state, agent ? agent.lastUserMessageAt ?? null : null);
-        bindSession(options.observation, agent);
+        options.observation.bindFirst(agent);
       }
     }
     if (view && state.initialMarker === undefined && agent) {
@@ -494,7 +440,7 @@ export function createResumer(options: {
     observation: FinalTurnObservation,
   ): Promise<void> {
     if (observation.decision?.kind !== "ordinary" || observation.decision.outcome !== "finished") return;
-    if (observation.unreadable || !eligibleAgent(observation.agent, provider)) return;
+    if (observation.unreadable || !eligibleFor(observation.agent, provider)) return;
     await applyOrdinaryAction(agentId, hasVerifiedNewer(turn) ? null : turn.seenRow, observation.agent, "finished", provider);
   }
 
@@ -527,11 +473,11 @@ export function createResumer(options: {
     agent: PaseoAgent,
     source: UsageSource,
     seen: SeenStop,
-    options: { onlyIfNone: boolean; turn?: TurnState; observation?: SessionObservation; fallback?: () => Promise<void> },
+    options: { onlyIfNone: boolean; turn?: TurnState; observation?: Observation; fallback?: () => Promise<void> },
   ): Promise<void> {
     const { resetAt: stated, at: observedAt, overload } = seen;
-    const observation = options.observation ?? observeSession(agent.id);
-    bindSession(observation, agent);
+    const observation = options.observation ?? sessions.begin(agent.id);
+    observation.bindFirst(agent);
     // Only a parent agent's stops are resumed; a subagent's reservation is never planned.
     if (isSubagent(agent) || agent.provider !== seen.provider) {
       await options.fallback?.();
@@ -550,11 +496,11 @@ export function createResumer(options: {
     // The session may have closed or been replaced while the stop was being observed; never read
     // credentials for a route that no longer matches this observation, but still settle an
     // independently proven ordinary finish.
-    if (!observationCurrent(observation) || !sessionCompatible(observation, agent)) {
+    if (!observation.against(agent)()) {
       await options.fallback?.();
       return;
     }
-    const session = routeOf(observation, seen.provider, previous);
+    const session = observation.route(seen.provider, previous);
     const { launch } = session;
     const at = now();
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
@@ -566,7 +512,7 @@ export function createResumer(options: {
       // same route. A turn event acts only on the row it saw for both its pending row and sent record.
       const gate = await admitAtMutation(api, agent.id, seen.provider, source, options.turn, observation);
       if (!gate.allowed) return;
-      const valid = () => observationCurrent(observation) && sessionCompatible(observation, gate.agent);
+      const valid = gate.valid!;
       const pinned = (current: ResumeJob) => !options.turn || samePinnedRow(current, options.turn);
       const own = (current: ResumeJob) => current.provider === seen.provider;
       await retire(agent.id, (current) => pinned(current) && own(current) && current.state === "pending",
@@ -590,7 +536,7 @@ export function createResumer(options: {
     }
     const gate = await admitAtMutation(api, agent.id, seen.provider, source, options.turn, observation);
     if (!gate.allowed) return;
-    const valid = () => observationCurrent(observation) && sessionCompatible(observation, gate.agent);
+    const valid = gate.valid!;
     const resetAt = gate.stop ? gate.stop.resetAt : stated;
     if (stated && !resetAt) return;
     const plan: Plan = resetAt ? { kind: "reset", resetAt } : planFor(check, at);
@@ -653,25 +599,26 @@ export function createResumer(options: {
     agentId: string,
     provider: string,
     source: UsageSource,
-    turn?: TurnState,
-    sessionObservation?: SessionObservation,
-  ): Promise<{ allowed: boolean; stop?: LimitStop; agent?: PaseoAgent | null }> {
-    const admitObserved = (
-      observed: { agent: PaseoAgent | null; unreadable: boolean },
-      allowUnreadable: boolean,
+    turn: TurnState | undefined,
+    observation: Observation,
+  ): Promise<{ allowed: boolean; valid?: AtWrite; stop?: LimitStop; agent?: PaseoAgent | null }> {
+    const readOf = (final: FinalTurnObservation): AgentRead =>
+      final.unreadable
+        ? { kind: "unreadable", cause: undefined }
+        : final.agent ? { kind: "found", agent: final.agent } : { kind: "missing" };
+    const admitted = (
+      read: AgentRead,
+      unreadable: "allow" | "deny",
       stop?: LimitStop,
-    ): { allowed: boolean; stop?: LimitStop; agent?: PaseoAgent | null } => {
-      if (observed.unreadable) return stop ? { allowed: allowUnreadable, stop, agent: observed.agent } : { allowed: allowUnreadable, agent: observed.agent };
-      if (!eligibleAgent(observed.agent, provider)) return { allowed: false, agent: observed.agent };
-      return stop ? { allowed: true, stop, agent: observed.agent } : { allowed: true, agent: observed.agent };
+    ): { allowed: boolean; valid?: AtWrite; stop?: LimitStop; agent?: PaseoAgent | null } => {
+      const agent = agentOrNull(read);
+      const valid = observation.admit(provider, read, unreadable);
+      if (!valid) return { allowed: false, agent };
+      return stop ? { allowed: true, valid, stop, agent } : { allowed: true, valid, agent };
     };
-    const sessionStale = (agent: PaseoAgent | null) =>
-      !!sessionObservation && (!observationCurrent(sessionObservation) || !sessionCompatible(sessionObservation, agent));
     if (!turn) {
-      const observed = await paseoResumeReads(api).agent(agentId);
-      const agent = agentOrNull(observed);
-      if (sessionStale(agent)) return { allowed: false, agent };
-      return admitObserved({ agent, unreadable: observed.kind === "unreadable" }, true);
+      const read = await paseoResumeReads(api).agent(agentId);
+      return admitted(read, "allow");
     }
     const final = await observeFinalTurn(api, agentId, provider, source, turn);
     if (final.stale) return { allowed: false, agent: final.agent };
@@ -679,20 +626,17 @@ export function createResumer(options: {
       const decision = final.decision;
       if (decision.kind === "ignore") return { allowed: false, agent: final.agent };
       if (decision.kind === "confirmedLimit") {
-        if (sessionStale(final.agent)) return { allowed: false, agent: final.agent };
-        return admitObserved(final, !turn.identified, { resetAt: decision.resetAt });
+        return admitted(readOf(final), !turn.identified ? "allow" : "deny", { resetAt: decision.resetAt });
       }
       if (decision.kind === "confirmedOverload") {
-        if (sessionStale(final.agent)) return { allowed: false, agent: final.agent };
-        return admitObserved(final, !turn.identified);
+        return admitted(readOf(final), !turn.identified ? "allow" : "deny");
       }
       // An independently proven ordinary finish settles even when the session changed; stale
       // evidence can still never authorize a plan or API cleanup.
       await settleFinalOrdinary(agentId, provider, turn, final);
       return { allowed: false, agent: final.agent };
     }
-    if (sessionStale(final.agent)) return { allowed: false, agent: final.agent };
-    return admitObserved(final, !turn.identified);
+    return admitted(readOf(final), !turn.identified ? "allow" : "deny");
   }
 
   /** Keeps the latest verified marker by timestamp; an observed null stays distinct from unobserved. */
@@ -777,7 +721,7 @@ export function createResumer(options: {
     for (const { agent } of entries) {
       // A subagent is the parent's to resume, so it is skipped before any workspace or timeline read.
       if (isSubagent(agent)) continue;
-      const observation = observeSession(agent.id);
+      const observation = sessions.begin(agent.id);
       const source = isProviderOn(agent.provider, settings) ? cliFor(config, agent.provider) : null;
       if (!source || agent.archivedAt) continue;
       if (Date.parse(agent.updatedAt) < since) continue;
@@ -834,8 +778,7 @@ export function createResumer(options: {
 
   /** An archived agent's reservation goes with it; a continue already sent is cleared quietly. */
   async function forget(agentId: string): Promise<void> {
-    bumpSession(agentId);
-    launches.delete(agentId);
+    sessions.forgotten(agentId);
     await retire(agentId, (job) => job.state === "pending", canceled("archived", "agent was archived"), { clearSent: () => true });
   }
 
@@ -923,32 +866,25 @@ export function createResumer(options: {
     if ("result" in settings) return settings;
     const source = cliFor((await api.config.get()).config, job.provider);
     if (!source) return cancel(canceled("unsupported_cli", `${job.provider} no longer runs Claude, Codex, Antigravity, or OpenCode`));
-    const observation = observeSession(job.agentId);
+    const observation = sessions.begin(job.agentId);
     const preAgent = agentOrThrow(await paseoResumeReads(api).agent(job.agentId));
-    bindSession(observation, preAgent);
+    observation.bindFirst(preAgent);
     const title = preAgent && titleOf(preAgent);
     const agent = await checkAgent(preAgent, settings, source, title);
     if ("result" in agent) return agent;
-    if (!observationCurrent(observation)) return staleDelivery();
+    if (!observation.current()) return staleDelivery();
     // Early inspection-derived results must not outlive a runtime session replacement either.
-    const earlySessionValid = async (): Promise<boolean> => {
-      if (!observationCurrent(observation)) return false;
-      if (!observation.sessionId) return true;
-      const refreshed = await paseoResumeReads(api).agent(job.agentId);
-      const current = agentOrNull(refreshed);
-      return observationCurrent(observation) && refreshed.kind !== "unreadable" &&
-        eligibleAgent(current, job.provider) && sessionCompatible(observation, current);
-    };
-    const session = routeOf(observation, job.provider, job);
+    const earlySessionValid = () => observation.beforeEarlyResult(job.provider, () => paseoResumeReads(api).agent(job.agentId));
+    const session = observation.route(job.provider, job);
     const check = await inspect(api, agent, source, at, session);
-    if (!observationCurrent(observation)) return staleDelivery();
+    if (!observation.current()) return staleDelivery();
     if (check.auth === "api") {
       if (!(await earlySessionValid())) return staleDelivery();
-      return cancel({ ...API_ROUTE, title }, () => observationCurrent(observation));
+      return cancel({ ...API_ROUTE, title }, observation.current);
     }
     if (job.identity && check.identity && job.identity !== check.identity) {
       if (!(await earlySessionValid())) return staleDelivery();
-      return cancel({ ...ACCOUNT_CHANGED, title }, () => observationCurrent(observation));
+      return cancel({ ...ACCOUNT_CHANGED, title }, observation.current);
     }
     // A pinned identity that the check cannot confirm cannot authorize a ready continue.
     const effective = job.identity && check.auth === "subscription" && check.status === "ready" && !check.identity
@@ -958,25 +894,25 @@ export function createResumer(options: {
       // Only the account's own usage holds a continue the user asked for; the notice may be outdated.
       const hold = usageHold(effective, at);
       if (hold.kind !== "ready") {
-        if (!(await earlySessionValid()) || !observationCurrent(observation)) return staleDelivery();
+        if (!(await earlySessionValid()) || !observation.current()) return staleDelivery();
         // Blocked, it keeps its time and switch, but the account and the session that verified it are still saved.
         const update = { identity: check.identity, launch: verifiedLaunch(check, session.launch) };
         if (verified(job, update)) {
           let applied = false;
           await store.update(job.agentId, (current) => {
-            if (!observationCurrent(observation) || !current || !same(current)) return undefined;
+            if (!observation.current() || !current || !same(current)) return undefined;
             const next = verified(current, update);
             if (!next) return undefined;
             applied = true;
             return next;
           });
-          if (!applied && !observationCurrent(observation)) return staleDelivery();
+          if (!applied && !observation.current()) return staleDelivery();
         }
       }
       if (hold.kind === "used_up") return { result: "used_up", until: hold.renews?.toISOString() ?? null };
       if (hold.kind === "unverified") return { result: "unverified", waiting: hold.waiting };
     } else {
-      const held = await postpone(job, effective, at, session.launch, () => observationCurrent(observation), earlySessionValid);
+      const held = await postpone(job, effective, at, session.launch, observation.current, earlySessionValid);
       if (held === "stale") return staleDelivery();
       if (held === "postponed") return { result: "postponed" };
     }
@@ -1013,10 +949,10 @@ export function createResumer(options: {
     const claimId = randomUUID();
     const owns = (current: ResumeJob | null | undefined): current is ResumeJob =>
       current?.state === "sending" && current.id === job.id && current.claimId === claimId;
-    const finalValid = observationCurrent(observation) && sessionCompatible(observation, latestAgent);
+    const finalValid = observation.against(latestAgent)();
     const latest = await store.update(job.agentId, (current) => {
       if (!current || !isSameJob(current, job) || (!manual && !current.enabled)) return undefined;
-      if (!finalValid || !observationCurrent(observation)) return undefined;
+      if (!finalValid || !observation.current()) return undefined;
       won = true;
       prior = current;
       note = current.note;
@@ -1026,7 +962,7 @@ export function createResumer(options: {
     // Read once claimed, so a prompt saved while the agent was being checked is the one sent. A
     // failure here must not leave the claim behind, so it falls back to the built-in prompt.
     const custom = (await readResumeSettings())?.continuePrompt ?? null;
-    if (!observationCurrent(observation)) {
+    if (!observation.current()) {
       // The session was replaced while the prompt settings were read: restore the exact pending
       // row only while it is still this claim, never a newer or replaced row.
       await store.update(job.agentId, (current) => (owns(current) ? prior! : undefined));
