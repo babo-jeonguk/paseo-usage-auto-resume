@@ -456,7 +456,7 @@ test("a running Codex is asked for its login in one session, and for rate limits
 
   // A saved login is read from the home Codex reports, and its rate limits are never asked of Codex.
   const saved = await codexLogin(t);
-  const launch = { ...saved!, env: { ...saved!.env, CODEX_HOME: join(tmpdir(), "no-codex-home") } };
+  const launch = { ...saved!, env: { ...saved!.env, CODEX_HOME: join(saved!.env.CODEX_HOME!, "missing") } };
   const login = await check({ 1: { result: { codexHome: saved!.env.CODEX_HOME } }, 2: { result: { account: { type: "chatgpt" } } }, 3: { result: { config: {} } }, 4: { result: { authMethod: "chatgpt" } } }, { launch });
   assert.equal(login.result.status, "limited");
   assert.ok(login.result.identity);
