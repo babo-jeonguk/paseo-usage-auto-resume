@@ -443,9 +443,11 @@ test("a running Codex is asked for its login in one session, and for rate limits
   const access = accessLaunch();
   const injected = await accessTokenReader(() => ({})).read(api(), agent("codex"), "codex", at, access.launch, "usage", access.tokens);
   assert.equal(injected.status, "limited");
-  const token = await check(answers, access);
-  assert.deepEqual(token.result, injected);
-  assert.deepEqual(token.sent, [...CODEX_REQUESTS, RATE_LIMITS_REQUEST]);
+  for (const authMethod of ["personalAccessToken", "agentIdentity"]) {
+    const token = await check({ ...answers, 4: { result: { authMethod, authToken: null } } }, access);
+    assert.deepEqual(token.result, injected, authMethod);
+    assert.deepEqual(token.sent, [...CODEX_REQUESTS, RATE_LIMITS_REQUEST]);
+  }
 
   // Refused rate limits are missing ones; the account was still read.
   const unread = await check({ ...answers, 5: refused }, access);
@@ -453,15 +455,17 @@ test("a running Codex is asked for its login in one session, and for rate limits
   assert.deepEqual(unread.sent, [...CODEX_REQUESTS, RATE_LIMITS_REQUEST]);
 
   // A saved login is read from the home Codex reports, and its rate limits are never asked of Codex.
-  const { launch } = await codexLogin(t).then((saved) => ({ launch: saved }));
-  const login = await check({ 1: { result: { codexHome: launch!.env.CODEX_HOME } }, 2: { result: { account: { type: "chatgpt" } } }, 3: { result: { config: {} } }, 4: { result: { authMethod: "chatgpt" } } }, { launch });
+  const saved = await codexLogin(t);
+  const launch = { ...saved!, env: { ...saved!.env, CODEX_HOME: join(tmpdir(), "no-codex-home") } };
+  const login = await check({ 1: { result: { codexHome: saved!.env.CODEX_HOME } }, 2: { result: { account: { type: "chatgpt" } } }, 3: { result: { config: {} } }, 4: { result: { authMethod: "chatgpt" } } }, { launch });
   assert.equal(login.result.status, "limited");
   assert.ok(login.result.identity);
   assert.deepEqual(login.sent, CODEX_REQUESTS);
 
   // An older Codex refuses the auth status, which leaves the login unknown; a refused account fails the check.
-  for (const id of [4, 2]) {
-    const { result, sent } = await check({ ...answers, [id]: refused }, access);
+  // With a token login the refused account could still be followed by the rate limits request.
+  for (const refusal of [{ 4: refused }, { 2: refused, 4: { result: { authMethod: "chatgpt" } } }]) {
+    const { result, sent } = await check({ ...answers, ...refusal }, access);
     assert.deepEqual(result, UNBOUND);
     assert.deepEqual(sent, CODEX_REQUESTS);
   }

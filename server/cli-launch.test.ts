@@ -129,13 +129,18 @@ test("a CLI dialogue's output limit counts bytes, and output past it is not read
   const cli = server(`const bytes = Buffer.from(${JSON.stringify(line)}); process.stdout.write(bytes.subarray(0, 10)); setTimeout(() => process.stdout.write(bytes.subarray(10)), 50);`);
   assert.deepEqual(await talk(cli, (frame) => frame, { maxBytes: size }), { text: "é" });
   await assert.rejects(talk(cli, (frame) => frame, { maxBytes: size - 1 }), { message: "Status too large" });
+  // A whole line that fits is not taken from a write that goes past the limit.
+  let seen = 0;
+  const excess = server(`write('{"step":2}\\n' + "x".repeat(100));`);
+  await assert.rejects(talk(excess, (frame) => { seen += 1; return frame; }, { maxBytes: 50 }), { message: "Status too large" });
+  assert.equal(seen, 0);
 });
 
 test("a CLI dialogue stops its CLI, at once outside Windows, before it answers", async () => {
-  // Kept alive past its input closing, as a server that is still working would be.
-  const cli = server(`write(JSON.stringify({ pid: process.pid }) + "\\n");`, "setInterval(() => {}, 1000);");
-  const started = Date.now();
-  const { pid } = await talk(cli, (frame) => frame) as { pid: number };
+  // Kept alive past its input closing, as a server that is still working would be, but not for good if nothing stops it.
+  const cli = server(`write(JSON.stringify({ pid: process.pid }) + "\\n");`, "setTimeout(() => process.exit(), 20_000);");
+  let started = 0;
+  const { pid } = await talk(cli, (frame) => { started = Date.now(); return frame; }) as { pid: number };
   if (process.platform !== "win32") assert.ok(Date.now() - started < 1_900, "no grace period where a shim cannot leave a tree behind");
   const running = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
   for (const until = Date.now() + 5_000; running() && Date.now() < until;) await new Promise((resolve) => setTimeout(resolve, 20));

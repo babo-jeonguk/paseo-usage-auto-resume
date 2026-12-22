@@ -171,7 +171,7 @@ export function talkToCli<T extends object>(
       child.on("error", () => fail(new Error("Status unavailable")));
       child.stdin.on("error", () => fail(new Error("Status input closed")));
       child.on("exit", () => fail(new Error("Status closed")));
-      send(first);
+      try { send(first); } catch (error) { fail(error); }
       return (chunk) => {
         buffer += chunk;
         for (let at; (at = buffer.indexOf("\n")) >= 0;) {
