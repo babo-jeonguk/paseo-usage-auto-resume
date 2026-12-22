@@ -42,7 +42,7 @@ export default function contribute(server: PluginServerContext) {
     },
   });
   const report = (error: unknown) => console.error("[usage-auto-resume] hook failed", String(error));
-  void resumer.recover().catch(report);
+  void resumer.recover();
 
   // Turning background resumption on can reveal stops earlier scans skipped, so it rescans.
   let resumeBackground = false;

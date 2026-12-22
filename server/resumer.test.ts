@@ -2119,11 +2119,13 @@ test("startup scan plans a stop after a sent continue, counting it, but not over
   clock = new Date("2026-10-06T07:10:00.000Z");
   const row = { agentId: "c1", provider: "codex", resetAt: null, dueAt: "2026-10-06T05:02:00.000Z", baseline: "2026-10-06T02:00:00.000Z", attempts: 1, enabled: true, retries: 0 };
   await store.update("c1", () => ({ ...row, state: "sent" }));
-  await store.update("c3", () => ({ ...row, agentId: "c3", state: "sending" }));
   const waiting = { ...row, id: "c2-waiting", agentId: "c2", dueAt: "2026-10-06T09:00:00.000Z", state: "pending" as const };
   await store.update("c2", () => waiting);
   const stopped = { provider: "codex", status: "error", lastError: CODEX_LIMIT, updatedAt: "2026-10-06T07:06:29.999Z" } as const;
-  await setup({ c1: stopped, c2: stopped, c3: stopped });
+  const { resumer } = await setup({ c1: stopped, c2: stopped, c3: stopped });
+  // One already being sent at the start was cut off by a crash; this one is under way.
+  await store.update("c3", () => ({ ...row, agentId: "c3", state: "sending" }));
+  await resumer.scanIfAttached();
   const jobs = await store.list();
   const c1 = jobs.find((job) => job.agentId === "c1");
   assert.deepEqual([c1?.state, c1?.attempts], ["pending", 2]);
@@ -3415,6 +3417,104 @@ test("a restart drops a continue left mid-send and records it once", async () =>
   await resumer.recover();
   assert.deepEqual(await store.list(), []);
   assert.deepEqual(await recorded(), ["a1 interrupted"]);
+});
+
+/** A send a crash cut off, due long before; its agent has stopped at a limit again since. */
+const cutOff = (agentId: string, claimId = `${agentId}-claim`) => ({
+  id: `${agentId}-cut`, claimId, agentId, provider: "codex", resetAt: null, dueAt: "2026-10-06T02:50:00.000Z",
+  baseline: "2026-10-06T02:00:00.000Z", attempts: 0, state: "sending" as const, enabled: true, retries: 0,
+});
+const stoppedAgain = { provider: "codex", status: "error" as const, lastError: CODEX_LIMIT, updatedAt: "2026-10-06T03:00:00.000Z" };
+
+test("the first connection and a rescan look for missed stops only after the sends a crash cut off are dropped", async () => {
+  await store.update("a1", () => cutOff("a1"));
+  await store.update("a2", () => cutOff("a2"));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let lists = 0;
+  const slow: JobStore = {
+    list: () => { lists += 1; return store.list(); },
+    update: async (...change) => { await gate; return store.update(...change); },
+  };
+  const { api, sent, listCalls, readSubscription } = fakePaseo(new Map([["a1", stoppedAgain], ["a2", stoppedAgain]]));
+  const resumer = createResumer({ store: slow, history, now: () => clock, readSubscription });
+  void resumer.recover();
+  const connected = resumer.attach(api), rescanned = resumer.scanIfAttached();
+  // Only the first connection starts anything; a later one does not wait for it.
+  await resumer.attach(api);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(listCalls.length, 0);
+  assert.equal(lists, 1, "the cut-off sends are looked for once");
+  release();
+  await Promise.all([connected, rescanned]);
+  assert.equal(listCalls.length, 2);
+  assert.deepEqual(await recorded(), ["a1 interrupted", "a2 interrupted"]);
+  assert.deepEqual((await store.list()).map((job) => `${job.agentId} ${job.state} ${job.dueAt}`).sort(), [`a1 pending ${CODEX_DUE}`, `a2 pending ${CODEX_DUE}`]);
+  assert.deepEqual(sent, []);
+});
+
+test("a connection drops the sends a crash cut off even when nothing did before it", async () => {
+  await store.update("a1", () => cutOff("a1"));
+  await setup({ a1: stoppedAgain });
+  assert.deepEqual(await recorded(), ["a1 interrupted"]);
+  assert.deepEqual((await store.list()).map((job) => job.state), ["pending"]);
+});
+
+test("a cut-off send that cannot be dropped is reported once, never sent, and holds up no other agent", async () => {
+  await store.update("a1", () => cutOff("a1"));
+  const stuck: JobStore = {
+    list: store.list,
+    update: (agentId, change) => agentId === "a1" ? Promise.reject(new Error("EACCES: jobs.json")) : store.update(agentId, change),
+  };
+  const { api, sent, readSubscription } = fakePaseo(new Map([["a1", stoppedAgain], ["a2", stoppedAgain]]));
+  const resumer = createResumer({ store: stuck, history, now: () => clock, readSubscription });
+  const { errors } = await capturingConsole(async () => {
+    await resumer.recover();
+    await resumer.attach(api);
+    await resumer.recover();
+    await resumer.tick();
+  });
+  assert.equal(errors.length, 1, JSON.stringify(errors));
+  assert.match(errors[0]!.join(" "), /could not drop interrupted continues.*EACCES/);
+  assert.deepEqual((await store.list()).map((job) => `${job.agentId} ${job.state}`), ["a1 sending", "a2 pending"]);
+  assert.deepEqual(sent, []);
+});
+
+test("a restart leaves a send that replaced the one it found", async () => {
+  await store.update("a1", () => cutOff("a1"));
+  // A new stop planned over the old send, and Resume now claimed that, before the old one was dropped.
+  const raced: JobStore = {
+    ...store,
+    list: async () => { const found = await store.list(); await store.update("a1", () => ({ ...cutOff("a1"), id: "a1-next", claimId: "live" })); return found; },
+  };
+  await createResumer({ store: raced, history, now: () => clock }).recover();
+  assert.deepEqual((await store.list()).map((job) => `${job.id} ${job.state}`), ["a1-next sending"]);
+  assert.deepEqual(await recorded(), []);
+});
+
+test("a switch clean-up that fails at the first connection stops neither the other one nor the scan", async () => {
+  const pending = { resetAt: null, dueAt: CODEX_DUE, baseline: "2026-10-06T02:00:00.000Z", attempts: 0, state: "pending" as const, enabled: true, retries: 0 };
+  for (const [broken, left, reported] of [
+    ["off", ["a1", "off"], /provider clean-up failed.*EACCES/],
+    ["overload", ["a1", "overload"], /overload clean-up failed.*EACCES/],
+  ] as const) {
+    await store.update("off", () => ({ ...pending, agentId: "off", provider: "claude" }));
+    await store.update("overload", () => ({ ...pending, agentId: "overload", provider: "codex", kind: "overload", overloadStep: 1 }));
+    await store.update("a1", () => null);
+    const failing: JobStore = {
+      list: store.list,
+      update: (agentId, change) => agentId === broken ? Promise.reject(new Error("EACCES: jobs.json")) : store.update(agentId, change),
+    };
+    const { api, readSubscription } = fakePaseo(new Map([["a1", stoppedAgain]]));
+    const resumer = createResumer({
+      store: failing, history, now: () => clock, readSubscription,
+      readSettings: async () => ({ ...DEFAULT_PROVIDER_SETTINGS, disabledProviders: ["claude"] }), readResumeSettings: async () => DEFAULT_RESUME_SETTINGS,
+    });
+    const { errors } = await capturingConsole(() => resumer.attach(api));
+    assert.equal(errors.length, 1, JSON.stringify(errors));
+    assert.match(errors[0]!.join(" "), reported);
+    assert.deepEqual((await store.list()).map((job) => job.agentId).sort(), left, broken);
+  }
 });
 
 test("history keeps the title recorded at the time once the agent is gone, and prefers the live one", async () => {
