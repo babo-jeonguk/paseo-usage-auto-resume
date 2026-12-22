@@ -319,3 +319,45 @@ test("OpenCode credit and model spend messages are not limit stops", () => {
     assert.equal(detectLimitStop(failed(message), [prompt], observedAt), null, message);
   }
 });
+
+test("one notice read as a provider's structured error and as a notice in the turn", () => {
+  const iso = (time: string) => new Date(`2026-10-06T${time}Z`);
+  const local = (hour: number, minute = 0) => {
+    const next = new Date(observedAt);
+    next.setHours(hour, minute, 0, 0);
+    if (next <= observedAt) next.setDate(next.getDate() + 1);
+    return next;
+  };
+  // A structured error is long and diagnostic, so its time must be unambiguous. A short notice
+  // gives one time by a fixed order of forms and is not checked for agreement.
+  const cases: Array<[notice: string, structured: Date | null, inTurn: Date | null]> = [
+    ["Try again in 2 hours 13 minutes", iso("05:13:00"), iso("05:13:00")],
+    ["Try again in 6h53m44s", iso("09:53:44"), iso("09:53:44")],
+    ["Retry after 90 minutes", iso("04:30:00"), iso("04:30:00")],
+    ["Try again in a few hours", null, null],
+    ["Resets in 0 minutes", null, null],
+    ["Resets in 2 hours. Resets in 120 minutes.", iso("05:00:00"), iso("05:00:00")],
+    ["Resets in 2 hours. Try again in 3 hours.", null, iso("05:00:00")],
+    ["Resets in 2 hours or 3 hours", null, iso("05:00:00")],
+    ["Resets in 2 hours or later", null, iso("05:00:00")],
+    ["Resets in 2 hours (request 9)", null, iso("05:00:00")],
+    ["Resets at 2026-10-06T05:30:00Z", iso("05:30:00"), iso("05:30:00")],
+    ["Resets at 2026-10-06T01:00:00Z", iso("01:00:00"), iso("01:00:00")],
+    ["Request at 2026-10-06T05:30:00Z failed", null, iso("05:30:00")],
+    ["Retry at 2026-10-06T05:30:00Z", null, iso("05:30:00")],
+    ["Resets 3pm (UTC)", iso("15:00:00"), iso("15:00:00")],
+    ["Resets on 3pm (UTC)", iso("15:00:00"), null],
+    ["Resets at 12:30 PM (Mars/Base)", null, local(12, 30)],
+    ["Resets at 13:30 PM", null, local(13, 30)],
+    ["Try again at Oct 9th, 2026 4:13 AM", new Date(2026, 9, 9, 4, 13), new Date(2026, 9, 9, 4, 13)],
+    ["Try again at Oct 1st, 2026 4:13 AM", new Date(2026, 9, 1, 4, 13), null],
+    ["Claude AI usage limit reached|1791262800", new Date(1791262800_000), new Date(1791262800_000)],
+    ["Usage limit reached|1791262800", null, new Date(1791262800_000)],
+  ];
+  for (const [notice, structured, inTurn] of cases) {
+    const text = notice.includes("|") ? notice : `Usage limit reached. ${notice}`;
+    const coded = { kind: "failed" as const, error: { code: "rate_limit_exceeded", message: text } };
+    assert.deepEqual(detectLimitStop(coded, [prompt], observedAt), { resetAt: structured }, `structured: ${notice}`);
+    assert.deepEqual(detectLimitStop(completed, [prompt, { type: "error", message: text }], observedAt), { resetAt: inTurn }, `in the turn: ${notice}`);
+  }
+});

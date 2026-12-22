@@ -2041,6 +2041,26 @@ test("startup scan schedules a Codex agent that hit its limit before the plugin 
   assert.deepEqual(sent, [{ agentId: "c1", text: CONTINUE_PROMPT }]);
 });
 
+test("startup scan keeps the message time an agent was listed with, even if its listing changes later", async () => {
+  const seen = "2026-10-06T02:00:00.000Z", later = "2026-10-06T02:59:00.000Z";
+  let listed: PaseoAgent | undefined;
+  const { api, agents, resumer } = await setup({}, {
+    duringAgentRefresh: async () => { if (listed) listed.lastUserMessageAt = later; },
+  });
+  agents.set("c1", { provider: "codex", status: "error", lastError: CODEX_LIMIT, lastUserMessageAt: seen });
+  const list = api.agents.list;
+  Object.assign(api.agents, {
+    list: async (query: Parameters<typeof list>[0]) => {
+      const page = await list(query);
+      listed = page.entries[0]!.agent;
+      return page;
+    },
+  });
+  await resumer.scan(api);
+  assert.equal(listed?.lastUserMessageAt, later);
+  assert.equal((await store.list())[0]?.baseline, seen);
+});
+
 test("startup scan schedules a closed agent whose saved error is a limit notice", async () => {
   // Paseo 0.21 releases the runtime of an agent left in `error` for an hour: the status becomes
   // `closed` and the error stays on the record.
