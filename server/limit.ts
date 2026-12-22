@@ -215,8 +215,9 @@ function renewalValue(text: string, observedAt: Date, allowAbsolute: boolean, in
 }
 
 /**
- * Extracts the renewal instant from a limit notice. A notice is short, so the first time it states
- * is taken; that is why it stays apart from `statedRenewal`.
+ * Extracts the renewal instant from a limit notice. A notice is short, so one time is taken by
+ * a fixed order of forms (epoch, duration, then a stated time) without asking others to agree; that
+ * is why it stays apart from `statedRenewal`.
  */
 export function parseResetAt(text: string, observedAt: Date): Date | null {
   return epochResetAt(text) ?? relativeResetAt(text, observedAt) ?? absoluteResetAt(text, observedAt);

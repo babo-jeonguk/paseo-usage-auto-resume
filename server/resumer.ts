@@ -32,9 +32,10 @@ const SCAN_WINDOW_MS = 12 * 3_600_000;
 /** A stop at a limit or an overload as the plugin saw it: on which provider, its stated reset, and when. */
 type SeenStop = LiveStopOpportunity["stop"];
 
+/** Where a stop came from. A scan brings the message time its agent was listed with, before any other read. */
 type StopOrigin =
   | { kind: "live"; offer: LiveStopOpportunity }
-  | { kind: "scan"; session: Observation };
+  | { kind: "scan"; session: Observation; baseline: string | null };
 
 /** A live offer's permit, or the scan's own admission, which saw no turn. */
 type Admitted = LivePermit | (Pick<LivePermit, "guard" | "baseline" | "confirmed"> & { readonly seen: null });
@@ -159,8 +160,8 @@ export function createResumer(options: {
     // A pending row of a provider the agent has left does not wait: `replan` replaces it.
     if (origin.kind === "scan" && scanWaits(previous, seen.provider)) return;
     // The session may have closed or been replaced while the stop was being observed; never read
-    // credentials for a route that no longer matches this observation, but still settle an
-    // independently proven ordinary finish.
+    // credentials for a route that no longer matches this observation. A live turn's proven finish
+    // is still settled by the turn itself.
     if (!observation.against(agent)()) return;
     const session = observation.route(seen.provider, previous);
     const { launch } = session;
@@ -218,7 +219,7 @@ export function createResumer(options: {
     const read = await paseoResumeReads(api).agent(agent.id);
     const guard = observation.admit(seen.provider, read, "allow");
     if (!guard) return null;
-    return { guard, seen: null, baseline: agent.lastUserMessageAt ?? null };
+    return { guard, seen: null, baseline: origin.baseline };
   }
 
   /** Sends a stop to the scheduler for a live turn after reading the provider settings and CLI. */
@@ -281,6 +282,7 @@ export function createResumer(options: {
       // A subagent is the parent's to resume, so it is skipped before any workspace or timeline read.
       if (isSubagent(agent)) continue;
       const observation = sessions.begin(agent.id);
+      const baseline = agent.lastUserMessageAt ?? null;
       const source = isProviderOn(agent.provider, settings) ? cliFor(config, agent.provider) : null;
       if (!source || agent.archivedAt) continue;
       if (Date.parse(agent.updatedAt) < since) continue;
@@ -298,7 +300,7 @@ export function createResumer(options: {
       } else if (agent.status !== "closed" && (source === "claude" || source === "antigravity")) {
         stop = detectLimitStop({ kind: "completed" }, itemsOf(await paseoResumeReads(api).tail(agent.id)), observedAt);
       }
-      if (stop) await schedule(api, agent, source, { provider: agent.provider, resetAt: stop.resetAt, at: observedAt, overload: false }, { kind: "scan", session: observation });
+      if (stop) await schedule(api, agent, source, { provider: agent.provider, resetAt: stop.resetAt, at: observedAt, overload: false }, { kind: "scan", session: observation, baseline });
     }
   }
 
