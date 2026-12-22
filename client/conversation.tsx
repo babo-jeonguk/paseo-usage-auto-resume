@@ -33,7 +33,7 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
   const queryKey = jobsQueryKey(host.id);
   // The full refresh is a safety net; pushed changes and local actions update it at once.
   const query = useQuery({ queryKey, queryFn: async () => (await list({})).jobs, refetchInterval: 120_000 });
-  useScheduleChanges(queryClient, [queryKey]);
+  useScheduleChanges(queryClient, host.id, "controls");
   const job = query.data?.find((entry) => entry.agentId === agentId);
   const [now, setNow] = useState(Date.now);
   const [session, dispatch] = useEditSession(query.data);

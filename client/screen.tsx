@@ -484,7 +484,7 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
     queryFn: async () => (await listHistory({})).entries,
     refetchInterval: 120_000,
   });
-  useScheduleChanges(queryClient, [queryKey, historyKey]);
+  useScheduleChanges(queryClient, host.id, "list");
   const refresh = () => {
     void query.refetch();
     void history.refetch();

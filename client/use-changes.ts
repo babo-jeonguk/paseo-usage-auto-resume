@@ -2,19 +2,16 @@ import { useSubscription } from "@getpaseo/plugin/client";
 import type { QueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { changesSubscription } from "../shared/rpc";
+import { refreshOpenSchedule, type OpenSurface } from "./schedule-changes";
 
 /**
- * Refetches through the list RPCs when the daemon pushes a change, and once whenever the
+ * Refetches what the open surface shows when the daemon pushes a change, and once whenever the
  * subscription (re)connects or closes, so changes missed while it was down are fetched.
  */
-export function useScheduleChanges(queryClient: QueryClient, queryKeys: readonly unknown[][]) {
-  const invalidate = () => {
-    for (const queryKey of queryKeys) void queryClient.invalidateQueries({ queryKey });
-  };
-  const state = useSubscription(changesSubscription, {}, invalidate);
+export function useScheduleChanges(cache: QueryClient, hostId: string, surface: OpenSurface): void {
+  const state = useSubscription(changesSubscription, {}, () => refreshOpenSchedule(cache, hostId, surface, "push"));
   useEffect(() => {
-    if (state.status === "live" || state.status === "closed" || state.status === "error") invalidate();
-    // Only a state change matters; the keys are stable query keys of this surface.
+    refreshOpenSchedule(cache, hostId, surface, { status: state.status });
+    // Only a state change matters; this surface's host and queries stay put.
   }, [state.status]);
-  return state;
 }
