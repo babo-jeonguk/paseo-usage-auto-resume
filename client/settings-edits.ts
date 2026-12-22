@@ -71,8 +71,6 @@ function createState() {
     tick += 1;
     for (const listener of listeners) listener();
   };
-  const failure = (saveError: string | null): SaveFailure | null =>
-    failed && saveError !== null ? saveFailure(saveError, failed.target) : null;
   return {
     subscribe(listener: Repaint) {
       listeners.add(listener);
@@ -91,35 +89,46 @@ function createState() {
       await reload();
       update(null);
     },
-    failureFor(saveError: string | null, key: string): SaveFailure | null {
-      return failed?.key === key ? failure(saveError) : null;
-    },
-    afterCommit(saveError: string | null, effects: Effects): void {
-      // The settings hook can publish saveError a render after the save resolves.
-      if (!failed || saveError === null) return;
-      const shown = failure(saveError);
-      if (!shown || announced === failed.attempt) return;
-      announced = failed.attempt;
-      effects.warn(`[usage-auto-resume] settings save failed: ${saveError}`);
-      effects.error(shown.message);
+    /**
+     * One render's failure, read together with that render's error text: a render whose effects run
+     * after another save has failed must not tell its error as the newer save's.
+     */
+    shownWith(saveError: string | null) {
+      const shown = failed;
+      const failure = shown && saveError !== null ? saveFailure(saveError, shown.target) : null;
+      return {
+        failureFor: (key: string): SaveFailure | null => (shown?.key === key ? failure : null),
+        announce(effects: Effects): void {
+          // The settings hook can publish saveError a render after the save resolves.
+          if (!shown || !failure || announced === shown.attempt) return;
+          announced = shown.attempt;
+          effects.warn(`[usage-auto-resume] settings save failed: ${saveError}`);
+          effects.error(failure.message);
+        },
+      };
     },
   };
 }
 type State = ReturnType<typeof createState>;
 
-function feedbackFor(state: State, settings: { saveError: string | null; reload(): Promise<void> }): Feedback {
-  const saveError = settings.saveError;
+function feedbackFor(
+  state: State,
+  settings: { saveError: string | null; reload(): Promise<void> },
+  effects: Effects,
+): { feedback: Feedback; afterCommit(): void } {
+  const shown = state.shownWith(settings.saveError);
   return {
-    failureFor: (key) => state.failureFor(saveError, key),
-    reloadFailure: () => state.reloadFailure(() => settings.reload()),
-    retryRead: () => settings.reload(),
+    feedback: {
+      failureFor: shown.failureFor,
+      reloadFailure: () => state.reloadFailure(() => settings.reload()),
+      retryRead: () => settings.reload(),
+    },
+    afterCommit: () => shown.announce(effects),
   };
 }
 
 function bindProviders(state: State, settings: Providers, effects: Effects): Bound<ProviderEdits> {
-  const saveError = settings.saveError;
-  const feedback: Feedback = feedbackFor(state, settings);
-  const afterCommit = () => state.afterCommit(saveError, effects);
+  const { feedback, afterCommit } = feedbackFor(state, settings, effects);
   if (settings.status === "ready") {
     const { values, revision } = settings;
     const edits: ProviderEdits = {
@@ -157,9 +166,7 @@ function bindProviders(state: State, settings: Providers, effects: Effects): Bou
 }
 
 function bindResume(state: State, settings: Resume, effects: Effects): Bound<ResumeEdits> {
-  const saveError = settings.saveError;
-  const feedback: Feedback = feedbackFor(state, settings);
-  const afterCommit = () => state.afterCommit(saveError, effects);
+  const { feedback, afterCommit } = feedbackFor(state, settings, effects);
   if (settings.status === "ready") {
     const { values, revision } = settings;
     const savePrompt = async (continuePrompt: string | null, clearDraft: () => void): Promise<boolean> => {
