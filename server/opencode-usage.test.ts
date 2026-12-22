@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
-import {
-  createOpenCodeUsageReader, freeUsage, goUsage, openCodeDataDir, openCodeRoute,
-} from "./opencode-usage";
+import { createOpenCodeUsageReader } from "./opencode-usage";
 import { captureLaunch, createSubscriptionReader } from "./subscription";
 import { createResumer, type ResumerApi } from "./resumer";
 import { createJobStore } from "./store";
@@ -53,6 +51,8 @@ async function openCodeData(t: TestContext) {
     try { db.close(); } catch { /* closed */ }
     await rm(root, { recursive: true, force: true });
   });
+  // A throwaway file: waiting for the disk after every row only slows the tests.
+  db.exec("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY");
   db.exec(`
     CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT NOT NULL, label TEXT, value TEXT,
       connector_id TEXT NOT NULL DEFAULT '', method_id TEXT NOT NULL DEFAULT '', active INTEGER, time_created INTEGER, time_updated INTEGER);
@@ -111,59 +111,110 @@ function fakes(body: () => unknown = () => goBody(), status = 200) {
 
 const at = new Date("2026-11-02T11:20:00.000Z");
 
-test("the route follows the model's OpenCode provider ID", () => {
-  assert.equal(openCodeRoute(GO_MODEL), "go");
-  assert.equal(openCodeRoute(FREE_MODEL), "zen");
-  assert.equal(openCodeRoute("opencode/big-pickle"), "zen");
-  assert.equal(openCodeRoute("openrouter/minimax/minimax-m3:free"), "other");
-  assert.equal(openCodeRoute("anthropic/claude-opus-5-5"), "other");
-  for (const model of [undefined, "", "opencode-go", "opencode-go/", "/deepseek"]) assert.equal(openCodeRoute(model), null, String(model));
+const launchFor = (xdg: string) => ({ env: { HOME: "/nonexistent-home", XDG_DATA_HOME: xdg } });
+
+/** Checks a Go agent, over one credential, with whatever its usage endpoint answers each time. */
+async function goChecks(t: TestContext) {
+  const data = await openCodeData(t);
+  data.session(SESSION);
+  data.credential("cred_go", "opencode-go", { type: "key", key: GO_KEY }, 1, 100);
+  return (body: unknown) => createOpenCodeUsageReader(fakes(() => body))(launchFor(data.xdg), { id: "a", model: GO_MODEL, sessionId: SESSION }, at, "usage");
+}
+
+/** Checks a free-model agent whose session last recorded the given idle record. */
+async function freeChecks(t: TestContext) {
+  const data = await openCodeData(t);
+  data.session(SESSION);
+  let seq = 0;
+  return (idle: unknown, now = at) => {
+    data.message(SESSION, "idle", ++seq, idle);
+    return createOpenCodeUsageReader(fakes())(launchFor(data.xdg), { id: "a", model: FREE_MODEL, sessionId: SESSION }, now, "usage");
+  };
+}
+
+test("the route follows the model's OpenCode provider ID", async (t) => {
+  const data = await openCodeData(t);
+  data.session(SESSION);
+  data.credential("cred_go", "opencode-go", { type: "key", key: GO_KEY }, 1, 100);
+  data.message(SESSION, "idle", 1, LIVE_FREE_IDLE);
+  const f = fakes();
+  const read = createOpenCodeUsageReader(f);
+  const check = (model: string | undefined) => read(launchFor(data.xdg), { id: "a", model, sessionId: SESSION }, at, "usage");
+  assert.equal((await check(GO_MODEL)).windows?.[0]?.id, "go:rolling");
+  for (const model of [FREE_MODEL, "opencode/big-pickle"]) assert.equal((await check(model)).windows?.[0]?.id, "opencode:free", model);
+  for (const model of ["openrouter/minimax/minimax-m3:free", "anthropic/claude-opus-5-5"]) assert.equal((await check(model)).auth, "api", model);
+  for (const model of [undefined, "", "opencode-go", "opencode-go/", "/deepseek"]) {
+    assert.deepEqual(await check(model), { auth: "unknown", status: "unknown" }, String(model));
+  }
+  assert.equal(f.calls.fetches, 1, "only the Go model asks the Go endpoint");
 });
 
-test("the data directory follows XDG_DATA_HOME, else HOME/.local/share", () => {
-  assert.equal(openCodeDataDir({ XDG_DATA_HOME: "/data", HOME: "/home/u" }), join("/data", "opencode"));
-  assert.equal(openCodeDataDir({ HOME: "/home/u" }), join("/home/u", ".local", "share", "opencode"));
-  assert.equal(openCodeDataDir({ XDG_DATA_HOME: "", HOME: "/home/u" }), join("/home/u", ".local", "share", "opencode"));
+test("the data directory follows XDG_DATA_HOME, else HOME/.local/share", async (t) => {
+  const data = await openCodeData(t);
+  data.session(SESSION);
+  data.message(SESSION, "idle", 1, LIVE_FREE_IDLE);
+  const home = await mkdtemp(join(tmpdir(), "opencode-home-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(join(home, ".local", "share", "opencode"), { recursive: true });
+  await copyFile(join(data.xdg, "opencode", "opencode.db"), join(home, ".local", "share", "opencode", "opencode.db"));
+  const read = createOpenCodeUsageReader(fakes());
+  const check = (env: NodeJS.ProcessEnv) => read({ env }, { id: "a", model: FREE_MODEL, sessionId: SESSION }, at, "usage");
+  assert.equal((await check({ XDG_DATA_HOME: data.xdg, HOME: "/nonexistent-home" })).status, "limited");
+  assert.equal((await check({ HOME: home })).status, "limited");
+  assert.equal((await check({ XDG_DATA_HOME: "", HOME: home })).status, "limited");
+  assert.equal((await check({ XDG_DATA_HOME: "/nonexistent-data", HOME: home })).status, "unknown", "a set data directory is never passed over");
 });
 
-test("Go usage maps the three windows; rate-limited or a full window is exhausted", () => {
-  const ready = goUsage(goBody(), "go-id");
+test("Go usage maps the three windows; rate-limited or a full window is exhausted", async (t) => {
+  const check = await goChecks(t);
+  const ready = await check(goBody());
   assert.equal(ready.status, "ready");
   assert.equal(ready.auth, "subscription");
-  assert.equal(ready.identity, "go-id");
+  assert.ok(ready.identity);
   assert.deepEqual(ready.windows?.map((w) => w.id), ["go:rolling", "go:weekly", "go:monthly"]);
   assert.equal(ready.windows?.[0]?.usedPct, 10);
   assert.equal(ready.windows?.[0]?.resetAt, "2026-11-06T05:00:00.000Z");
 
-  const limited = goUsage(goBody(goWindow("rate-limited", 63, "2026-11-02T15:00:00Z")), "go-id");
+  const limited = await check(goBody(goWindow("rate-limited", 63, "2026-11-02T15:00:00Z")));
   assert.equal(limited.status, "limited", "the service's rate-limited status holds even below 100%");
   assert.equal(limited.windows?.[0]?.usedPct, 100);
   assert.equal(limited.windows?.[0]?.resetAt, "2026-11-02T15:00:00.000Z");
 
-  assert.equal(goUsage(goBody(undefined, goWindow("ok", 100, "2026-11-09T00:00:00Z")), "go-id").status, "limited");
-  assert.equal(goUsage(goBody(undefined, goWindow("ok", 140, "2026-11-09T00:00:00Z")), "go-id").windows?.[1]?.usedPct, 100);
+  const inMilliseconds = goWindow("ok", 10, Date.parse("2026-11-06T05:00:00Z") as unknown as string);
+  assert.equal((await check(goBody(inMilliseconds))).windows?.[0]?.resetAt, "2026-11-06T05:00:00.000Z",
+    "a numeric Go reset is in milliseconds, unlike the native CLIs' seconds");
+
+  assert.equal((await check(goBody(undefined, goWindow("ok", 100, "2026-11-09T00:00:00Z")))).status, "limited");
+  assert.equal((await check(goBody(undefined, goWindow("ok", 140, "2026-11-09T00:00:00Z")))).windows?.[1]?.usedPct, 100);
 });
 
-test("a Go answer missing or malforming any window gives no evidence", () => {
+test("a Go answer missing or malforming any window gives no evidence", async (t) => {
+  const check = await goChecks(t);
   const broken: unknown[] = [
     null, "text", {}, { usage: null },
     { usage: { rolling: goWindow("ok", 1, "2026-11-06T05:00:00Z"), weekly: goWindow("ok", 1, "2026-11-09T00:00:00Z") } },
     goBody(goWindow("unknown" as "ok", 1, "2026-11-06T05:00:00Z")),
-    goBody(goWindow("ok", Number.NaN, "2026-11-06T05:00:00Z")),
+    goBody(goWindow("ok", "1" as unknown as number, "2026-11-06T05:00:00Z")),
     goBody(goWindow("ok", 1, "not a time")),
   ];
-  for (const body of broken) assert.deepEqual(goUsage(body, "go-id"), { auth: "subscription", status: "unknown", identity: "go-id" }, JSON.stringify(body));
+  for (const body of broken) {
+    const { identity, ...rest } = await check(body);
+    assert.deepEqual(rest, { auth: "subscription", status: "unknown" }, JSON.stringify(body));
+    assert.ok(identity, "the credential answered; only its windows are missing");
+  }
 });
 
-test("the recorded free-limit failure supplies its own reset", () => {
-  assert.deepEqual(freeUsage(LIVE_FREE_IDLE, at), {
+test("the recorded free-limit failure supplies its own reset", async (t) => {
+  const check = await freeChecks(t);
+  assert.deepEqual(await check(LIVE_FREE_IDLE), {
     auth: "subscription", status: "limited", windows: [{ id: "opencode:free", usedPct: 100, resetAt: LIVE_FREE_RESET }],
   });
-  assert.deepEqual(freeUsage(LIVE_FREE_IDLE, new Date(LIVE_FREE_RESET)), { auth: "subscription", status: "ready", windows: [] },
+  assert.deepEqual(await check(LIVE_FREE_IDLE, new Date(LIVE_FREE_RESET)), { auth: "subscription", status: "ready", windows: [] },
     "the reset reached is ready; re-reading never pushes it later");
 });
 
-test("a free-limit failure without a usable delay falls back to the bounded retries", () => {
+test("a free-limit failure without a usable delay falls back to the bounded retries", async (t) => {
+  const check = await freeChecks(t);
   const fallback = { auth: "subscription", status: "ready" };
   for (const change of [
     (r: any) => { delete r.error.retryAfterMs; },
@@ -175,13 +226,14 @@ test("a free-limit failure without a usable delay falls back to the bounded retr
   ]) {
     const record = structuredClone(LIVE_FREE_IDLE);
     change(record);
-    assert.deepEqual(freeUsage(record, at), fallback);
+    assert.deepEqual(await check(record), fallback);
   }
 });
 
-test("balance-billed failures are an API route; anything else gives no evidence", () => {
+test("balance-billed failures are an API route; anything else gives no evidence", async (t) => {
+  const check = await freeChecks(t);
   for (const type of ["provider.budget-limit", "provider.model-budget-limit", "provider.quota"]) {
-    assert.deepEqual(freeUsage({ ...LIVE_FREE_IDLE, error: { type, message: "x" } }, at), { auth: "api", status: "unknown" }, type);
+    assert.deepEqual(await check({ ...LIVE_FREE_IDLE, error: { type, message: "x" } }), { auth: "api", status: "unknown" }, type);
   }
   for (const record of [
     null, "text", {}, { time: { created: 1 }, outcome: "succeeded" },
@@ -190,11 +242,9 @@ test("balance-billed failures are an API route; anything else gives no evidence"
     { ...LIVE_FREE_IDLE, outcome: "succeeded" },
     { ...LIVE_FREE_IDLE, error: undefined },
   ]) {
-    assert.deepEqual(freeUsage(record, at), { auth: "unknown", status: "unknown" }, JSON.stringify(record));
+    assert.deepEqual(await check(record), { auth: "unknown", status: "unknown" }, JSON.stringify(record));
   }
 });
-
-const launchFor = (xdg: string) => ({ env: { HOME: "/nonexistent-home", XDG_DATA_HOME: xdg } });
 
 test("reader: Go reads the selected credential's usage, binding a stable identity that never contains the key", async (t) => {
   const data = await openCodeData(t);

@@ -12,7 +12,7 @@ import { pinOf } from "./test-pins";
 import { createHistoryStore, type HistoryStore } from "./history";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings } from "../shared/settings";
 import { continuePrompt } from "../shared/prompt";
-import { accountEmail } from "./usage";
+import { discoverProviders } from "./providers";
 import { createSubscriptionReader, type SubscriptionReader } from "./subscription";
 import { unknownCheck, type SubscriptionCheck } from "./quota";
 
@@ -119,6 +119,12 @@ interface FakeOptions {
   readResumeSettings?: () => Promise<ResumeSettings | null>;
   /** Paseo's provider snapshot, read on each call; without it the snapshot lists no providers. */
   providerSnapshot?: () => Array<{ provider: string; label?: string }>;
+}
+
+/** The account discovery shows for one provider. */
+async function signedInAs(api: ResumerApi, provider: string): Promise<string | null> {
+  const providers = { snapshot: async () => ({ entries: [{ provider }] }) } as unknown as Parameters<typeof discoverProviders>[0]["providers"];
+  return (await discoverProviders({ config: api.config, providers }))[0]?.account ?? null;
 }
 
 /** Daemon stand-in: agent snapshots by ID, recorded sends, and no way to create agents. */
@@ -235,7 +241,7 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
   const readSubscription: SubscriptionReader = options.readSubscription ?? (async (_api, agent, source, _at, _launch, mode) => {
     // Antigravity has no account or quota probe; non-API routes follow the limit notice.
     if (source === "antigravity") return { auth: "subscription", status: "ready" };
-    const email = await accountEmail((await api.config.get()).config, agent.provider, source);
+    const email = await signedInAs(api, agent.provider);
     if (!email) return unknownCheck();
     const identity = `${source}:${email}`;
     if (mode === "identity") return { auth: "subscription", status: "unknown", identity };
@@ -2894,6 +2900,14 @@ test("startup scan finds an Antigravity limit that ended a turn as completed, bu
   assert.deepEqual(jobs.map((job) => job.agentId).sort(), ["g1", "g3"]);
   assert.equal(jobs.find((job) => job.agentId === "g1")?.dueAt, "2026-10-06T05:07:00.000Z");
   assert.deepEqual([...new Set(timelineReads.map((read) => read.agentId))].sort(), ["g1", "g2"], "Codex idle timelines are not read");
+});
+
+test("startup scan reads an idle agent's closing message only where a limited turn ends as completed", async () => {
+  clock = new Date("2026-10-06T03:10:00.000Z");
+  const providers = ["claude", "claude-sub", "codex", "codex-reserve", "antigravity", "antigravity-fast", "opencode"];
+  const { timelineReads } = await setup(Object.fromEntries(providers.map((provider) =>
+    [provider, { provider, status: "idle" as const, updatedAt: "2026-10-06T03:05:00.000Z" }])));
+  assert.deepEqual([...new Set(timelineReads.map((read) => read.agentId))].sort(), ["antigravity", "antigravity-fast", "claude", "claude-sub"]);
 });
 
 test("an Antigravity reservation made before Paseo 0.17 split its model still continues, unless the model changed", async () => {
