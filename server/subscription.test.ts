@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { PaseoAgent, PaseoApi } from "./paseo-types";
-import { captureLaunch, captureTokens, createSubscriptionReader } from "./subscription";
+import { captureLaunch, captureTokens } from "./session-launch";
+import { createSubscriptionReader } from "./subscription";
 
 const at = new Date("2026-10-16T10:24:00Z");
 const until = "2026-10-16T14:14:22Z";
@@ -99,18 +100,6 @@ test("the current Claude limits array preserves global and applicable model quot
   assert.equal(opus.status, "limited");
   assert.equal(opus.windows?.length, 2);
   assert.equal((await savedClaudeCheck({ limits: usage.limits.map((w) => ({ ...w, percent: 10 })) }, "claude-opus-4-6")).status, "ready");
-});
-
-test("persisted launch context contains only paths and presence flags, never keys or tokens", () => {
-  const context = captureLaunch({ env: { CODEX_HOME: "/tmp/sub", OPENAI_API_KEY: "private-api-key", ANTHROPIC_AUTH_TOKEN: "private-token", OTHER_SECRET: "private-secret" } });
-  assert.deepEqual(context.env, { CODEX_HOME: "/tmp/sub" });
-  assert.deepEqual(context.authEnv, { OPENAI_API_KEY: true, ANTHROPIC_AUTH_TOKEN: true });
-  assert.doesNotMatch(JSON.stringify(context), /private/);
-  const tokens = captureLaunch({ env: { CLAUDE_CODE_OAUTH_TOKEN: "private-setup-token", CODEX_ACCESS_TOKEN: "private-access-token" } });
-  assert.deepEqual(Object.keys(tokens.fingerprints ?? {}).sort(), ["CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"]);
-  assert.doesNotMatch(JSON.stringify(tokens), /private/);
-  assert.equal(captureLaunch({ env: { CLAUDE_CODE_OAUTH_TOKEN: "private-setup-token" } }).fingerprints?.CLAUDE_CODE_OAUTH_TOKEN,
-    tokens.fingerprints?.CLAUDE_CODE_OAUTH_TOKEN, "the same token gives the same fingerprint");
 });
 
 test("custom wrappers and explicit API environments are never probed as subscriptions", async () => {

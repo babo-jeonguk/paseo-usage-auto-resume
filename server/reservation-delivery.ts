@@ -12,7 +12,7 @@ import type { StoredReservations } from "./stored-reservations";
 import type { ResumeJob } from "./store";
 import { isSubagent } from "./subagent";
 import { promptRecordedAfter } from "./timeline";
-import type { LaunchContext } from "./subscription";
+import type { LaunchContext } from "./session-launch";
 
 type Mode = "auto" | "manual";
 

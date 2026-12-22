@@ -2,7 +2,7 @@ import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { agentOrNull, type AgentRead } from "./resume-reads";
 import type { ResumeJob } from "./store";
 import { isSubagent } from "./subagent";
-import { captureLaunch, captureTokens, type LaunchContext, type LaunchTokens } from "./subscription";
+import { captureLaunch, captureTokens, type LaunchContext, type LaunchTokens } from "./session-launch";
 import type { PaseoAgent } from "./paseo-types";
 
 /** A synchronous guard evaluated at the point of use, safe to pass into a serialized mutation. */
