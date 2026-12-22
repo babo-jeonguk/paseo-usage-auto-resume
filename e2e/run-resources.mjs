@@ -5,11 +5,13 @@ import { execFileSync } from 'node:child_process';
 const isWin = process.platform === 'win32';
 // A signal leaves exitCode null and sets signalCode.
 const ended = (child) => child.exitCode !== null || child.signalCode !== null;
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const endedWithin = async (child, ms) => {
-  for (const until = Date.now() + ms; !ended(child) && Date.now() < until;) await new Promise((done) => setTimeout(done, 100));
+  for (const until = Date.now() + ms; !ended(child) && Date.now() < until;) await sleep(100);
   return ended(child);
 };
 // POSIX children lead a group of their own (they are started detached), so what they started goes with them.
+// Only for a child that was still running: the system may give the number of one that ended to another process.
 const killTree = (child, signal) => {
   if (isWin) { try { execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {} return; }
   try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch {} }
@@ -35,11 +37,11 @@ export function runResources(host) {
       try { await host.requestStop(); } catch {}
       if (!await endedWithin(daemon, 1500)) {
         killTree(daemon, 'SIGTERM');
-        await endedWithin(daemon, 2000);
-        if (!isWin) killTree(daemon, 'SIGKILL');
+        // The rest of the group gets the whole wait, also when the daemon itself ends sooner.
+        if (!isWin) { await sleep(2000); killTree(daemon, 'SIGKILL'); }
       }
     }
-    for (const child of helpers) killTree(child, 'SIGKILL');
+    for (const child of helpers) if (!ended(child)) killTree(child, 'SIGKILL');
   };
 
   return {
@@ -50,6 +52,7 @@ export function runResources(host) {
     helper(script, args) { helpers.push(host.launchHelper(script, args)); },
     async start() {
       if (daemon && !ended(daemon)) throw new Error('daemon is still running');
+      await disconnect();
       daemon = host.launchDaemon();
       client = await host.connect(daemon);
     },
@@ -63,7 +66,7 @@ export function runResources(host) {
       const worker = await host.workerPid().catch(() => null);
       await disconnect();
       try { if (worker) process.kill(worker, 'SIGKILL'); } catch {}
-      try { process.kill(-daemon.pid, 'SIGKILL'); } catch { try { daemon.kill('SIGKILL'); } catch {} }
+      if (!ended(daemon)) { try { process.kill(-daemon.pid, 'SIGKILL'); } catch { try { daemon.kill('SIGKILL'); } catch {} } }
       await waitForExit();
     },
     async use(scenario) {

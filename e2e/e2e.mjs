@@ -189,7 +189,7 @@ const resources = runResources({
     } finally { closeSync(fd); }
   },
   connect: (daemon) => waitFor(async () => {
-    if (daemon.exitCode !== null) throw new Error('daemon exited; see ' + daemonLog);
+    if (daemon.exitCode !== null || daemon.signalCode !== null) throw new Error('daemon exited; see ' + daemonLog);
     const c = new DaemonClient({ url: `ws://${target}/ws`, clientId: 'uar-e2e', clientType: 'cli', appVersion: paseoVersion,
       localCredential: () => readLocalCredentialForTarget(home, target) ?? undefined,
       webSocketFactory: (url, options) => new WebSocket(url, options?.protocols, { headers: options?.headers }),

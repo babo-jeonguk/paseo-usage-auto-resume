@@ -57,7 +57,7 @@ node e2e/e2e.mjs --label linux-0.16.0 --cli /tmp/paseo-0.16.0/node_modules/@getp
 
 On Windows, run `node.exe e2e\e2e.mjs …` with the same flags.
 
-Each run writes `results.json` (one row per checked item), `daemon.log` and `model.jsonl` (every fake request) to the results directory, then stops everything it started. If a report cannot be written, it still stops them and the run fails. Interrupting a run from outside, as Ctrl-C does, may leave processes behind. `inspect-agent.mjs` prints an agent's latest timeline from a running daemon.
+Each run writes `results.json` (one row per checked item), `daemon.log` and `model.jsonl` (every fake request) to the results directory, then stops everything it started. If `results.json` cannot be written, the run fails, but it still tries to stop them; the two copies beside it are best effort. Interrupting a run from outside, as Ctrl-C does, may leave processes behind. `inspect-agent.mjs` prints an agent's latest timeline from a running daemon.
 
 ## Checked items
 

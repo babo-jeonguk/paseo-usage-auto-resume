@@ -13,7 +13,7 @@ async function gone(pids: number[]) {
 }
 
 /** Real processes in place of the daemon and its helpers, with what is asked of them logged in order. */
-async function fixture(t: TestContext, options: { connect?: (launch: number) => void; stubborn?: boolean } = {}) {
+async function fixture(t: TestContext, options: { connect?: (launch: number) => void; stubborn?: boolean; worker?: boolean } = {}) {
   const log: string[] = [];
   const children: ChildProcess[] = [];
   const launch = (script: string) => {
@@ -21,26 +21,31 @@ async function fixture(t: TestContext, options: { connect?: (launch: number) => 
     children.push(child);
     return child;
   };
-  t.after(() => { for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); });
-  let launches = 0, daemon: ChildProcess;
+  t.after(async () => {
+    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await gone(children.map((child) => child.pid!));
+  });
+  let launches = 0, daemon: ChildProcess, worker: ChildProcess | undefined;
   const resources = runResources({
     launchHelper: (name: string) => { log.push(`helper ${name}`); return launch("setInterval(() => {}, 1000)"); },
     launchDaemon: () => {
       launches += 1;
+      // In a group of its own, so only its own pid reaches it.
+      if (options.worker) worker = launch("setInterval(() => {}, 1000)");
       log.push(`launch ${launches}`);
       return daemon = launch(`process.on("message", () => { ${options.stubborn ? "" : "process.exit(0);"} }); process.on("SIGTERM", () => {}); process.send("up"); setInterval(() => {}, 1000)`);
     },
     connect: async (child: ChildProcess) => {
       const number = launches;
-      await new Promise((resolve) => child.once("message", resolve));
+      await new Promise((resolve, reject) => child.once("message", resolve).once("exit", () => reject(new Error("ended before it was up"))));
       options.connect?.(number);
       log.push(`connect ${number}`);
       return { number, close: async () => { log.push(`close ${number}`); } };
     },
     requestStop: async () => { log.push("request stop"); daemon.send("stop", () => {}); },
-    workerPid: async () => { log.push("worker"); throw new Error("no status"); },
+    workerPid: async () => { log.push("worker"); if (!worker) throw new Error("no status"); return worker.pid!; },
   });
-  return { resources, log, pids: () => children.map((child) => child.pid!), daemon: () => daemon };
+  return { resources, log, pids: () => children.map((child) => child.pid!), daemon: () => daemon, worker: () => worker! };
 }
 
 test("a daemon is stopped before it is started again, with the interval left to the scenario", async (t) => {
@@ -72,6 +77,28 @@ test("a crash ends the daemon without asking it to stop", async (t) => {
     await f.resources.start();
   });
   await gone(f.pids());
+});
+
+test("a crash takes the daemon's worker down with it", async (t) => {
+  const f = await fixture(t, { worker: true });
+  await f.resources.use(async () => {
+    await f.resources.start();
+    await f.resources.crash();
+    await gone([f.worker().pid!, f.daemon().pid!]);
+  });
+});
+
+test("a daemon that ended on its own gives way to the next, without its client", async (t) => {
+  const f = await fixture(t, { connect: (launch) => { if (launch === 2) throw new Error("no connection"); } });
+  await f.resources.use(async () => {
+    await f.resources.start();
+    const ended = new Promise((resolve) => f.daemon().once("exit", resolve));
+    f.daemon().send("stop");
+    await ended;
+    await assert.rejects(f.resources.start(), /no connection/);
+    assert.throws(() => f.resources.client, /daemon is not connected/);
+  });
+  assert.ok(f.log.includes("close 1"));
 });
 
 test("whatever fails, everything started is ended and the failure is the one reported", async (t) => {
