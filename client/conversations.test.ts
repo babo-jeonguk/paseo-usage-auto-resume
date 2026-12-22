@@ -112,6 +112,34 @@ test("a calendar-day change refreshes the label even without a user action", asy
   } finally { f.stop(); }
 });
 
+test("a pill reads sending, off, check, retry, then the time on its own local day", async (t) => {
+  const at = (day: number, hour: number, minute: number) => new Date(2026, 9, day, hour, minute).toISOString();
+  t.mock.method(Date, "now", () => Date.parse(at(6, 14, 1)));
+  const today = at(6, 18, 53), tomorrow = at(7, 8, 30), weekly = at(11, 8, 30);
+  const cases: Array<[Partial<ScheduledJob>, string]> = [
+    [{ dueAt: today }, "Resume 18:53"],
+    [{ dueAt: tomorrow }, "Tmr 08:30"],
+    [{ dueAt: weekly }, "Sun 08:30"],
+    [{ dueAt: today, enabled: false }, "Resume off"],
+    [{ dueAt: today, sending: true, enabled: false }, "Resuming…"],
+    [{ dueAt: tomorrow, waiting: "auth" }, "Check 08:30"],
+    [{ dueAt: today, kind: "overload" }, "Retry 18:53"],
+    [{ dueAt: tomorrow, kind: "overload" }, "Retry Tmr 08:30"],
+    [{ dueAt: today, kind: "overload", waiting: "usage" }, "Check 18:53"],
+    [{ dueAt: today, kind: "overload", enabled: false }, "Resume off"],
+    [{ dueAt: today, kind: "overload", sending: true }, "Resuming…"],
+  ];
+  const f = fixture();
+  try {
+    await setImmediate();
+    for (const [state, label] of cases) {
+      f.setJobs([{ ...job("a"), ...state }]);
+      notifyScheduleChanged(); await setImmediate();
+      assert.equal(f.added[0]!.button.label, label);
+    }
+  } finally { f.stop(); }
+});
+
 test("composer controls follow only reserved agents, including off and waiting reservations", async () => {
   const f = fixture();
   try {

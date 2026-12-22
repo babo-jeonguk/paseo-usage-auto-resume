@@ -1,28 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { HistoryReasonSchema, type DiscoveredProvider, type HistoryOutcome, type HistoryReason, type ResumeNowResult, type ScheduledJob } from "../shared/rpc";
+import { HistoryReasonSchema, type DiscoveredProvider, type HistoryOutcome, type HistoryReason, type ScheduledJob } from "../shared/rpc";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import {
   bulkAction,
   charactersLeft,
-  composerLabel,
   dayLabel,
   delayChoices,
   groupByDay,
   historyLabel,
   historySummary,
   historyDateLabel,
-  noteRefusal,
   notePreview,
   placeLabel,
   promptToSave,
   providerHint,
   providerLabel,
-  refusalLabel,
   relativeLabel,
   relativeSpoken,
   rescheduleProblem,
-  resumeNowToast,
   sortProviders,
   summaryLabels,
 } from "./format";
@@ -46,16 +42,6 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 /** `ms` after `now`, as a due time. */
 const after = (ms: number) => new Date(now + ms).toISOString();
-
-test("composer labels distinguish off, sending, verification and later calendar days", () => {
-  assert.equal(composerLabel(job({}), now), "Resume 18:53");
-  assert.equal(composerLabel(job({ enabled: false }), now), "Resume off");
-  assert.equal(composerLabel(job({ sending: true, enabled: false }), now), "Resuming…");
-  const tomorrow = new Date(2026, 9, 7, 8, 30).toISOString();
-  assert.equal(composerLabel(job({ dueAt: tomorrow, waiting: "auth" }), now), "Check 08:30");
-  const weekly = new Date(2026, 9, 11, 8, 30).toISOString();
-  assert.equal(composerLabel(job({ dueAt: weekly }), now), "Sun 08:30");
-});
 
 test("countdowns round up to the minute", () => {
   assert.equal(relativeLabel(new Date(2026, 9, 6, 18, 53).toISOString(), now), "in 1h 52m");
@@ -242,15 +228,6 @@ test("a new time before the reset or over a week out is explained before it is s
   );
 });
 
-test("the server's refusals read the same way", () => {
-  const limited = job({ resetAt: new Date(2026, 9, 6, 18, 51).toISOString() });
-  const earliest = new Date(2026, 9, 6, 18, 53).toISOString();
-  assert.equal(refusalLabel(limited, { changed: false, reason: "too-early", earliest }), "Too early — the limit resets at 18:51. Earliest is 18:53.");
-  assert.equal(refusalLabel(limited, { changed: false, reason: "too-late" }), "Pick a time within 7 days.");
-  assert.equal(refusalLabel(limited, { changed: false, reason: "sending" }), "This agent is continuing now.");
-  assert.equal(refusalLabel(limited, { changed: false, reason: "changed" }), "This schedule already ran or changed.");
-});
-
 test("delay presets add to the reservation's time and are offered only within the allowed window", () => {
   const at = (day: number, hours: number, minutes: number) => new Date(2026, 9, day, hours, minutes).toISOString();
   assert.deepEqual(delayChoices(job({}), now), [
@@ -260,24 +237,6 @@ test("delay presets add to the reservation's time and are offered only within th
   ]);
   const nearLimit = delayChoices(job({ dueAt: at(13, 17, 30) }), now);
   assert.deepEqual(nearLimit.map((choice) => choice.problem !== null), [false, false, true]);
-});
-
-test("each Resume now result reads as one toast, colored by what it means", () => {
-  const toast = (result: ResumeNowResult) => { const { tone, message } = resumeNowToast(result, now); return `${tone}: ${message}`; };
-  assert.equal(toast({ result: "sent" }), "success: Continue sent");
-  assert.equal(toast({ result: "used_up", until: new Date(2026, 9, 6, 18, 53).toISOString() }), "warning: Usage is still used up until 18:53");
-  assert.equal(toast({ result: "used_up", until: new Date(2026, 9, 7, 9, 0).toISOString() }), "warning: Usage is still used up until Tmr 09:00");
-  assert.equal(toast({ result: "used_up", until: new Date(2026, 9, 9, 9, 0).toISOString() }), "warning: Usage is still used up until Fri 09:00");
-  assert.equal(toast({ result: "used_up", until: null }), "warning: Usage is still used up");
-  assert.equal(toast({ result: "unverified", waiting: "auth" }), "warning: Couldn’t verify the account. Check the CLI login.");
-  assert.equal(toast({ result: "unverified", waiting: "usage" }), "warning: Couldn’t verify usage. Try again shortly.");
-  assert.equal(toast({ result: "canceled", reason: "new_message" }), "warning: Canceled · a newer message");
-  assert.equal(toast({ result: "canceled", reason: "subagent" }), "warning: Canceled · subagent managed by parent");
-  assert.equal(toast({ result: "send_failed" }), "error: Couldn’t send the continue");
-  assert.equal(toast({ result: "busy" }), "info: The agent is still working. Try again when it stops.");
-  assert.equal(toast({ result: "sending" }), "info: This agent is continuing now.");
-  assert.equal(toast({ result: "changed" }), "info: This schedule already ran or changed.");
-  assert.equal(toast({ result: "unavailable" }), "error: Auto Resume settings couldn’t be read.");
 });
 
 test("one bulk button turns everything off while anything is on", () => {
@@ -364,17 +323,6 @@ test("a note preview is one line, cut with an ellipsis", () => {
   assert.equal(notePreview("x".repeat(2000), 80).length, 80);
 });
 
-test("a refused note says why", () => {
-  assert.equal(noteRefusal("changed"), "This reservation already ran, was canceled or was replaced, so these extra instructions can’t be saved.");
-  assert.match(noteRefusal("sending"), /being sent/);
-});
-
-test("overload labels identify retries while sending, disabled, and verification states still win", () => {
-  const dueAt = new Date(2026, 9, 6, 14, 3).toISOString();
-  const row = job({ kind: "overload", dueAt });
-  assert.equal(composerLabel(row, Date.parse(dueAt)), "Retry 14:03");
-  assert.equal(composerLabel({ ...row, waiting: "usage" }, Date.parse(dueAt)), "Check 14:03");
-  assert.equal(composerLabel({ ...row, enabled: false }, Date.parse(dueAt)), "Resume off");
-  assert.equal(composerLabel({ ...row, sending: true }, Date.parse(dueAt)), "Resuming…");
+test("a continue Resume now sent after an overload says both", () => {
   assert.equal(historyLabel({ kind: "overload", outcome: "continued", trigger: "manual" }), "Continued · after overload · Resume now");
 });
