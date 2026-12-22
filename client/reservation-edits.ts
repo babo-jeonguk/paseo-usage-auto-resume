@@ -1,8 +1,11 @@
 import type { QueryClient, UseMutationOptions } from "@tanstack/react-query";
-import type { RescheduleResult, ResumeNowResult, ScheduledJob, SetNoteResult } from "../shared/rpc";
+import type { RescheduleResult, ResumeNowResult, ScheduledJob, SetNoteResult, Waiting } from "../shared/rpc";
 import type { EditEvent } from "./edit-session";
-import { byDueAt, noteRefusal, refusalLabel, RESUME_NOW_UNFINISHED, resumeNowToast, SCHEDULE_CHANGED } from "./format";
+import { clockLabel, shortDay } from "./local-time";
 import { historyQueryKey, jobsQueryKey } from "./query-keys";
+import { byDueAt } from "./reservation-labels";
+import { outcomeLabel } from "./reservation-history";
+import { TOO_LATE, tooEarlyLabel } from "./reservation-time";
 import { notifyScheduleChanged } from "./schedule-changes";
 
 type Pin = Pick<ScheduledJob, "agentId" | "id" | "dueAt">;
@@ -246,4 +249,74 @@ export function noteEdit(d: Common & NoteRpc & { agentId: string }): Mutation<No
       return queryClient.invalidateQueries({ queryKey });
     },
   };
+}
+
+const SENDING = "This agent is continuing now.";
+/** A guarded change found the reservation already ran, was canceled, or moved since it was shown. */
+const SCHEDULE_CHANGED = "This schedule already ran or changed.";
+
+function refusalLabel(job: ScheduledJob, result: Extract<RescheduleResult, { changed: false }>): string {
+  switch (result.reason) {
+    case "too-early":
+      return tooEarlyLabel(job, result.earliest ? Date.parse(result.earliest) : Date.now());
+    case "too-late":
+      return TOO_LATE;
+    case "sending":
+      return SENDING;
+    case "changed":
+      return SCHEDULE_CHANGED;
+  }
+}
+
+/** When Resume now got no result at all: the daemon may still have finished, and sent. */
+const RESUME_NOW_UNFINISHED = "Resume now didn’t finish. Refresh to see whether the continue was sent.";
+
+interface ResumeNowToast {
+  message: string;
+  /**
+   * A block or a removed reservation warns, a result the user already has or a stale screen
+   * informs, and only a send that failed or settings that could not be read are errors.
+   */
+  tone: "success" | "info" | "warning" | "error";
+}
+
+const UNVERIFIED: Record<Waiting, string> = {
+  auth: "Couldn’t verify the account. Check the CLI login.",
+  usage: "Couldn’t verify usage. Try again shortly.",
+};
+
+/** The toast after Resume now. */
+function resumeNowToast(result: ResumeNowResult, now: number): ResumeNowToast {
+  switch (result.result) {
+    case "sent":
+      return { tone: "success", message: "Continue sent" };
+    case "used_up": {
+      const until = result.until && [shortDay(result.until, now), clockLabel(result.until)].filter(Boolean).join(" ");
+      return { tone: "warning", message: until ? `Usage is still used up until ${until}` : "Usage is still used up" };
+    }
+    case "unverified":
+      return { tone: "warning", message: UNVERIFIED[result.waiting] };
+    case "canceled":
+      return { tone: "warning", message: outcomeLabel({ outcome: "canceled", reason: result.reason }) };
+    case "send_failed":
+      return { tone: "error", message: outcomeLabel({ outcome: "send_failed" }) };
+    case "busy":
+      return { tone: "info", message: "The agent is still working. Try again when it stops." };
+    case "sending":
+      return { tone: "info", message: SENDING };
+    case "changed":
+      return { tone: "info", message: SCHEDULE_CHANGED };
+    case "unavailable":
+      return { tone: "error", message: "Auto Resume settings couldn’t be read." };
+  }
+}
+
+/**
+ * Why a note was not saved; the editor stays open with the text until the list closes it. A note
+ * follows its reservation wherever it moves, so a refusal is never solved by saving again.
+ */
+function noteRefusal(reason: Extract<SetNoteResult, { changed: false }>["reason"]): string {
+  return reason === "sending"
+    ? "This reservation is being sent, so its extra instructions can’t change."
+    : "This reservation already ran, was canceled or was replaced, so these extra instructions can’t be saved.";
 }

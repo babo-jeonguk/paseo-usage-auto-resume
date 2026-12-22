@@ -1,8 +1,18 @@
 import type { ComponentType } from "react";
 import type { PluginButtonContentProps, PluginButtonRegistration, PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
-import { changesSubscription, listScheduledRpc } from "../shared/rpc";
-import { composerLabel } from "./format";
+import { changesSubscription, listScheduledRpc, type ScheduledJob } from "../shared/rpc";
+import { clockLabel, shortDay } from "./local-time";
 import { onScheduleChanged } from "./schedule-changes";
+
+/** Fits Paseo's narrow pill; the popover shows the full day and time. */
+function composerLabel(job: ScheduledJob, now: number): string {
+  if (job.sending) return "Resuming…";
+  if (!job.enabled) return "Resume off";
+  const time = clockLabel(job.dueAt);
+  if (job.waiting) return `Check ${time}`;
+  if (job.kind === "overload") return `Retry ${[shortDay(job.dueAt, now), time].filter(Boolean).join(" ")}`;
+  return `${shortDay(job.dueAt, now) ?? "Resume"} ${time}`;
+}
 
 /** One directory poll per installation, including reservations in background workspaces. */
 export function installConversationControls(client: PluginClientContext, Content: ComponentType<PluginButtonContentProps>) {

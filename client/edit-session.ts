@@ -1,5 +1,6 @@
 import type { ScheduledJob } from "../shared/rpc";
-import { clockLabel, dayLabel, dayOffset, rescheduleProblem } from "./format";
+import { clockLabel, dayLabel, dayOffset } from "./local-time";
+import { rescheduleProblem } from "./reservation-time";
 
 /** The two editors a reservation offers; each surface keeps at most one open. */
 export type EditorKind = "time" | "note";

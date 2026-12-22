@@ -1,8 +1,8 @@
 import type { SettingsState } from "@getpaseo/plugin/client";
 import type { DiscoveredProvider } from "../shared/rpc";
 import { switchProvider, type ProviderSettingsSchema, type ResumeSettingsSchema } from "../shared/settings";
-import { promptToSave } from "./format";
 import { saveFailure, type SaveFailure, type SaveTarget } from "./save-failure";
+import { promptToSave } from "./settings-values";
 
 export const OVERLOAD_RETRY_LABEL = "Retry after a provider overload";
 

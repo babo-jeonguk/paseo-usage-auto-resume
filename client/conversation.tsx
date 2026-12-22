@@ -4,8 +4,10 @@ import * as sdkUi from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
-import { listScheduledRpc, rescheduleRpc, resumeNowRpc, setEnabledRpc, type ScheduledJob } from "../shared/rpc";
-import { clockLabel, dayLabel, delayChoices, notePreview, relativeLabel, relativeSpoken, waitingLabel } from "./format";
+import { listScheduledRpc, rescheduleRpc, resumeNowRpc, setEnabledRpc } from "../shared/rpc";
+import { clockLabel, dayLabel, relativeLabel, relativeSpoken } from "./local-time";
+import { notePreview, reservationStateLine } from "./reservation-labels";
+import { delayChoices } from "./reservation-time";
 import { editorLocks, openEditor } from "./edit-session";
 import { NoteEditor } from "./note-editor";
 import { SpokenText } from "./spoken-text";
@@ -115,8 +117,8 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
                   <Icon name="Pencil" size={16} color={colors.foregroundMuted} />
                 </Pressable>
               </View>
-              <SpokenText style={muted} spoken={stateLine(job, relativeSpoken(job.dueAt, now))}>
-                {stateLine(job, relativeLabel(job.dueAt, now))}
+              <SpokenText style={muted} spoken={reservationStateLine("controls", job, relativeSpoken(job.dueAt, now))}>
+                {reservationStateLine("controls", job, relativeLabel(job.dueAt, now))}
               </SpokenText>
               {job.waiting ? (
                 <SpokenText style={muted} spoken={`Next check ${relativeSpoken(job.dueAt, now)}`}>
@@ -186,11 +188,6 @@ function PopoverBody({ children }: { children: ReactNode }) {
       <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">{children}</ScrollView>
     </View>
   );
-}
-
-/** The panel's state line; `left` is the time until the due time, compact on screen or in words for screen readers. */
-function stateLine(job: ScheduledJob, left: string): string {
-  return job.sending ? "Continuing…" : !job.enabled ? "Off" : waitingLabel(job) ?? `${job.kind === "overload" ? "Retries" : "Continues"} ${left}`;
 }
 
 /** Resume now asks once more in place: a sent continue cannot be taken back, and the delays sit right above. */

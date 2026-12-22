@@ -6,7 +6,7 @@ import { NOTE_MAX_CHARS } from "../shared/prompt";
 import { setNoteRpc, type ScheduledJob } from "../shared/rpc";
 import { filled, outlined } from "./button-styles";
 import type { EditEvent, EditSession } from "./edit-session";
-import { charactersLeft } from "./format";
+import { charactersLeft } from "./characters-left";
 import { noteEdit } from "./reservation-edits";
 import { accentText, bodyText, dangerText, inputText, mutedText } from "./text-styles";
 

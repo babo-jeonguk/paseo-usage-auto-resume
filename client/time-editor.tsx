@@ -4,7 +4,7 @@ import { useReducer } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { ScheduledJob } from "../shared/rpc";
 import { readTimeField, type TimeDraft, type TimeEntry } from "./edit-session";
-import { relativeLabel, relativeSpoken } from "./format";
+import { relativeLabel, relativeSpoken } from "./local-time";
 import { SpokenText } from "./spoken-text";
 
 type Theme = PluginScreenProps["theme"];

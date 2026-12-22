@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { createJobStore } from "./store";
 import { pinOf } from "./test-pins";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings, type UsageSource } from "../shared/settings";
-import { summaryLabels, waitingLabel } from "../client/format";
+import { reservationStateLine, summaryLabels } from "../client/reservation-labels";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 
 // Synthetic scenarios, not captures from paid accounts. Native status probes run real child
@@ -297,7 +297,7 @@ for (const profile of profiles) for (const limit of ["five", "week"] as const) {
       assert.deepEqual(h.sent, [], "passing the timestamp cannot override stale exhausted quota");
       assert.equal((await h.store.list())[0]?.waiting, "usage");
       const waiting = await restarted.listScheduled(h.api);
-      assert.equal(waitingLabel(waiting[0]!), "Waiting for usage verification");
+      assert.equal(reservationStateLine("list", waiting[0]!, "now"), "Waiting for usage verification");
       assert.equal(summaryLabels(waiting).title, "1 agent waiting for verification");
       h.state.outage = true;
       h.setTime(h.reset + 17 * MINUTE);
