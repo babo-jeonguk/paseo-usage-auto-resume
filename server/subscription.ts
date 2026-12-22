@@ -43,6 +43,16 @@ export type SubscriptionReader = (
   mode?: "identity" | "usage", tokens?: LaunchTokens,
 ) => Promise<SubscriptionCheck>;
 
+type CheckMode = "identity" | "usage";
+type NativeRequest = {
+  binary: string;
+  options: { cwd: string; env: NodeJS.ProcessEnv };
+  model: string | undefined;
+  at: Date;
+  mode: CheckMode;
+};
+type NativeCheck = (request: NativeRequest) => Promise<SubscriptionCheck>;
+
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const string = (value: unknown): string | undefined => typeof value === "string" && value ? value : undefined;
@@ -88,6 +98,17 @@ function applyLaunch(base: NodeJS.ProcessEnv, launch: LaunchContext | undefined,
   return env;
 }
 
+/** A verified binding keeps its identity through a failed usage read; a closed connection still stops the caller. */
+async function afterBinding(identity: string, mode: CheckMode, readUsage: () => Promise<SubscriptionCheck>): Promise<SubscriptionCheck> {
+  if (mode === "identity") return { auth: "subscription", status: "unknown", identity };
+  try {
+    return await readUsage();
+  } catch (error) {
+    throwIfConnectionClosed(error);
+    return { auth: "subscription", status: "unknown", identity };
+  }
+}
+
 /** Uses native status and read-only endpoints; never requests model turns or token refresh. */
 export function createSubscriptionReader(deps: {
   run?: typeof runCli;
@@ -116,8 +137,91 @@ export function createSubscriptionReader(deps: {
     return record(body);
   };
 
+  const apiCheck: SubscriptionCheck = { auth: "api", status: "unknown" };
+
+  const checkCodex: NativeCheck = async (request) => {
+    const { binary, options, model, mode } = request;
+    const env = options.env;
+    // Codex's app-server reports the credential it uses; only the base URL is invisible to it.
+    if (env.OPENAI_BASE_URL) return apiCheck;
+    if (env.CODEX_ACCESS_TOKEN === PLACEHOLDER) return unknownCheck();
+    const snapshot = await codex(binary, [], options);
+    const method = record(snapshot.authStatus).authMethod;
+    if (method === "apikey") return apiCheck;
+    if (method !== "chatgpt" && !ACCESS_TOKEN_METHODS.includes(method as string)) return unknownCheck();
+    const accountRead = record(snapshot.account), account = record(accountRead.account);
+    if (account.type !== "chatgpt") return account.type ? apiCheck : unknownCheck();
+    const resolved = record(record(snapshot.config).config);
+    if ((resolved.model_provider ?? "openai") !== "openai") return apiCheck;
+    const provider = record(record(resolved.model_providers).openai);
+    if (provider.env_key || provider.experimental_bearer_token || provider.auth || provider.base_url ||
+      provider.requires_openai_auth === false) return apiCheck;
+    if (method !== "chatgpt") {
+      // An access token's quota is read by Codex itself, which attaches the credential.
+      if (!account.planType || !model) return unknownCheck();
+      return codexRateLimits(snapshot.rateLimits, accountRead, model);
+    }
+    // The home Codex reports is the one it read; older versions leave it to the same defaults.
+    const home = string(snapshot.home) ?? (env.CODEX_HOME || join(cliHome(env), ".codex"));
+    const auth = record(await readJson(join(home, "auth.json")));
+    if (auth.auth_mode !== "chatgpt") return unknownCheck();
+    const tokens = record(auth.tokens);
+    const token = string(tokens.access_token), accountId = string(tokens.account_id);
+    if (!token || !accountId || !model) return unknownCheck();
+    // account/read must describe the same saved login used for this read-only fetch.
+    const claims = jwt(record(tokens).id_token);
+    if (string(claims.email) && string(account.email) && claims.email !== account.email) return unknownCheck();
+    const identity = hash("codex", accountId, model);
+    return afterBinding(identity, mode, async () => {
+      const usage = await json("https://chatgpt.com/backend-api/wham/usage", {
+        Authorization: `Bearer ${token}`, "ChatGPT-Account-Id": accountId, Accept: "application/json",
+      });
+      if (usage.account_id !== accountId) return unknownCheck();
+      return codexUsage(usage, identity, model);
+    });
+  };
+
+  const checkClaude: NativeCheck = async (request) => {
+    const { binary, options, model, at, mode } = request;
+    const env = options.env;
+    const headersFor = (token: string) => ({
+      Authorization: `Bearer ${token}`, "anthropic-beta": "oauth-2025-04-20", Accept: "application/json",
+    });
+    const readUsage = (token: string, identity: string, selectedModel: string) => afterBinding(identity, mode, async () =>
+      claudeUsage(await json("https://api.anthropic.com/api/oauth/usage", headersFor(token)), identity, selectedModel));
+    // auth status cannot tell a gateway token from a setup token, and omits the base URL.
+    if (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL) return apiCheck;
+    const status = record(JSON.parse(await run(binary, ["auth", "status", "--json"], { ...options, timeoutMs: TIMEOUT, maxBytes: 2_000_000 })));
+    if (status.apiProvider === "firstParty" && status.authMethod === "oauth_token") {
+      // A setup token outranks a saved login, so only its own value is ever checked.
+      const token = env.CLAUDE_CODE_OAUTH_TOKEN;
+      if (!token || token === PLACEHOLDER || !model) return unknownCheck();
+      const headers = headersFor(token);
+      const profile = await answer("https://api.anthropic.com/api/oauth/profile", headers);
+      if (profile.status === 403 && record(record(record(profile.body).error).details).error_code === "oauth_scope_insufficient") {
+        // Valid, but scoped to model requests: follow the notice like Antigravity, bound to this token.
+        return { auth: "subscription", status: "ready", identity: hash("claude", fingerprint("CLAUDE_CODE_OAUTH_TOKEN", token), model) };
+      }
+      if (profile.status !== 200) return unknownCheck();
+      const account = record(record(profile.body).account), organization = record(record(profile.body).organization);
+      if (!account.uuid || !organization.uuid) return unknownCheck();
+      return readUsage(token, hash("claude", account.uuid, organization.uuid, model), model);
+    }
+    if (status.authMethod !== "claude.ai" || status.apiProvider !== "firstParty") {
+      return status.loggedIn === true ? apiCheck : unknownCheck();
+    }
+    if (!status.subscriptionType || !status.orgId || !status.email || !model) return unknownCheck();
+    const credentials = await readClaudeCredentials(env, string(status.configDirectory));
+    if (!credentials?.accessToken || (credentials.expiresAt ?? 0) <= at.getTime()) return unknownCheck();
+    const token = credentials.accessToken;
+    const headers = headersFor(token);
+    const profile = await json("https://api.anthropic.com/api/oauth/profile", headers);
+    const account = record(profile.account), organization = record(profile.organization);
+    if (!account.uuid || account.email !== status.email || organization.uuid !== status.orgId) return unknownCheck();
+    return readUsage(token, hash("claude", account.uuid, organization.uuid, model), model);
+  };
+
   return async (api, agent, source, at, launch, mode = "usage", tokens) => {
-    let verifiedIdentity: string | undefined;
     try {
       const { config } = await api.config.get();
       const runtime = providerLaunch(config, agent.provider);
@@ -126,7 +230,6 @@ export function createSubscriptionReader(deps: {
       const env = applyLaunch({ ...process.env, ...runtime.env }, launch, tokens);
       // Status probes must not claim a running runtime proxy or inherit a parent Claude session.
       for (const key of Object.keys(env)) if (key.startsWith("RUNTIME_PROXY_") || ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_AGENT_SDK_VERSION"].includes(key)) delete env[key];
-      const apiCheck: SubscriptionCheck = { auth: "api", status: "unknown" };
       // OpenCode routes by its selected model and reads its own SQLite data; the API-key checks
       // below describe the other CLIs' environments, not this one.
       if (source === "opencode") {
@@ -149,90 +252,14 @@ export function createSubscriptionReader(deps: {
       // command arguments are ambiguous.
       if (command.length !== 1) return unknownCheck();
       const binary = command[0]!;
-
-      if (source === "codex") {
-        // Codex's app-server reports the credential it uses; only the base URL is invisible to it.
-        if (env.OPENAI_BASE_URL) return apiCheck;
-        if (env.CODEX_ACCESS_TOKEN === PLACEHOLDER) return unknownCheck();
-        const snapshot = await codex(binary, [], options);
-        const method = record(snapshot.authStatus).authMethod;
-        if (method === "apikey") return apiCheck;
-        if (method !== "chatgpt" && !ACCESS_TOKEN_METHODS.includes(method as string)) return unknownCheck();
-        const accountRead = record(snapshot.account), account = record(accountRead.account);
-        if (account.type !== "chatgpt") return account.type ? apiCheck : unknownCheck();
-        const resolved = record(record(snapshot.config).config);
-        if ((resolved.model_provider ?? "openai") !== "openai") return apiCheck;
-        const provider = record(record(resolved.model_providers).openai);
-        if (provider.env_key || provider.experimental_bearer_token || provider.auth || provider.base_url ||
-          provider.requires_openai_auth === false) return apiCheck;
-        if (method !== "chatgpt") {
-          // An access token's quota is read by Codex itself, which attaches the credential.
-          if (!account.planType || !model) return unknownCheck();
-          return codexRateLimits(snapshot.rateLimits, accountRead, model);
-        }
-        // The home Codex reports is the one it read; older versions leave it to the same defaults.
-        const home = string(snapshot.home) ?? (env.CODEX_HOME || join(cliHome(env), ".codex"));
-        const auth = record(await readJson(join(home, "auth.json")));
-        if (auth.auth_mode !== "chatgpt") return unknownCheck();
-        const tokens = record(auth.tokens);
-        const token = string(tokens.access_token), accountId = string(tokens.account_id);
-        if (!token || !accountId || !model) return unknownCheck();
-        // account/read must describe the same saved login used for this read-only fetch.
-        const claims = jwt(record(tokens).id_token);
-        if (string(claims.email) && string(account.email) && claims.email !== account.email) return unknownCheck();
-        verifiedIdentity = hash(source, accountId, model);
-        if (mode === "identity") return { auth: "subscription", status: "unknown", identity: verifiedIdentity };
-        const usage = await json("https://chatgpt.com/backend-api/wham/usage", {
-          Authorization: `Bearer ${token}`, "ChatGPT-Account-Id": accountId, Accept: "application/json",
-        });
-        if (usage.account_id !== accountId) return unknownCheck();
-        return codexUsage(usage, verifiedIdentity, model);
-      }
-
-      // auth status cannot tell a gateway token from a setup token, and omits the base URL.
-      if (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL) return apiCheck;
-      const status = record(JSON.parse(await run(binary, ["auth", "status", "--json"], { ...options, timeoutMs: TIMEOUT, maxBytes: 2_000_000 })));
-      if (status.apiProvider === "firstParty" && status.authMethod === "oauth_token") {
-        // A setup token outranks a saved login, so only its own value is ever checked.
-        const token = env.CLAUDE_CODE_OAUTH_TOKEN;
-        if (!token || token === PLACEHOLDER || !model) return unknownCheck();
-        const headers = {
-          Authorization: `Bearer ${token}`, "anthropic-beta": "oauth-2025-04-20", Accept: "application/json",
-        };
-        const profile = await answer("https://api.anthropic.com/api/oauth/profile", headers);
-        if (profile.status === 403 && record(record(record(profile.body).error).details).error_code === "oauth_scope_insufficient") {
-          // Valid, but scoped to model requests: follow the notice like Antigravity, bound to this token.
-          return { auth: "subscription", status: "ready", identity: hash(source, fingerprint("CLAUDE_CODE_OAUTH_TOKEN", token), model) };
-        }
-        if (profile.status !== 200) return unknownCheck();
-        const account = record(record(profile.body).account), organization = record(record(profile.body).organization);
-        if (!account.uuid || !organization.uuid) return unknownCheck();
-        verifiedIdentity = hash(source, account.uuid, organization.uuid, model);
-        if (mode === "identity") return { auth: "subscription", status: "unknown", identity: verifiedIdentity };
-        return claudeUsage(await json("https://api.anthropic.com/api/oauth/usage", headers), verifiedIdentity, model);
-      }
-      if (status.authMethod !== "claude.ai" || status.apiProvider !== "firstParty") {
-        return status.loggedIn === true ? apiCheck : unknownCheck();
-      }
-      if (!status.subscriptionType || !status.orgId || !status.email || !model) return unknownCheck();
-      const credentials = await readClaudeCredentials(env, string(status.configDirectory));
-      if (!credentials?.accessToken || (credentials.expiresAt ?? 0) <= at.getTime()) return unknownCheck();
-      const token = credentials.accessToken;
-      const headers = {
-        Authorization: `Bearer ${token}`, "anthropic-beta": "oauth-2025-04-20", Accept: "application/json",
-      };
-      const profile = await json("https://api.anthropic.com/api/oauth/profile", headers);
-      const account = record(profile.account), organization = record(profile.organization);
-      if (!account.uuid || account.email !== status.email || organization.uuid !== status.orgId) return unknownCheck();
-      verifiedIdentity = hash(source, account.uuid, organization.uuid, model);
-      if (mode === "identity") return { auth: "subscription", status: "unknown", identity: verifiedIdentity };
-      const usage = await json("https://api.anthropic.com/api/oauth/usage", headers);
-      return claudeUsage(usage, verifiedIdentity, model);
+      const request: NativeRequest = { binary, options, model, at, mode };
+      if (source === "codex") return await checkCodex(request);
+      return await checkClaude(request);
     } catch (error) {
       // stderr and API bodies can contain credentials. Log neither. A closed daemon connection
       // is not an unreadable account: the caller stops instead of treating it as unknown.
       throwIfConnectionClosed(error);
-      return verifiedIdentity ? { auth: "subscription", status: "unknown", identity: verifiedIdentity } : unknownCheck();
+      return unknownCheck();
     }
   };
 }

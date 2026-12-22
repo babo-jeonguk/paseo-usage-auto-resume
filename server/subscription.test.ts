@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import type { PaseoAgent, PaseoApi } from "./paseo-types";
 import { captureLaunch, captureTokens, claudeUsage, codexUsage, createSubscriptionReader } from "./subscription";
 
@@ -419,4 +419,131 @@ test("a session the plugin never saw is checked with the token its daemon and pr
   assert.equal(check.identity, (await read(api(), agent("claude", "claude-opus-4-6"), "claude", at, setupLaunch().launch, "usage", setupLaunch().tokens)).identity,
     "bound to that token, as a captured session with it would be");
   assert.equal(calls[0]?.authorization, `Bearer ${SETUP_TOKEN}`);
+});
+
+const CLOSED = () => new Error("Daemon client closed");
+const UNBOUND = { auth: "unknown", status: "unknown" };
+
+async function codexLogin(t: TestContext, accountId = "business-workspace") {
+  const home = await mkdtemp(join(tmpdir(), "resume-auth-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await writeFile(join(home, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: "test-token", account_id: accountId } }));
+  return captureLaunch({ env: { CODEX_HOME: home } });
+}
+const codexStatus = { account: { account: { type: "chatgpt" } }, config: { config: {} }, authStatus: { authMethod: "chatgpt" } };
+
+test("a saved Codex login keeps its account when usage cannot be read, but not when usage names another", async (t) => {
+  const calls: string[] = [];
+  let usage: () => Promise<Response> = () => response(baseUsage);
+  const read = createSubscriptionReader({
+    codex: async () => { calls.push("status"); return codexStatus; },
+    fetch: async () => { calls.push("usage"); return usage(); },
+  });
+  const launch = await codexLogin(t);
+  const bound = await read(api(), agent("codex"), "codex", at, launch, "identity");
+  assert.deepEqual(calls, ["status"]);
+  const cases: Array<[() => Promise<Response>, object]> = [
+    [() => Promise.reject(new TypeError("fetch failed")), bound],
+    [() => Promise.resolve(new Response("{}", { status: 500 })), bound],
+    [() => Promise.resolve(new Response("not json", { status: 200 })), bound],
+    [() => response({ account_id: "business-workspace" }), bound],
+    [() => response({ ...baseUsage, account_id: "another" }), UNBOUND],
+    [() => response(null), UNBOUND],
+  ];
+  for (const [answer, expected] of cases) {
+    usage = answer;
+    calls.length = 0;
+    assert.deepEqual(await read(api(), agent("codex"), "codex", at, launch), expected);
+    assert.deepEqual(calls, ["status", "usage"], "nothing is asked twice");
+  }
+});
+
+test("a saved Claude login has an account only once its profile confirms it", async () => {
+  const calls: string[] = [];
+  let expiresAt = at.getTime() + 1;
+  let profile: () => Promise<Response> = () => response({ account: { uuid: "account-a", email: "a@example.invalid" }, organization: { uuid: "org-a" } });
+  const good = profile;
+  const read = createSubscriptionReader({
+    run: async () => { calls.push("status"); return JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "max", orgId: "org-a", email: "a@example.invalid" }); },
+    readClaudeCredentials: async () => { calls.push("credentials"); return { accessToken: "test-token", expiresAt }; },
+    fetch: async (url) => {
+      const step = String(url).endsWith("/profile") ? "profile" : "usage";
+      calls.push(step);
+      return step === "profile" ? profile() : new Response("unavailable", { status: 503 });
+    },
+  });
+  const check = async (mode: "identity" | "usage", expected: string[]) => {
+    calls.length = 0;
+    const result = await read(api(), agent("claude", "claude-opus-4-6"), "claude", at, captureLaunch({ env: {} }), mode);
+    assert.deepEqual(calls, expected);
+    return result;
+  };
+  const bound = await check("identity", ["status", "credentials", "profile"]);
+  assert.ok(bound.identity);
+  assert.deepEqual(bound, { auth: "subscription", status: "unknown", identity: bound.identity });
+  assert.deepEqual(await check("usage", ["status", "credentials", "profile", "usage"]), bound);
+  for (const answer of [
+    () => Promise.reject(new TypeError("fetch failed")),
+    () => response({ account: { uuid: "account-a", email: "b@example.invalid" }, organization: { uuid: "org-a" } }),
+    () => response({ account: { uuid: "account-a", email: "a@example.invalid" }, organization: { uuid: "org-b" } }),
+  ]) {
+    profile = answer;
+    assert.deepEqual(await check("usage", ["status", "credentials", "profile"]), UNBOUND);
+  }
+  profile = good;
+  expiresAt = at.getTime();
+  assert.deepEqual(await check("usage", ["status", "credentials"]), UNBOUND, "a login is expired at its expiry time");
+});
+
+test("a closed daemon connection leaves the check as it is, before or after the account is known", async (t) => {
+  const launch = await codexLogin(t);
+  const closed = CLOSED();
+  const same = (error: unknown) => error === closed;
+  const lost = { config: { get: async () => { throw closed; } } } as unknown as Pick<PaseoApi, "config">;
+  for (const source of ["codex", "claude", "antigravity", "opencode"] as const) {
+    await assert.rejects(createSubscriptionReader()(lost, agent(source), source, at), same);
+  }
+  const status = createSubscriptionReader({ codex: async () => { throw closed; }, run: async () => { throw closed; } });
+  await assert.rejects(status(api(), agent("codex"), "codex", at, launch), same);
+  await assert.rejects(status(api(), agent("claude"), "claude", at, captureLaunch({ env: {} })), same);
+  const usage = createSubscriptionReader({ codex: async () => codexStatus, fetch: async () => { throw closed; } });
+  await assert.rejects(usage(api(), agent("codex"), "codex", at, launch), same);
+});
+
+test("two checks at once never lend each other an account", async (t) => {
+  const [first, second] = [await codexLogin(t), await codexLogin(t, "")];
+  let fail!: (error: Error) => void;
+  let asked!: () => void;
+  const waiting = new Promise<void>((resolve) => { asked = resolve; });
+  const read = createSubscriptionReader({
+    codex: async () => codexStatus,
+    fetch: () => new Promise<Response>((_resolve, reject) => { fail = reject; asked(); }),
+  });
+  const expected = await read(api(), agent("codex"), "codex", at, first, "identity");
+  const slow = read(api(), agent("codex"), "codex", at, first);
+  await waiting;
+  assert.deepEqual(await read(api(), agent("codex"), "codex", at, second), UNBOUND);
+  fail(new TypeError("fetch failed"));
+  assert.deepEqual(await slow, expected);
+});
+
+test("a Codex access token names its seat and quota in one native check, whichever is asked", async () => {
+  let checks = 0;
+  const { read } = accessTokenReader(() => { checks += 1; return {}; });
+  const { launch, tokens } = accessLaunch();
+  const identity = await read(api(), agent("codex"), "codex", at, launch, "identity", tokens);
+  assert.equal(identity.status, "limited");
+  assert.deepEqual(await read(api(), agent("codex"), "codex", at, launch, "usage", tokens), identity);
+  assert.equal(checks, 2);
+});
+
+test("an inherited command with arguments cannot be probed, except by the CLIs that are not", async () => {
+  let probes = 0;
+  const probe = async () => { probes += 1; throw new Error("not reached"); };
+  const read = createSubscriptionReader({ run: probe, codex: probe, fetch: probe });
+  const wrapped = (cli: string) => api({ child: { extends: "parent" }, parent: { extends: cli, command: ["wrapper", cli] } });
+  const gateway = captureLaunch({ env: { OPENAI_BASE_URL: "http://localhost", ANTHROPIC_BASE_URL: "http://localhost" } });
+  for (const cli of ["codex", "claude"] as const) assert.deepEqual(await read(wrapped(cli), agent("child"), cli, at, gateway), UNBOUND);
+  assert.deepEqual(await read(wrapped("antigravity"), agent("child"), "antigravity", at, gateway), { auth: "subscription", status: "ready" });
+  assert.equal(probes, 0);
 });
