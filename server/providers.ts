@@ -1,26 +1,12 @@
 import type { PaseoApi } from "./paseo-types";
-import { accountEmail, type DaemonConfig } from "./usage";
+import { cliFor, type DaemonConfig } from "./provider-config";
+import { accountEmail } from "./usage";
 import type { DiscoveredProvider } from "../shared/rpc";
-import { USAGE_SOURCES, type UsageSource } from "../shared/settings";
 import { throwIfConnectionClosed } from "./connection";
 
+export { cliFor };
+
 type ProvidersApi = Pick<PaseoApi, "config" | "providers">;
-
-/** Provider plugins that run a supported CLI under their own ID, with no `extends` to follow. */
-const PLUGIN_PROVIDERS: ReadonlyMap<string, UsageSource> = new Map([["better-paseo-antigravity", "antigravity"]]);
-
-/** The supported CLI a provider runs, following `extends` to the built-in it starts from. */
-export function cliFor(config: DaemonConfig, provider: string): UsageSource | null {
-  const visited = new Set<string>();
-  let id = provider;
-  for (;;) {
-    if (visited.has(id)) return null;
-    visited.add(id);
-    const parent = (config.providers[id] as { extends?: string } | undefined)?.extends;
-    if (!parent) return (USAGE_SOURCES as readonly string[]).includes(id) ? (id as UsageSource) : PLUGIN_PROVIDERS.get(id) ?? null;
-    id = parent;
-  }
-}
 
 /** Each provider's current name in Paseo, from its provider snapshot alone: no account or usage probe. */
 export async function providerLabels(api: Pick<PaseoApi, "providers">): Promise<Map<string, string>> {
