@@ -11,6 +11,7 @@ import { createSubscriptionReader } from "./subscription";
 import { createResumer, type ResumerApi } from "./resumer";
 import { createJobStore } from "./store";
 import type { PaseoAgent, PaseoApi } from "./paseo-types";
+import { stalledBody } from "./test-responses";
 import { GRACE_MS } from "../shared/schedule";
 
 const GO_URL = "https://opencode.ai/zen/go/v1/usage";
@@ -198,10 +199,12 @@ test("a Go answer missing or malforming any window gives no evidence", async (t)
     goBody(goWindow("ok", "1" as unknown as number, "2026-11-06T05:00:00Z")),
     goBody(goWindow("ok", 1, "not a time")),
   ];
+  const { identity: bound } = await check(goBody());
+  assert.ok(bound);
   for (const body of broken) {
     const { identity, ...rest } = await check(body);
     assert.deepEqual(rest, { auth: "subscription", status: "unknown" }, JSON.stringify(body));
-    assert.ok(identity, "the credential answered; only its windows are missing");
+    assert.equal(identity, bound, "the credential answered; only its windows are missing");
   }
 });
 
@@ -663,6 +666,41 @@ test("reader: a failed Go usage call keeps the identity and gives no evidence", 
     assert.equal(check.status, "unknown");
     assert.ok(check.identity);
   }
+});
+
+test("reader: a refused Go answer's body is never read, so it cannot delay the other key", async (t) => {
+  const data = await openCodeData(t);
+  data.session(SESSION);
+  data.credential("cred_console", "opencode", { type: "key", key: "refused-key" }, 1, 200);
+  data.credential("cred_go", "opencode-go", { type: "key", key: GO_KEY }, 1, 100);
+  let refusedReads = 0;
+  const read = createOpenCodeUsageReader({
+    log: () => {},
+    fetch: async (_url, options) => {
+      if ((options?.headers as Record<string, string>).Authorization === `Bearer ${GO_KEY}`) return new Response(JSON.stringify(goBody()), { status: 200 });
+      const refused = new Response("{}", { status: 401 });
+      refused.json = async () => { refusedReads++; return {}; };
+      return refused;
+    },
+  });
+  assert.equal((await read(launchFor(data.xdg), { id: "a", model: GO_MODEL, sessionId: SESSION }, at, "usage")).status, "ready");
+  assert.equal(refusedReads, 0);
+});
+
+test("reader: a Go answer whose body never arrives ends at the time limit and keeps the identity", async (t) => {
+  const data = await openCodeData(t);
+  data.session(SESSION);
+  data.credential("cred_go", "opencode-go", { type: "key", key: GO_KEY }, 1, 100);
+  const agent = { id: "a", model: GO_MODEL, sessionId: SESSION };
+  const bound = await createOpenCodeUsageReader(fakes())(launchFor(data.xdg), agent, at, "identity");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stalled = stalledBody();
+  const read = createOpenCodeUsageReader({ log: () => {}, fetch: async (_url, options) => stalled.answer(options) });
+  const pending = read(launchFor(data.xdg), agent, at, "usage");
+  await stalled.reading;
+  t.mock.timers.tick(15_000);
+  assert.ok(stalled.aborted(), "the time limit covers the body too");
+  assert.deepEqual(await pending, bound);
 });
 
 test("reader: free reads only the agent's own session, latest idle record by seq", async (t) => {

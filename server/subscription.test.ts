@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { PaseoAgent, PaseoApi } from "./paseo-types";
+import { stalledBody } from "./test-responses";
 import { captureLaunch, captureTokens } from "./session-launch";
 import { createSubscriptionReader } from "./subscription";
 
@@ -30,7 +31,8 @@ async function savedCodexCheck(t: TestContext, usage: Record<string, unknown>) {
     codex: async () => ({ account: { account: { type: "chatgpt" } }, config: { config: { model_provider: "openai" } }, authStatus: { authMethod: "chatgpt" } }),
     fetch: () => response({ account_id: "business-workspace", ...usage }),
   });
-  return read(api(), agent("codex"), "codex", at, captureLaunch({ env: { CODEX_HOME: home } }));
+  // Empty, so a base URL in the shell running the tests does not decide the route.
+  return read(api(), agent("codex"), "codex", at, captureLaunch({ env: { CODEX_HOME: home, OPENAI_BASE_URL: "" } }));
 }
 
 /** What a claude.ai login's check says for `selectedModel` when Claude's usage endpoint answers `usage`. */
@@ -41,7 +43,7 @@ function savedClaudeCheck(usage: Record<string, unknown>, selectedModel: string)
     fetch: (url) => response(String(url).endsWith("/profile")
       ? { account: { uuid: "account-a", email: "me@example.invalid" }, organization: { uuid: "org-a" } } : usage),
   });
-  return read(api(), agent("claude", selectedModel), "claude", at, captureLaunch({ env: {} }));
+  return read(api(), agent("claude", selectedModel), "claude", at, captureLaunch({ env: { ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_BASE_URL: "" } }));
 }
 
 test("a workspace out of credits waits for its used-up five-hour window, as the live Team response shows", async (t) => {
@@ -64,13 +66,15 @@ test("the observed exact model availability supplies its own reset and recovery"
 
 test("a spending cap never decides readiness, and missing windows never read as ready", async (t) => {
   assert.equal((await savedCodexCheck(t, { ...baseUsage, spend_control: { reached: true }, model_usage: { [model]: { available: true } } })).status, "ready");
+  const { identity } = await savedCodexCheck(t, baseUsage);
+  assert.ok(identity);
   for (const usage of [
     { rate_limit: { primary_window: null }, spend_control: null },
     { rate_limit: { allowed: true, limit_reached: false } },
   ]) {
     const check = await savedCodexCheck(t, usage);
     assert.equal(check.status, "unknown", JSON.stringify(usage));
-    assert.ok(check.identity, "the account was read; only its windows are missing");
+    assert.equal(check.identity, identity, "the account was read; only its windows are missing");
   }
 });
 
@@ -83,10 +87,12 @@ test("Claude applies the selected model's weekly quota, not another model's", as
   const usage = { five_hour: { utilization: 10, resets_at: until }, seven_day: { utilization: 20 }, seven_day_opus: { utilization: 100 } };
   assert.equal((await savedClaudeCheck(usage, "claude-sonnet-4-6")).status, "ready");
   assert.equal((await savedClaudeCheck(usage, "claude-opus-4-6")).status, "limited");
+  const { identity } = await savedClaudeCheck(usage, "sonnet");
+  assert.ok(identity);
   for (const unreadable of [{ five_hour: null, seven_day: null }, { ...usage, limits: [{ kind: "unknown-new-budget" }] }]) {
     const check = await savedClaudeCheck(unreadable, "sonnet");
     assert.equal(check.status, "unknown", JSON.stringify(unreadable));
-    assert.ok(check.identity, "the account was read; only its windows are missing");
+    assert.equal(check.identity, identity, "the account was read; only its windows are missing");
   }
 });
 
@@ -100,6 +106,25 @@ test("the current Claude limits array preserves global and applicable model quot
   assert.equal(opus.status, "limited");
   assert.equal(opus.windows?.length, 2);
   assert.equal((await savedClaudeCheck({ limits: usage.limits.map((w) => ({ ...w, percent: 10 })) }, "claude-opus-4-6")).status, "ready");
+});
+
+test("a usage answer whose body never arrives ends at the time limit and keeps the account", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stalled = stalledBody();
+  const read = createSubscriptionReader({
+    run: async () => JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "max", orgId: "org-a", email: "me@example.invalid" }),
+    readClaudeCredentials: async () => ({ accessToken: "test-token", expiresAt: at.getTime() + 60_000 }),
+    fetch: async (url, options) => String(url).endsWith("/profile")
+      ? response({ account: { uuid: "account-a", email: "me@example.invalid" }, organization: { uuid: "org-a" } })
+      : stalled.answer(options),
+  });
+  const pending = read(api(), agent("claude", "claude-opus-4-6"), "claude", at, captureLaunch({ env: { ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_BASE_URL: "" } }));
+  await stalled.reading;
+  t.mock.timers.tick(15_000);
+  assert.ok(stalled.aborted(), "the time limit covers the body too");
+  const check = await pending;
+  assert.equal(check.status, "unknown");
+  assert.equal(check.identity, (await savedClaudeCheck({ five_hour: { utilization: 1 } }, "claude-opus-4-6")).identity);
 });
 
 test("custom wrappers and explicit API environments are never probed as subscriptions", async () => {
