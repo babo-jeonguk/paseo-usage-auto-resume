@@ -1,9 +1,10 @@
 import { subscriptionModel, type AgentTimelineEntry, type AgentTimelineItem, type PaseoAgent, type ResumerApi } from "./paseo-types";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
-import { API_ROUTE, backgroundOff, canceled, NEW_MESSAGE, providerOff, turnAction } from "./decisions";
+import { API_ROUTE, canceled, NEW_MESSAGE, turnAction } from "./decisions";
 import { pinned, scanWaits, type Pin, type Plan, type Retire } from "./reservation";
 import { createReservationDelivery } from "./reservation-delivery";
+import { createSettingsRetirement } from "./settings-retirement";
 import { createStoredReservations } from "./stored-reservations";
 import { createLiveTurns, type LivePermit, type LiveStopOpportunity } from "./turn-observation";
 import { detectLimitStop } from "./limit";
@@ -18,7 +19,7 @@ import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
-import { agentOrNull, agentOrThrow, paseoResumeReads } from "./resume-reads";
+import { agentOrNull, paseoResumeReads } from "./resume-reads";
 import { createSessionFreshness, type Observation } from "./session-freshness";
 
 export type { ResumerApi } from "./paseo-types";
@@ -80,6 +81,7 @@ export function createResumer(options: {
   const random = options.random ?? Math.random;
   const rows = createStoredReservations({ store: options.store, history, random, now });
   let paseo: ResumerApi | null = null;
+  const settingsRetirement = createSettingsRetirement({ rows, readSettings, overloadRetry, currentApi: () => paseo });
   let ticking = false;
   const sessions = createSessionFreshness();
   const readSubscription = options.readSubscription ?? createSubscriptionReader();
@@ -203,7 +205,7 @@ export function createResumer(options: {
       admitted.guard,
       titleOf(agent),
     );
-    if (written) await retireIfSwitchedOff(written);
+    if (written) await settingsRetirement.afterPlan(written);
   }
 
   /** Final admission just before a write: the live offer's permit, or one scan agent read. */
@@ -234,26 +236,6 @@ export function createResumer(options: {
   async function retireNewer(agentId: string, row: ResumeJob | null, marker: string | null): Promise<boolean> {
     if (!row || row.state !== "pending" || !marker) return false;
     return rows.retire(agentId, { kind: "newer", seen: row, marker }, NEW_MESSAGE);
-  }
-
-  /**
-   * The switches were read before the write, and turning one off sweeps only the reservations
-   * stored when it runs. Reading them again after the write closes that gap for both switches: a
-   * sweep that ran first is seen here as the switch being off, and one that runs later finds the
-   * row. The row stored now decides, as in the sweeps, so one planned again or a switch turned
-   * back on meanwhile is left alone. Unreadable settings retire nothing.
-   */
-  async function retireIfSwitchedOff(job: ResumeJob): Promise<void> {
-    const settings = await readSettings();
-    if (settings && !isProviderOn(job.provider, settings)) {
-      if (await rows.retire(job.agentId, { kind: "providerOff", settings, id: job.id }, providerOff(job.provider))) return;
-    }
-    if (settings && !settings.resumeBackground) {
-      if (await rows.retire(job.agentId, { kind: "backgroundOff", id: job.id }, backgroundOff())) return;
-    }
-    if ((await overloadRetry()) === false) {
-      await rows.retire(job.agentId, { kind: "overloadOff", id: job.id }, canceled("overload_off", "overload retry turned off"));
-    }
   }
 
   /**
@@ -319,55 +301,6 @@ export function createResumer(options: {
     return delivery.attempt(job, api, now(), "manual");
   }
 
-  /**
-   * Turning a provider off also retires the reservations it already has: it concerns the agent,
-   * so whatever pending reservation is stored when the write happens goes, moved or not. That
-   * pass reads no agent, so a disconnect or refresh failure cannot keep a disabled provider's
-   * rows alive. The background switch retires a row only after the live agent confirms it is not
-   * a subagent, and re-reads the switch before the write: a live subagent, an agent that cannot
-   * be read, or an unattached API is left for delivery to cancel with the right reason.
-   */
-  async function reconcileProviders(): Promise<void> {
-    const settings = await readSettings();
-    if (!settings) return;
-    const jobs = await rows.list();
-    // Pass 1: disabled providers, with no agent lookups, so nothing about an agent can block it.
-    for (const job of jobs) {
-      if (job.state !== "pending" || isProviderOn(job.provider, settings)) continue;
-      // The row stored when the write happens decides, so a reservation turned on again meanwhile stays.
-      await rows.retire(job.agentId, { kind: "providerOff", settings }, providerOff(job.provider));
-    }
-    // Pass 2: the background switch, only once an agent can be read and it is off.
-    if (settings.resumeBackground || !paseo) return;
-    for (const job of jobs) {
-      if (job.state !== "pending" || !isProviderOn(job.provider, settings) || job.background !== true) continue;
-      let agent: PaseoAgent | null;
-      try {
-        agent = agentOrThrow(await paseoResumeReads(paseo).agent(job.agentId));
-      } catch (error) {
-        // The rest of this pass can read nothing either; leaving the row is safer than guessing.
-        if (isConnectionClosed(error)) return log("provider reconciliation stopped: the daemon connection closed");
-        continue;
-      }
-      // A live subagent is delivery's to cancel, and an unreadable one says nothing about it.
-      if (agent && isSubagent(agent)) continue;
-      // The switch may have been turned back on while the agent was read, and a row may have been
-      // replaced meanwhile: only the reservation checked above is retired.
-      const latest = await readSettings();
-      if (!latest || latest.resumeBackground) return;
-      await rows.retire(job.agentId, { kind: "backgroundOff", settings: latest, id: job.id }, backgroundOff());
-    }
-  }
-
-  /** Labs off retires pending capacity retries; enabling never restores them, and unreadable settings keep them. */
-  async function reconcileOverload(): Promise<void> {
-    if ((await overloadRetry()) !== false) return;
-    for (const job of await rows.list()) {
-      if (job.kind !== "overload" || job.state !== "pending") continue;
-      await rows.retire(job.agentId, { kind: "overloadOff" }, canceled("overload_off", "overload retry turned off"));
-    }
-  }
-
   async function tick(): Promise<void> {
     const api = paseo;
     if (!api || ticking) return;
@@ -395,7 +328,7 @@ export function createResumer(options: {
     const first = paseo === null;
     paseo = api;
     if (!first) return Promise.resolve();
-    return reconcileProviders().then(reconcileOverload).then(() => scan(api))
+    return settingsRetirement.reconcileProviders().then(settingsRetirement.reconcileOverload).then(() => scan(api))
       .catch((error) => {
         // The daemon stopping mid-scan is expected; only a real failure is an error.
         if (isConnectionClosed(error)) log("startup scan stopped: the daemon connection closed");
@@ -520,7 +453,7 @@ export function createResumer(options: {
     reschedule: rows.reschedule,
     setNote: rows.setNote,
     resumeNow,
-    reconcileProviders,
-    reconcileOverload,
+    reconcileProviders: settingsRetirement.reconcileProviders,
+    reconcileOverload: settingsRetirement.reconcileOverload,
   };
 }
