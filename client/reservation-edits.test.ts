@@ -230,10 +230,10 @@ test("a list change compares with the list as it is once refreshes are canceled,
 });
 
 test("a bulk switch leaves a row that moved since it was shown as it is, whatever count comes back", async (t) => {
-  const shown = job("a", 1), moved = { ...shown, dueAt: at(5) }, b = job("b", 2), off = job("off", 3, { enabled: false }), late = job("late", 4);
+  const shown = job("a", 1), moved = { ...shown, dueAt: at(5) }, b = job("b", 2), c = job("c", 3), off = job("off", 4, { enabled: false }), late = job("late", 6);
   for (const [changed, jobs, before, after] of [
     [0, [shown], [moved], [moved]],
-    [1, [shown, b, off], [moved, b, off, late], [moved, { ...b, enabled: false }, off, late]],
+    [1, [shown, b, c, off], [moved, b, c, off, late], [moved, { ...b, enabled: false }, { ...c, enabled: false }, off, late]],
   ] as const) {
     const f = fixture(t, [...before]);
     const sent: unknown[] = [];
