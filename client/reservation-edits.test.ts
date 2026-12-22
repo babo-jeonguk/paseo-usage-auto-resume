@@ -1,0 +1,314 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { MutationObserver, QueryClient, type MutationObserverOptions } from "@tanstack/react-query";
+import type { ResumeNowResult, ScheduledJob } from "../shared/rpc";
+import type { EditEvent } from "./edit-session";
+import { RESUME_NOW_UNFINISHED, SCHEDULE_CHANGED, noteRefusal, refusalLabel, resumeNowToast } from "./format";
+import { historyQueryKey, jobsQueryKey } from "./query-keys";
+import { controlsEdits, listEdits, noteEdit } from "./reservation-edits";
+import { onScheduleChanged } from "./schedule-changes";
+
+const HOST = "host";
+const at = (hour: number) => `2026-12-22T${String(hour).padStart(2, "0")}:00:00.000Z`;
+const job = (agentId: string, hour: number, extra: Partial<ScheduledJob> = {}): ScheduledJob => ({
+  id: `${agentId}-1`, agentId, workspaceId: "workspace", provider: "codex", title: agentId, projectName: null, workspaceName: null,
+  resetAt: null, dueAt: at(hour), enabled: true, sending: false, background: false, ...extra,
+});
+const pin = ({ agentId, id, dueAt }: ScheduledJob) => ({ agentId, id, dueAt });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+/** One host's shared cache, with every observable effect of a change logged in order. */
+function fixture(t: TestContext, seed?: ScheduledJob[]) {
+  const queryClient = new QueryClient();
+  const log: string[] = [];
+  const events: EditEvent[] = [];
+  const key = jobsQueryKey(HOST);
+  if (seed) queryClient.setQueryData(key, seed);
+  const cancel = queryClient.cancelQueries.bind(queryClient);
+  queryClient.cancelQueries = (async (filters: never, options: never) => { log.push("cancel"); await cancel(filters, options); }) as typeof queryClient.cancelQueries;
+  /** What an invalidation of each key waits for, so a test sees which ones a change awaits. */
+  const refetch: Record<string, Promise<void>> = {};
+  queryClient.invalidateQueries = (async (filters: { queryKey: unknown[] }) => {
+    const name = filters.queryKey[1] as string;
+    assert.deepEqual(filters.queryKey, name === "jobs" ? key : historyQueryKey(HOST));
+    log.push(`invalidate ${name}`);
+    await refetch[name];
+  }) as typeof queryClient.invalidateQueries;
+  t.after(onScheduleChanged(() => log.push("wake")));
+  t.after(() => queryClient.clear());
+  const common = {
+    hostId: HOST, queryClient,
+    toast: {
+      show: (message: string, options?: { variant: string }) => { log.push(`toast ${options?.variant ?? "plain"}: ${message}`); },
+      error: (message: string) => { log.push(`toast error: ${message}`); },
+    },
+    dispatch: (event: EditEvent) => { events.push(event); log.push(`dispatch ${event.type}`); },
+  };
+  return {
+    queryClient, log, events, refetch, common,
+    jobs: () => queryClient.getQueryData<ScheduledJob[]>(key),
+    setJobs: (jobs: ScheduledJob[]) => { queryClient.setQueryData(key, jobs); },
+    /** Runs one change as the view's `useMutation` does. */
+    run: <R, V, C>(options: MutationObserverOptions<R, unknown, V, C>, input: V) => new MutationObserver<R, unknown, V, C>(queryClient, options).mutate(input),
+  };
+}
+
+const unused = async (): Promise<never> => { throw new Error("unexpected RPC"); };
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function list(f: ReturnType<typeof fixture>, rpc: Partial<Parameters<typeof listEdits>[0]>) {
+  return listEdits({ ...f.common, setEnabled: unused, reschedule: unused, setAllEnabled: unused, ...rpc });
+}
+function controls(f: ReturnType<typeof fixture>, rpc: Partial<Parameters<typeof controlsEdits>[0]>) {
+  return controlsEdits({ ...f.common, agentId: "a", close: () => { f.log.push("close"); }, setEnabled: unused, reschedule: unused, resumeNow: unused, ...rpc });
+}
+
+// The Auto Resume list: changes show at once and are undone when they fail.
+
+test("a list switch shows at once, sends the pin the row showed and ends without a toast", async (t) => {
+  const a = job("a", 1), b = job("b", 2);
+  const f = fixture(t, [a, b]);
+  const answer = deferred<{ changed: boolean }>();
+  const sent: unknown[] = [];
+  const done = f.run(list(f, { setEnabled: (input) => { sent.push(input); f.log.push("rpc"); return answer.promise; } }).toggle, { job: a, enabled: false });
+  await settle();
+  assert.deepEqual(f.jobs(), [{ ...a, enabled: false }, b]);
+  assert.deepEqual(sent, [{ ...pin(a), enabled: false }]);
+  answer.resolve({ changed: true });
+  await done;
+  assert.deepEqual(f.log, ["cancel", "rpc", "wake", "invalidate history", "invalidate jobs"]);
+});
+
+test("a list move closes its time editor first, turns the row on and sorts it, all before the answer", async (t) => {
+  const a = job("a", 1, { enabled: false }), b = job("b", 2);
+  const f = fixture(t, [a, b]);
+  const sent: unknown[] = [];
+  await f.run(list(f, {
+    reschedule: async (input) => {
+      sent.push(input); f.log.push("rpc");
+      assert.deepEqual(f.jobs(), [b, { ...a, dueAt: at(5), enabled: true }]);
+      return { changed: true, dueAt: at(5) };
+    },
+  }).move, { job: a, dueAt: at(5) });
+  assert.deepEqual(sent, [{ ...pin(a), newDueAt: at(5) }]);
+  assert.deepEqual(f.events, [{ type: "moved", reservation: a.id }]);
+  assert.deepEqual(f.log, ["dispatch moved", "cancel", "rpc", "wake", "invalidate history", "invalidate jobs"]);
+});
+
+test("a list change waits for its jobs refresh but not for history", async (t) => {
+  const a = job("a", 1);
+  const f = fixture(t, [a]);
+  const jobs = deferred<void>();
+  f.refetch.jobs = jobs.promise;
+  f.refetch.history = new Promise(() => {});
+  let finished = false;
+  const done = f.run(list(f, { setEnabled: async () => ({ changed: true }) }).toggle, { job: a, enabled: false }).then(() => { finished = true; });
+  await settle();
+  assert.equal(finished, false);
+  jobs.resolve();
+  await done;
+});
+
+test("a failed list change undoes only its own row, whatever else changed meanwhile", async (t) => {
+  const a = job("a", 1), b = job("b", 2), gone = job("gone", 3);
+  const cases = [
+    { name: "toggle", start: (edits: ReturnType<typeof list>) => f.run(edits.toggle, { job: a, enabled: false }) },
+    { name: "move", start: (edits: ReturnType<typeof list>) => f.run(edits.move, { job: a, dueAt: at(9) }) },
+  ];
+  let f!: ReturnType<typeof fixture>;
+  for (const { name, start } of cases) {
+    f = fixture(t, [a, b, gone]);
+    const answer = deferred<never>();
+    const done = start(list(f, { setEnabled: () => answer.promise, reschedule: () => answer.promise }));
+    await settle();
+    // Meanwhile a refresh changed another row, dropped one, added one and brought this row a note.
+    const added = job("added", 4);
+    f.setJobs([...f.jobs()!.filter((entry) => entry.id !== gone.id).map((entry) =>
+      entry.id === b.id ? { ...entry, enabled: false } : entry.id === a.id ? { ...entry, note: "later" } : entry), added]);
+    answer.reject(new Error("offline"));
+    await assert.rejects(done, /offline/);
+    assert.deepEqual(f.jobs(), [{ ...a, note: "later" }, { ...b, enabled: false }, added], name);
+    assert.deepEqual(f.log.slice(-4), ["toast error: offline", "wake", "invalidate history", "invalidate jobs"], name);
+  }
+});
+
+test("a failed list change leaves a row that moved or was replaced since alone", async (t) => {
+  const a = job("a", 1);
+  for (const later of [{ ...a, dueAt: at(7), enabled: false }, { ...a, id: "a-2" }, { ...a, enabled: true, dueAt: at(7) }]) {
+    const f = fixture(t, [a]);
+    const answer = deferred<never>();
+    const done = f.run(list(f, { setEnabled: () => answer.promise }).toggle, { job: a, enabled: false });
+    await settle();
+    f.setJobs([later]);
+    answer.reject(new Error("offline"));
+    await assert.rejects(done);
+    assert.deepEqual(f.jobs(), [later]);
+  }
+});
+
+test("a list that has not loaded stays unloaded through a change that fails", async (t) => {
+  const f = fixture(t);
+  await assert.rejects(f.run(list(f, { setEnabled: async () => ({ changed: false }) }).toggle, { job: job("a", 1), enabled: false }));
+  assert.equal(f.jobs(), undefined);
+});
+
+test("a refused list change says why", async (t) => {
+  const a = job("a", 1);
+  const f = fixture(t, [a]);
+  await assert.rejects(f.run(list(f, { setEnabled: async () => ({ changed: false }) }).toggle, { job: a, enabled: false }));
+  assert.ok(f.log.includes(`toast error: ${SCHEDULE_CHANGED}`));
+  const refusal = { changed: false, reason: "too-early", earliest: at(4) } as const;
+  await assert.rejects(f.run(list(f, { reschedule: async () => refusal }).move, { job: a, dueAt: at(3) }));
+  assert.ok(f.log.includes(`toast error: ${refusalLabel(a, refusal)}`));
+  await assert.rejects(f.run(list(f, { setEnabled: () => Promise.reject("text") }).toggle, { job: a, enabled: false }), (error) => error === "text");
+  assert.ok(f.log.includes("toast error: Could not update the schedule."));
+  assert.deepEqual(f.jobs(), [a]);
+});
+
+test("a bulk switch sends the shown pins and reports the server's count, zero included", async (t) => {
+  const a = job("a", 1), off = job("off", 2, { enabled: false }), late = job("late", 3);
+  for (const [changed, message] of [[0, "0 schedules turned off"], [1, "1 schedule turned off"], [2, "2 schedules turned off"]] as const) {
+    const f = fixture(t, [a, off, late]);
+    const sent: unknown[] = [];
+    await f.run(list(f, { setAllEnabled: async (input) => { sent.push(input); return { changed }; } }).bulk, { enabled: false, jobs: [a, off] });
+    assert.deepEqual(sent, [{ enabled: false, jobs: [pin(a), pin(off)] }]);
+    assert.deepEqual(f.jobs(), [{ ...a, enabled: false }, off, late]);
+    assert.deepEqual(f.log, ["cancel", `toast plain: ${message}`, "wake", "invalidate history", "invalidate jobs"]);
+  }
+});
+
+test("a failed bulk switch undoes only the rows it flipped", async (t) => {
+  const a = job("a", 1), off = job("off", 2, { enabled: false }), c = job("c", 3);
+  const f = fixture(t, [a, off, c]);
+  const answer = deferred<never>();
+  const done = f.run(list(f, { setAllEnabled: () => answer.promise }).bulk, { enabled: false, jobs: [a, off, c] });
+  await settle();
+  f.setJobs(f.jobs()!.map((entry) => (entry.id === c.id ? { ...entry, dueAt: at(8) } : entry)));
+  answer.reject(new Error("offline"));
+  await assert.rejects(done);
+  assert.deepEqual(f.jobs(), [a, off, { ...c, enabled: false, dueAt: at(8) }]);
+});
+
+// The conversation popover: nothing changes until the server acknowledges it.
+
+test("a popover change waits for the answer, then updates the shared list and confirms", async (t) => {
+  const a = job("a", 1, { enabled: false }), b = job("b", 2);
+  const f = fixture(t, [a, b]);
+  const answer = deferred<{ changed: true; dueAt: string }>();
+  const sent: unknown[] = [];
+  const done = f.run(controls(f, { reschedule: (input) => { sent.push(input); return answer.promise; } }).action, { kind: "move", job: a, dueAt: at(5) });
+  await settle();
+  assert.deepEqual(f.jobs(), [a, b]);
+  assert.deepEqual(f.events, []);
+  answer.resolve({ changed: true, dueAt: at(6) });
+  await done;
+  assert.deepEqual(sent, [{ ...pin(a), newDueAt: at(5) }]);
+  // The time the user chose is shown until the refresh brings the stored one.
+  assert.deepEqual(f.jobs(), [b, { ...a, dueAt: at(5), enabled: true }]);
+  assert.deepEqual(f.log, ["cancel", "dispatch moved", "toast plain: Resume time updated", "wake", "invalidate jobs"]);
+
+  const g = fixture(t, [a, b]);
+  await g.run(controls(g, { setEnabled: async () => ({ changed: true }) }).action, { kind: "toggle", job: a, enabled: true });
+  assert.deepEqual(g.jobs(), [{ ...a, enabled: true }, b]);
+  assert.deepEqual(g.log, ["cancel", "toast plain: Auto Resume turned on", "wake", "invalidate jobs"]);
+});
+
+test("an acknowledged popover change does not touch a row that moved or was replaced meanwhile", async (t) => {
+  const a = job("a", 1);
+  for (const later of [{ ...a, dueAt: at(7) }, { ...a, id: "a-2" }]) {
+    const f = fixture(t, [later]);
+    await f.run(controls(f, { setEnabled: async () => ({ changed: true }) }).action, { kind: "toggle", job: a, enabled: false });
+    assert.deepEqual(f.jobs(), [later]);
+    assert.ok(f.log.includes("toast plain: Auto Resume turned off"));
+  }
+});
+
+test("a refused or failed popover change keeps the list and the open editor", async (t) => {
+  const a = job("a", 1);
+  const f = fixture(t, [a]);
+  const refusal = { changed: false, reason: "sending" } as const;
+  await assert.rejects(f.run(controls(f, { reschedule: async () => refusal }).action, { kind: "move", job: a, dueAt: at(5) }));
+  assert.deepEqual(f.jobs(), [a]);
+  assert.deepEqual(f.events, []);
+  assert.deepEqual(f.log, ["cancel", `toast error: ${refusalLabel(a, refusal)}`, "wake", "invalidate jobs"]);
+});
+
+test("only a sent continue leaves the list and closes the popover, after its toast", async (t) => {
+  const a = job("a", 1), b = job("b", 2);
+  const results: ResumeNowResult[] = [
+    { result: "sent" }, { result: "used_up", until: null }, { result: "unverified", waiting: "auth" }, { result: "unverified", waiting: "usage" },
+    { result: "canceled", reason: "new_message" }, { result: "send_failed" }, { result: "busy" }, { result: "sending" }, { result: "changed" }, { result: "unavailable" },
+  ];
+  for (const result of results) {
+    // The row moved while the agent was checked; a sent one goes wherever it is.
+    const f = fixture(t, [{ ...a, dueAt: at(3) }, b]);
+    const sent: unknown[] = [];
+    const answer = await f.run(controls(f, { resumeNow: async (input) => { sent.push(input); return result; } }).resume, a);
+    const { message, tone } = resumeNowToast(result, Date.now());
+    assert.deepEqual(answer, result);
+    assert.deepEqual(sent, [pin(a)]);
+    assert.equal(f.jobs()!.length, result.result === "sent" ? 1 : 2);
+    assert.deepEqual(f.log, ["cancel", `toast ${tone}: ${message}`, ...(result.result === "sent" ? ["close"] : []), "wake", "invalidate jobs", "invalidate history"]);
+  }
+});
+
+test("a Resume now without an answer says so, refreshes both lists and waits for them", async (t) => {
+  for (const [first, last] of [["jobs", "history"], ["history", "jobs"]] as const) {
+    const f = fixture(t, [job("a", 1)]);
+    const refetches = { jobs: deferred<void>(), history: deferred<void>() };
+    f.refetch.jobs = refetches.jobs.promise;
+    f.refetch.history = refetches.history.promise;
+    let finished = false;
+    const done = f.run(controls(f, { resumeNow: () => Promise.reject(new Error("timeout")) }).resume, job("a", 1)).catch(() => { finished = true; });
+    await settle();
+    assert.equal(finished, false);
+    refetches[first].resolve();
+    await settle();
+    assert.equal(finished, false, `still waiting for ${last}`);
+    refetches[last].resolve();
+    await done;
+    assert.deepEqual(f.log, ["cancel", `toast error: ${RESUME_NOW_UNFINISHED}`, "wake", "invalidate jobs", "invalidate history"]);
+  }
+});
+
+// Extra instructions belong to the reservation, not to its time.
+
+test("a saved note follows its reservation wherever it moved and answers its own opening", async (t) => {
+  const a = job("a", 1), opened = {};
+  const f = fixture(t, [{ ...a, dueAt: at(6) }]);
+  const sent: unknown[] = [];
+  const edit = noteEdit({ ...f.common, agentId: "a", setNote: async (input) => { sent.push(input); return { changed: true }; } });
+  await f.run(edit, { note: "  look at CI \n", reservation: a.id, opened });
+  assert.deepEqual(sent, [{ agentId: "a", id: a.id, note: "  look at CI \n" }]);
+  assert.deepEqual(f.jobs(), [{ ...a, dueAt: at(6), note: "look at CI" }]);
+  assert.deepEqual(f.log, ["cancel", "toast success: Extra instructions saved", "dispatch saved", "wake", "invalidate jobs"]);
+  const last = f.events.at(-1)!;
+  assert.ok(last.type === "saved" && last.opened === opened);
+
+  f.log.length = 0;
+  await f.run(edit, { note: "  ", reservation: a.id, opened });
+  assert.equal(f.jobs()![0]!.note, undefined);
+  assert.ok(f.log.includes("toast success: Extra instructions removed"));
+});
+
+test("a refused or failed note keeps the list and tells the opening that sent it", async (t) => {
+  const a = job("a", 1, { note: "old" }), opened = {};
+  for (const reason of ["changed", "sending"] as const) {
+    const f = fixture(t, [a]);
+    await f.run(noteEdit({ ...f.common, agentId: "a", setNote: async () => ({ changed: false, reason }) }), { note: "new", reservation: a.id, opened });
+    assert.deepEqual(f.jobs(), [a]);
+    assert.deepEqual(f.events, [{ type: "refused", opened, problem: noteRefusal(reason) }]);
+    assert.deepEqual(f.log, ["cancel", "dispatch refused", "wake", "invalidate jobs"]);
+  }
+  const f = fixture(t, [a]);
+  await assert.rejects(f.run(noteEdit({ ...f.common, agentId: "a", setNote: () => Promise.reject(new Error("offline")) }), { note: "new", reservation: a.id, opened }));
+  assert.deepEqual(f.jobs(), [a]);
+  assert.deepEqual(f.events, [{ type: "failed", opened, problem: "Couldn’t save the extra instructions. Try again." }]);
+  assert.deepEqual(f.log, ["cancel", "dispatch failed", "wake", "invalidate jobs"]);
+});

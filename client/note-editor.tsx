@@ -6,9 +6,8 @@ import { NOTE_MAX_CHARS } from "../shared/prompt";
 import { setNoteRpc, type ScheduledJob } from "../shared/rpc";
 import { filled, outlined } from "./button-styles";
 import type { EditEvent, EditSession } from "./edit-session";
-import { charactersLeft, noteRefusal } from "./format";
-import { jobsQueryKey } from "./query-keys";
-import { notifyScheduleChanged } from "./schedule-changes";
+import { charactersLeft } from "./format";
+import { noteEdit } from "./reservation-edits";
 import { accentText, bodyText, dangerText, inputText, mutedText } from "./text-styles";
 
 type Theme = PluginSurfaceProps["theme"];
@@ -32,30 +31,8 @@ export function NoteEditor(props: {
   const setNote = useRpc(setNoteRpc);
   const queryClient = useQueryClient();
   const toast = useToast();
-  const queryKey = jobsQueryKey(props.hostId);
   const { agentId } = job;
-
-  // The results are handled here, not per call, so they still arrive if the row is drawn again.
-  const save = useMutation({
-    mutationFn: async ({ note, reservation }: { note: string; reservation: string; opened: object }) => {
-      await queryClient.cancelQueries({ queryKey });
-      return setNote({ agentId, id: reservation, note });
-    },
-    onSuccess: (result, { note, reservation, opened }) => {
-      // Refused only once the reservation is gone, replaced or being sent: the list then closes the editor.
-      if (!result.changed) return dispatch({ type: "refused", opened, problem: noteRefusal(result.reason) });
-      const saved = note.trim() || undefined;
-      queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) => jobs?.map((entry) =>
-        entry.id === reservation ? { ...entry, note: saved } : entry));
-      toast.show(saved ? "Extra instructions saved" : "Extra instructions removed", { variant: "success" });
-      dispatch({ type: "saved", opened });
-    },
-    onError: (_error, { opened }) => dispatch({ type: "failed", opened, problem: "Couldn’t save the extra instructions. Try again." }),
-    onSettled: () => {
-      notifyScheduleChanged();
-      return queryClient.invalidateQueries({ queryKey });
-    },
-  });
+  const save = useMutation(noteEdit({ hostId: props.hostId, queryClient, toast, dispatch, agentId, setNote }));
   const submit = (note: string) => {
     dispatch({ type: "save" });
     save.mutate({ note, reservation: session.reservation, opened: session.opened });

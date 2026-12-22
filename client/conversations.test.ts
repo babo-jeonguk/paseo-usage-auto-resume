@@ -239,3 +239,66 @@ test("the fallback poll runs every two minutes", async (t) => {
     assert.deepEqual(intervals, [120_000]);
   } finally { f.stop(); }
 });
+
+test("polls during a read do not repeat it; any number of changes during a read ask for one more", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture();
+  try {
+    await setImmediate();
+    let finish!: () => void;
+    const slow = () => new Promise<{ jobs: ScheduledJob[] }>((resolve) => { finish = () => resolve({ jobs: [job("a"), job("b")] }); });
+    f.setRead(slow);
+    const before = f.readCount();
+    t.mock.timers.tick(120_000);
+    t.mock.timers.tick(240_000);
+    assert.equal(f.readCount(), before + 1);
+    finish(); await setImmediate();
+    assert.equal(f.readCount(), before + 1, "a poll is not a change");
+    t.mock.timers.tick(120_000);
+    for (let i = 0; i < 3; i++) f.subscriptions[0]!.onEvent({});
+    notifyScheduleChanged();
+    f.setRead(async () => ({ jobs: [] }));
+    finish(); await setImmediate();
+    assert.equal(f.readCount(), before + 3);
+    assert.ok(f.added.every((item) => item.removed));
+  } finally { f.stop(); }
+});
+
+test("a refused subscription retries without a read, backing off until one is accepted", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture();
+  try {
+    await setImmediate();
+    const reads = f.readCount();
+    for (const delay of [5_000, 15_000, 60_000, 60_000]) {
+      const count = f.subscriptions.length;
+      f.subscriptions.at(-1)!.rejectReady(new Error("refused"));
+      await setImmediate();
+      t.mock.timers.tick(delay - 1);
+      assert.equal(f.subscriptions.length, count);
+      t.mock.timers.tick(1);
+      assert.equal(f.subscriptions.length, count + 1);
+    }
+    assert.equal(f.readCount(), reads);
+    f.subscriptions.at(-1)!.resolveReady();
+    await setImmediate();
+    assert.equal(f.readCount(), reads + 1);
+    const count = f.subscriptions.length;
+    f.subscriptions.at(-1)!.onClosed?.({});
+    t.mock.timers.tick(5_000);
+    assert.equal(f.subscriptions.length, count + 1);
+  } finally { f.stop(); }
+});
+
+test("nothing is read or shown for a subscription that answers after unload", async () => {
+  const f = fixture();
+  await setImmediate();
+  f.stop();
+  const [reads, added] = [f.readCount(), f.added.length];
+  f.subscriptions[0]!.resolveReady();
+  f.subscriptions[0]!.onEvent({});
+  f.subscriptions[0]!.onClosed?.({});
+  notifyScheduleChanged();
+  await setImmediate();
+  assert.deepEqual([f.readCount(), f.added.length, f.subscriptions.length], [reads, added, 1]);
+});

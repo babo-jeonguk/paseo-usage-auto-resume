@@ -15,7 +15,6 @@ import {
 } from "../shared/rpc";
 import {
   bulkAction,
-  byDueAt,
   clockLabel,
   delayChoices,
   groupByDay,
@@ -25,10 +24,8 @@ import {
   notePreview,
   placeLabel,
   providerLabel,
-  refusalLabel,
   relativeLabel,
   relativeSpoken,
-  SCHEDULE_CHANGED,
   summaryLabels,
   waitingLabel,
 } from "./format";
@@ -37,8 +34,8 @@ import { TimeEditor } from "./time-editor";
 import { editorLocks, openEditor, type EditEvent, type EditSession } from "./edit-session";
 import { useEditSession } from "./use-edit-session";
 import { NoteEditor } from "./note-editor";
-import { notifyScheduleChanged } from "./schedule-changes";
 import { historyQueryKey, jobsQueryKey } from "./query-keys";
+import { listEdits } from "./reservation-edits";
 import { useScheduleChanges } from "./use-changes";
 import { SpokenText } from "./spoken-text";
 
@@ -487,83 +484,24 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
     queryFn: async () => (await listHistory({})).entries,
     refetchInterval: 120_000,
   });
-  useScheduleChanges(queryClient, [queryKey, historyKey]);
+  useScheduleChanges(queryClient, host.id, "list");
   const refresh = () => {
     void query.refetch();
     void history.refetch();
   };
 
-  /** A change never records a result itself, but one may have come due meanwhile. */
-  function settled() {
-    notifyScheduleChanged();
-    void queryClient.invalidateQueries({ queryKey: historyKey });
-    return queryClient.invalidateQueries({ queryKey });
-  }
-
-  /** Applies a change to the cached list at once and returns what to roll back to. */
-  async function optimistic(change: (jobs: ScheduledJob[]) => ScheduledJob[]) {
-    await queryClient.cancelQueries({ queryKey });
-    const previous = queryClient.getQueryData<ScheduledJob[]>(queryKey);
-    queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) => (jobs ? change(jobs) : jobs));
-    return { previous };
-  }
-
-  function rollback(error: unknown, context: { previous?: ScheduledJob[] } | undefined) {
-    if (context?.previous) queryClient.setQueryData(queryKey, context.previous);
-    toast.error(error instanceof Error ? error.message : "Could not update the schedule.");
-  }
-
-  const toggle = useMutation({
-    mutationFn: async (input: { job: ScheduledJob; enabled: boolean }) => {
-      const { changed } = await setEnabled({
-        agentId: input.job.agentId,
-        id: input.job.id,
-        dueAt: input.job.dueAt,
-        enabled: input.enabled,
-      });
-      if (!changed) throw new Error(SCHEDULE_CHANGED);
-    },
-    onMutate: ({ job, enabled }) =>
-      optimistic((jobs) => jobs.map((entry) => (entry.id === job.id ? { ...entry, enabled } : entry))),
-    onError: (error, _input, context) => rollback(error, context),
-    onSettled: settled,
+  const edits = listEdits({
+    hostId: host.id,
+    queryClient,
+    toast,
+    dispatch,
+    setEnabled,
+    reschedule,
+    setAllEnabled,
   });
-
-  // Moving a job turns it on, like changing an alarm's time; it may also change its day group.
-  const move = useMutation({
-    mutationFn: async (input: { job: ScheduledJob; dueAt: string }) => {
-      const result = await reschedule({ agentId: input.job.agentId, id: input.job.id, dueAt: input.job.dueAt, newDueAt: input.dueAt });
-      if (!result.changed) throw new Error(refusalLabel(input.job, result));
-    },
-    onMutate: ({ job, dueAt }) => {
-      // Only this row's time editor closes; one open on another row, or a note, stays.
-      dispatch({ type: "moved", reservation: job.id });
-      return optimistic((jobs) =>
-        byDueAt(jobs.map((entry) => (entry.id === job.id ? { ...entry, dueAt, enabled: true } : entry))),
-      );
-    },
-    onError: (error, _input, context) => rollback(error, context),
-    onSettled: settled,
-  });
-
-  // Only the rows on screen change; one being sent cannot be turned off any more.
-  const toggleAll = useMutation({
-    mutationFn: async (input: { enabled: boolean; jobs: ScheduledJob[] }) =>
-      (
-        await setAllEnabled({
-          enabled: input.enabled,
-          jobs: input.jobs.map(({ agentId, id, dueAt }) => ({ agentId, id, dueAt })),
-        })
-      ).changed,
-    onMutate: ({ enabled, jobs: shown }) => {
-      const ids = new Set(shown.map((job) => job.id));
-      return optimistic((jobs) => jobs.map((entry) => (ids.has(entry.id) ? { ...entry, enabled } : entry)));
-    },
-    onSuccess: (changed, { enabled }) =>
-      toast.show(`${changed} ${changed === 1 ? "schedule" : "schedules"} turned ${enabled ? "on" : "off"}`),
-    onError: (error, _input, context) => rollback(error, context),
-    onSettled: settled,
-  });
+  const toggle = useMutation(edits.toggle);
+  const move = useMutation(edits.move);
+  const toggleAll = useMutation(edits.bulk);
 
   const openAgent = navigation ? (agentId: string) => navigation.openAgent({ agentId }) : undefined;
   const jobs = query.data ?? [];
