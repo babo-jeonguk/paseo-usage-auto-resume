@@ -222,6 +222,12 @@ test("the reservation's own minute only closes the editor, however it is spelled
   }
 });
 
+test("a reservation due yesterday opens on today, so a changed minute is today's", (t) => {
+  const editor = timeEditor(t, job({ dueAt: on(5, 18, 53, 27).toISOString() }));
+  editor.type("18:54", 0);
+  assert.deepEqual(editor.read().save(), move(on(6, 18, 54)));
+});
+
 test("a changed minute is checked against the reservation's reset as last refreshed", (t) => {
   const editor = timeEditor(t, job({ resetAt: on(6, 18, 51, 27).toISOString(), dueAt: on(6, 18, 53, 27).toISOString() }));
   editor.type("18:52", 0);
@@ -245,6 +251,11 @@ test("an editor open across midnight keeps the days it offered when it opened", 
   assert.deepEqual(editor.read().save(), move(on(7, 0, 45)), "Tomorrow is still October 7");
   editor.type("23:59", 0);
   assert.deepEqual(editor.read().feedback, EARLY("00:02"), "Today is October 6, now past");
+  t.mock.restoreAll();
+  // Counted from the new day, a reservation two days out would be tomorrow's and lose its own choice.
+  const further = timeEditor(t, job({ dueAt: on(8, 4, 13).toISOString() }), on(6, 23, 59, 55).getTime());
+  further.at(on(7, 0, 0, 5));
+  assert.deepEqual(further.read().choices.map(({ offset }) => offset), [0, 1, 2]);
 });
 
 test("a time that falls out of the range before Save is pressed is not sent", (t) => {
