@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { discoverProviders } from "./providers";
+
+// What the Settings screen learns about each provider, including the account it signs in as.
+
+type Entry = { provider: string; label?: string; enabled?: boolean };
+const discover = (entries: Entry[], providers: Record<string, unknown>) => discoverProviders({
+  config: { get: async () => ({ config: { providers } }) },
+  providers: { snapshot: async () => ({ entries }) },
+} as unknown as Parameters<typeof discoverProviders>[0]);
+
+const jwt = (claims: Record<string, unknown>) => ["header", Buffer.from(JSON.stringify(claims)).toString("base64url"), "signature"].join(".");
+const profile = (email: string) => ({ "https://api.openai.com/profile": { email } });
+
+/** Homes holding what each CLI saves for its login; `text` is written as is. */
+async function homes(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), "providers-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const save = async (name: string, file: string, text: string) => {
+    await mkdir(join(root, name), { recursive: true });
+    await writeFile(join(root, name, file), text);
+    return join(root, name);
+  };
+  return {
+    claude: (name: string, saved: unknown) => save(name, ".claude.json", JSON.stringify(saved)),
+    codex: (name: string, tokens: Record<string, unknown>) => save(name, "auth.json", JSON.stringify({ tokens })),
+    text: save,
+    missing: join(root, "missing"),
+  };
+}
+
+test("each provider is shown with its own CLI, name and signed-in account", async (t) => {
+  const home = await homes(t);
+  const found = await discover([
+    { provider: "claude-work", label: "Claude (work)" },
+    { provider: "codex-work", enabled: false },
+    { provider: "antigravity" },
+    { provider: "opencode" },
+    { provider: "gemini" },
+  ], {
+    "claude-work": { extends: "claude", env: { CLAUDE_CONFIG_DIR: await home.claude("claude", { oauthAccount: { emailAddress: "claude@example.com" } }) } },
+    "codex-work": { extends: "codex", env: { CODEX_HOME: await home.codex("codex", { id_token: jwt({ email: "codex@example.com" }) }) } },
+  });
+  assert.deepEqual(found, [
+    { id: "claude-work", label: "Claude (work)", cli: "claude", paseoEnabled: true, account: "claude@example.com" },
+    { id: "codex-work", label: "codex-work", cli: "codex", paseoEnabled: false, account: "codex@example.com" },
+    { id: "antigravity", label: "antigravity", cli: "antigravity", paseoEnabled: true, account: null },
+    { id: "opencode", label: "opencode", cli: "opencode", paseoEnabled: true, account: null },
+  ]);
+});
+
+test("a Codex account is named as Paseo names it: the access token first, its profile before its own email", async (t) => {
+  const home = await homes(t);
+  const id = jwt({ ...profile("id-profile@example.com"), email: "id@example.com" });
+  const cases: Record<string, Record<string, unknown>> = {
+    "access-profile": { access_token: jwt({ ...profile("access-profile@example.com"), email: "access@example.com" }), id_token: id },
+    access: { access_token: jwt({ email: "access@example.com" }), id_token: id },
+    "id-profile": { access_token: "opaque", id_token: id },
+    id: { id_token: jwt({ email: "id@example.com" }) },
+  };
+  for (const [name, tokens] of Object.entries(cases)) {
+    const [found] = await discover([{ provider: "codex" }], { codex: { env: { CODEX_HOME: await home.codex(name, tokens) } } });
+    assert.equal(found?.account, `${name}@example.com`);
+  }
+});
+
+test("a login that cannot be read leaves only its own provider without an account", async (t) => {
+  const home = await homes(t);
+  const found = await discover(["gone", "damaged", "empty", "signed-in"].map((provider) => ({ provider })), {
+    gone: { extends: "claude", env: { CLAUDE_CONFIG_DIR: home.missing } },
+    damaged: { extends: "codex", env: { CODEX_HOME: await home.text("damaged", "auth.json", "{") } },
+    empty: { extends: "claude", env: { CLAUDE_CONFIG_DIR: await home.claude("empty", { oauthAccount: { emailAddress: "" } }) } },
+    "signed-in": { extends: "claude", env: { CLAUDE_CONFIG_DIR: await home.claude("signed-in", { oauthAccount: { emailAddress: "me@example.com" } }) } },
+  });
+  assert.deepEqual(found.map(({ id, account }) => [id, account]), [["gone", null], ["damaged", null], ["empty", null], ["signed-in", "me@example.com"]]);
+});

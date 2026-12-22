@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSessionFreshness, eligibleFor } from "./session-freshness";
-import { captureLaunch, captureTokens } from "./subscription";
+import { captureLaunch, captureTokens } from "./session-launch";
 import type { AgentRead } from "./resume-reads";
 import type { PaseoAgent } from "./paseo-types";
 import type { ResumeJob } from "./store";

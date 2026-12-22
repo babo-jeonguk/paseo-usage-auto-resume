@@ -5,7 +5,7 @@ import { isLater, NEW_MESSAGE, turnAction, type TurnAction, type TurnEvent } fro
 import { detectLimitStop, type LimitStop } from "./limit";
 import { detectOverloadStop } from "./overload";
 import type { AgentTimelineEntry, PaseoAgent, ResumerApi } from "./paseo-types";
-import { cliFor } from "./providers";
+import { cliFor } from "./provider-config";
 import type { TurnSeen } from "./reservation";
 import { agentOrNull, paseoResumeReads, type AgentRead } from "./resume-reads";
 import { eligibleFor, type AtWrite, type Observation, type SessionFreshness } from "./session-freshness";

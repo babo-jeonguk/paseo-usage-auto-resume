@@ -1,6 +1,7 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { NOTE_MAX_CHARS } from "./prompt";
+import { USAGE_SOURCES } from "./settings";
 
 /**
  * A revision pushed after a reservation or a result is written. Clients refetch through the list
@@ -207,7 +208,7 @@ export const listHistoryRpc = defineRpc({
 export const DiscoveredProviderSchema = z.object({
   id: z.string(),
   label: z.string(),
-  cli: z.enum(["claude", "codex", "antigravity", "opencode"]),
+  cli: z.enum(USAGE_SOURCES),
   /** False when the provider is turned off in Paseo itself, so it starts no agents. */
   paseoEnabled: z.boolean(),
   /** Email the CLI signs in as; null for Antigravity or OpenCode, or when it cannot be read. */
