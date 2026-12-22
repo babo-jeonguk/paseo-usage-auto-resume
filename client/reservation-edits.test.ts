@@ -195,6 +195,56 @@ test("a failed bulk switch undoes only the rows it flipped", async (t) => {
   assert.deepEqual(f.jobs(), [a, off, { ...c, enabled: false, dueAt: at(8) }]);
 });
 
+test("a stale list switch or move sends the time it showed and never previews on the row that moved", async (t) => {
+  const shown = job("a", 1), moved = { ...shown, dueAt: at(2), title: "Renamed", note: "later" }, b = job("b", 3);
+  const cases = [
+    { name: "toggle", start: (f: ReturnType<typeof fixture>, edits: ReturnType<typeof list>) => f.run(edits.toggle, { job: shown, enabled: false }), events: [] },
+    { name: "move", start: (f: ReturnType<typeof fixture>, edits: ReturnType<typeof list>) => f.run(edits.move, { job: shown, dueAt: at(5) }), events: [{ type: "moved", reservation: shown.id }] },
+  ];
+  for (const { name, start, events } of cases) {
+    const f = fixture(t, [moved, b]);
+    const sent: unknown[] = [];
+    // Looked at before the refusal: afterwards an undone preview reads the same.
+    const refuse = <R>(answer: R) => async (input: unknown): Promise<R> => { sent.push(input); assert.deepEqual(f.jobs(), [moved, b], name); return answer; };
+    await assert.rejects(start(f, list(f, { setEnabled: refuse({ changed: false }), reschedule: refuse({ changed: false, reason: "changed" } as const) })), { message: SCHEDULE_CHANGED });
+    assert.deepEqual(sent, [{ ...pin(shown), ...(name === "toggle" ? { enabled: false } : { newDueAt: at(5) }) }]);
+    assert.deepEqual(f.jobs(), [moved, b], name);
+    assert.deepEqual(f.events, events);
+  }
+});
+
+test("a list change compares with the list as it is once refreshes are canceled, not as it was pressed", async (t) => {
+  const a = job("a", 1), moved = { ...a, dueAt: at(2) };
+  const f = fixture(t, [a]);
+  const canceled = deferred<void>();
+  const cancel = f.queryClient.cancelQueries;
+  f.queryClient.cancelQueries = (async (...input: Parameters<typeof cancel>) => { await cancel(...input); await canceled.promise; }) as typeof cancel;
+  let calls = 0;
+  const done = f.run(list(f, { setEnabled: async () => { calls += 1; assert.deepEqual(f.jobs(), [moved]); return { changed: false }; } }).toggle, { job: a, enabled: false });
+  await settle();
+  f.setJobs([moved]);
+  assert.equal(calls, 0);
+  canceled.resolve();
+  await assert.rejects(done, { message: SCHEDULE_CHANGED });
+  assert.equal(calls, 1);
+});
+
+test("a bulk switch leaves a row that moved since it was shown as it is, whatever count comes back", async (t) => {
+  const shown = job("a", 1), moved = { ...shown, dueAt: at(5) }, b = job("b", 2), off = job("off", 3, { enabled: false }), late = job("late", 4);
+  for (const [changed, jobs, before, after] of [
+    [0, [shown], [moved], [moved]],
+    [1, [shown, b, off], [moved, b, off, late], [moved, { ...b, enabled: false }, off, late]],
+  ] as const) {
+    const f = fixture(t, [...before]);
+    const sent: unknown[] = [];
+    await f.run(list(f, { setAllEnabled: async (input) => { sent.push(input); assert.deepEqual(f.jobs(), after); return { changed }; } }).bulk, { enabled: false, jobs: [...jobs] });
+    // The server judges every row that was shown; the count names none of them, so nothing is undone.
+    assert.deepEqual(sent, [{ enabled: false, jobs: jobs.map(pin) }]);
+    assert.deepEqual(f.jobs(), after);
+    assert.ok(f.log.includes(`toast plain: ${changed} ${changed === 1 ? "schedule" : "schedules"} turned off`));
+  }
+});
+
 // The conversation popover: nothing changes until the server acknowledges it.
 
 test("a popover change waits for the answer, then updates the shared list and confirms", async (t) => {
