@@ -66,7 +66,7 @@ SOFTWARE.
 
 Source: https://github.com/ortschun/paseo-limits
 
-Usage-window selection reference for server/usage.ts.
+Usage-window selection reference for server/quota.ts, server/codex-usage.ts and server/claude-usage.ts.
 
 ```text
 MIT License
