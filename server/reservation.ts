@@ -213,7 +213,7 @@ export interface TurnSeen {
  * - `api`: a reservation of the provider an API billing stop ran on, or the one its turn event saw.
  * - `checked` / `checkedSkip`: the row a due-time attempt checked, unchanged, or still turned off.
  * - `archived`: any pending reservation; a sent record is cleared quietly.
- * - `interrupted`: a send left in flight by a crash.
+ * - `interrupted`: a send left in flight by a crash, while the row and claim are still the same.
  * - `providerOff` / `backgroundOff` / `overloadOff`: pending reservations a switch turned off, all of
  *   them or only the one an id names. `backgroundOff` with settings also needs those settings to keep
  *   the switch off; without them the caller has already seen it off.
@@ -226,7 +226,7 @@ export type Retire =
   | { kind: "checked"; checked: ResumeJob }
   | { kind: "checkedSkip"; checked: ResumeJob }
   | { kind: "archived" }
-  | { kind: "interrupted" }
+  | { kind: "interrupted"; id: string; claimId: string | undefined }
   | { kind: "providerOff"; settings: ProviderSettings; id?: string }
   | { kind: "backgroundOff"; settings?: ProviderSettings; id: string }
   | { kind: "overloadOff"; id?: string };
@@ -268,7 +268,7 @@ export function retirement(current: ResumeJob | null, request: Retire): Retireme
       case "archived":
         return current.state === "pending";
       case "interrupted":
-        return current.state === "sending";
+        return current.state === "sending" && current.id === request.id && current.claimId === request.claimId;
       case "providerOff":
         return current.state === "pending" && !isProviderOn(current.provider, request.settings) &&
           (request.id === undefined || current.id === request.id);

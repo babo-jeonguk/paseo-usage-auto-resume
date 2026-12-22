@@ -323,17 +323,24 @@ export function createResumer(options: {
     }
   }
 
-  /** Called from every hook; the first one after a start scans for missed stops and runs due jobs. */
+  /** One failed step is logged and the next one still runs. */
+  function step(name: string, run: () => Promise<void>): Promise<void> {
+    return run().catch((error) => {
+      // The daemon stopping mid-step is expected; only a real failure is an error.
+      if (isConnectionClosed(error)) log(`${name} stopped: the daemon connection closed`);
+      else console.error(`[usage-auto-resume] ${name} failed`, String(error));
+    });
+  }
+
+  /** Called from every hook; the first one after a start recovers cut-off sends, scans for missed stops and runs due jobs. */
   function attach(api: ResumerApi): Promise<void> {
     const first = paseo === null;
     paseo = api;
     if (!first) return Promise.resolve();
-    return settingsRetirement.reconcileProviders().then(settingsRetirement.reconcileOverload).then(() => scan(api))
-      .catch((error) => {
-        // The daemon stopping mid-scan is expected; only a real failure is an error.
-        if (isConnectionClosed(error)) log("startup scan stopped: the daemon connection closed");
-        else console.error("[usage-auto-resume] startup scan failed", String(error));
-      })
+    return recover()
+      .then(() => step("provider clean-up", settingsRetirement.reconcileProviders))
+      .then(() => step("overload clean-up", settingsRetirement.reconcileOverload))
+      .then(() => step("startup scan", () => scan(api)))
       .then(tick);
   }
 
@@ -344,18 +351,23 @@ export function createResumer(options: {
   function scanIfAttached(): Promise<void> {
     const api = paseo;
     if (!api) return Promise.resolve();
-    return scan(api).catch((error) => {
-      if (isConnectionClosed(error)) return log("rescan stopped: the daemon connection closed");
-      console.error("[usage-auto-resume] scan after enabling background agents failed", String(error));
-    });
+    return recover().then(() => step("rescan", () => scan(api)));
   }
 
-  /** A job left mid-send by a crash may already have been delivered, so it is dropped. */
-  async function recover(): Promise<void> {
-    for (const job of await rows.list()) {
-      if (job.state !== "sending") continue;
-      await rows.retire(job.agentId, { kind: "interrupted" }, { outcome: "interrupted" });
-    }
+  let recovering: Promise<void> | null = null;
+
+  /**
+   * A job left mid-send by a crash may already have been delivered, so it is dropped. Both scans
+   * wait for it: a send still stored as `sending` would hide a missed stop.
+   */
+  function recover(): Promise<void> {
+    const failed = (error: unknown) => console.error("[usage-auto-resume] could not drop interrupted continues", String(error));
+    return recovering ??= rows.list().then(async (jobs) => {
+      for (const job of jobs) {
+        if (job.state !== "sending") continue;
+        await rows.retire(job.agentId, { kind: "interrupted", id: job.id, claimId: job.claimId }, { outcome: "interrupted" }).catch(failed);
+      }
+    }).catch(failed);
   }
 
   /** Jobs still ahead, with the agent's title and project for display. */

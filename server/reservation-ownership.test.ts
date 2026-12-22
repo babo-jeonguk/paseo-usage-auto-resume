@@ -109,10 +109,17 @@ test("archiving removes any pending reservation, clears a sent record quietly, a
   assert.equal(of(job({ state: "sending" }), { kind: "archived" }), "kept");
 });
 
-test("recovery drops any send left in flight and nothing else", () => {
-  assert.equal(of(job({ state: "sending", id: "B", claimId: "c9" }), { kind: "interrupted" }), "removed");
-  assert.equal(of(job(), { kind: "interrupted" }), "kept");
-  assert.equal(of(job({ state: "sent" }), { kind: "interrupted" }), "kept");
+test("recovery drops the send it found, not one that replaced it since", () => {
+  const found = { kind: "interrupted", id: "A", claimId: "c1" } as const;
+  assert.equal(of(job({ state: "sending", claimId: "c1" }), found), "removed");
+  assert.equal(of(job({ state: "sending", claimId: "c2" }), found), "kept");
+  assert.equal(of(job({ state: "sending", claimId: "c1", id: "B" }), found), "kept");
+  assert.equal(of(job(), found), "kept");
+  assert.equal(of(job({ state: "sent" }), found), "kept");
+  // A row an older version claimed has no claim ID, which matches only another without one.
+  const legacy = { kind: "interrupted", id: "A", claimId: undefined } as const;
+  assert.equal(of(job({ state: "sending" }), legacy), "removed");
+  assert.equal(of(job({ state: "sending", claimId: "c2" }), legacy), "kept");
 });
 
 test("turning a provider off sweeps pending rows of a disabled provider; with an id, only that reservation", () => {
