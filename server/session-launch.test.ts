@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { applyLaunch, captureLaunch, captureTokens, StoredLaunchSchema } from "./session-launch";
+
+// What a reservation keeps of the session it was made in, and the environment a check gets back from it.
+
+test("persisted launch context contains only paths and presence flags, never keys or tokens", () => {
+  const context = captureLaunch({ env: { CODEX_HOME: "/tmp/sub", OPENAI_API_KEY: "private-api-key", ANTHROPIC_AUTH_TOKEN: "private-token", OTHER_SECRET: "private-secret" } });
+  assert.deepEqual(context.env, { CODEX_HOME: "/tmp/sub" });
+  assert.deepEqual(context.authEnv, { OPENAI_API_KEY: true, ANTHROPIC_AUTH_TOKEN: true });
+  assert.doesNotMatch(JSON.stringify(context), /private/);
+  const tokens = captureLaunch({ env: { CLAUDE_CODE_OAUTH_TOKEN: "private-setup-token", CODEX_ACCESS_TOKEN: "private-access-token" } });
+  assert.deepEqual(Object.keys(tokens.fingerprints ?? {}).sort(), ["CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"]);
+  assert.doesNotMatch(JSON.stringify(tokens), /private/);
+  assert.equal(captureLaunch({ env: { CLAUDE_CODE_OAUTH_TOKEN: "private-setup-token" } }).fingerprints?.CLAUDE_CODE_OAUTH_TOKEN,
+    tokens.fingerprints?.CLAUDE_CODE_OAUTH_TOKEN, "the same token gives the same fingerprint");
+  assert.equal(tokens.fingerprints?.CODEX_ACCESS_TOKEN, "94a89812251043c201ea8a0f5ff404239e88ed75c1e6b9fce8ed14e7dbe414f4",
+    "reservations already saved hold this fingerprint, so its recipe cannot change");
+});
+
+test("a captured launch is saved and read back whole, and one saved before fingerprints still loads", () => {
+  const launch = captureLaunch({ env: { CODEX_HOME: "/tmp/sub", CODEX_ACCESS_TOKEN: "private-access-token", OPENAI_API_KEY: "" } });
+  assert.deepEqual(launch.authEnv, { OPENAI_API_KEY: false, CODEX_ACCESS_TOKEN: true }, "an empty variable was set, but holds nothing");
+  assert.deepEqual(StoredLaunchSchema.parse(JSON.parse(JSON.stringify(launch))), launch);
+  const legacy = { env: { CODEX_HOME: "/tmp/sub" }, authEnv: { CODEX_ACCESS_TOKEN: true } };
+  assert.deepEqual(StoredLaunchSchema.parse(legacy), legacy);
+});
+
+test("a token comes back only when its value is the one the session had: from memory, else the environment", () => {
+  const session = { env: { CODEX_ACCESS_TOKEN: "session-token" } };
+  const launch = captureLaunch(session);
+  const token = (base: NodeJS.ProcessEnv, tokens?: Record<string, string>) => applyLaunch(base, launch, tokens).CODEX_ACCESS_TOKEN;
+  assert.equal(token({}, captureTokens(session)), "session-token");
+  assert.equal(token({ CODEX_ACCESS_TOKEN: "session-token" }), "session-token", "after a restart the environment may still hold it");
+  assert.equal(token({ CODEX_ACCESS_TOKEN: "session-token" }, { CODEX_ACCESS_TOKEN: "other" }), "session-token");
+  const unavailable = token({});
+  assert.ok(unavailable && unavailable !== "session-token", "still set, so its route is not mistaken for a saved login");
+  assert.equal(token({ CODEX_ACCESS_TOKEN: "rotated" }, { CODEX_ACCESS_TOKEN: "other" }), unavailable, "another token is never used in its place");
+  const legacy = { env: {}, authEnv: { CODEX_ACCESS_TOKEN: true } };
+  assert.equal(applyLaunch({ CODEX_ACCESS_TOKEN: "session-token" }, legacy, captureTokens(session)).CODEX_ACCESS_TOKEN, unavailable);
+});
+
+test("the session's own environment replaces the daemon's, and without a session the daemon's is used as it is", () => {
+  const base = { CODEX_HOME: "/daemon", OPENAI_API_KEY: "daemon-key", CODEX_ACCESS_TOKEN: "daemon-token", KEPT: "kept" };
+  const env = applyLaunch(base, captureLaunch({ env: { CODEX_HOME: "/session", OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "session-key" } }), undefined);
+  assert.equal(env.CODEX_HOME, "/session");
+  assert.equal(env.OPENAI_API_KEY, "", "the session had it empty, so the daemon's key is not its own");
+  assert.ok(env.ANTHROPIC_API_KEY && env.ANTHROPIC_API_KEY !== "session-key");
+  assert.equal(env.KEPT, "kept");
+  assert.deepEqual(applyLaunch(base, undefined, undefined), base);
+  assert.equal(base.CODEX_HOME, "/daemon", "the daemon's environment itself is not changed");
+});

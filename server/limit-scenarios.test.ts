@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import type { PaseoAgent } from "./paseo-types";
-import { CONTINUE_PROMPT, createResumer, type ResumerApi } from "./resumer";
+import { createResumer, type ResumerApi } from "./resumer";
 import { createSubscriptionReader } from "./subscription";
 import { createClaudeCredentialReader } from "./claude-credentials";
 import { createHash } from "node:crypto";
@@ -13,6 +13,7 @@ import { createJobStore } from "./store";
 import { pinOf } from "./test-pins";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings, type UsageSource } from "../shared/settings";
 import { reservationStateLine, summaryLabels } from "../client/reservation-labels";
+import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 
 // Synthetic scenarios, not captures from paid accounts. Native status probes run real child
 // processes speaking the CLI protocols; only HTTP and the Paseo transport are replaced.
@@ -252,7 +253,7 @@ for (const limit of ["five", "week"] as const) test(`scenario codex/business/${l
   h.state.available = true;
   h.setTime(h.reset + 2 * MINUTE);
   await h.make().attach(h.api);
-  assert.deepEqual(h.sent, [{ id: h.agent.id, text: CONTINUE_PROMPT }]);
+  assert.deepEqual(h.sent, [{ id: h.agent.id, text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
 test("scenario antigravity: an untimed limit retries after 15/30/60 minutes and stops", async (t) => {
@@ -308,7 +309,7 @@ for (const profile of profiles) for (const limit of ["five", "week"] as const) {
     }
     await restarted.tick();
     await restarted.tick();
-    assert.deepEqual(h.sent, [{ id: h.agent.id, text: CONTINUE_PROMPT }]);
+    assert.deepEqual(h.sent, [{ id: h.agent.id, text: DEFAULT_CONTINUE_PROMPT }]);
     assert.equal((await h.store.list())[0]?.state, "sent");
     assert.deepEqual(await restarted.listScheduled(h.api), []);
     assert.equal(await readFile(h.credentialFile, "utf8"), h.originalCredentials);

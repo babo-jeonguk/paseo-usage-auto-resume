@@ -4,11 +4,10 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { cliFor } from "../server/providers";
 import type { PaseoAgent, PaseoApi } from "../server/paseo-types";
 import { createSubscriptionReader } from "../server/subscription";
 import { createClaudeCredentialReader } from "../server/claude-credentials";
-import { providerLaunch } from "../server/provider-config";
+import { cliFor, providerLaunch } from "../server/provider-config";
 
 async function main() {
   if (!process.argv.includes("--live")) {

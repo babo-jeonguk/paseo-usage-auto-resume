@@ -3,8 +3,8 @@ import { continuePrompt } from "../shared/prompt";
 import { isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { isConnectionClosed } from "./connection";
-import type { PaseoAgent, ResumerApi } from "./paseo-types";
-import { cliFor } from "./providers";
+import { titleOf, type PaseoAgent, type ResumerApi } from "./paseo-types";
+import { cliFor } from "./provider-config";
 import { autoDelay, usageHold, type SubscriptionCheck } from "./quota";
 import { agentOrThrow, paseoResumeReads } from "./resume-reads";
 import type { AtWrite, Observation, SessionFreshness } from "./session-freshness";
@@ -12,7 +12,7 @@ import type { StoredReservations } from "./stored-reservations";
 import type { ResumeJob } from "./store";
 import { isSubagent } from "./subagent";
 import { promptRecordedAfter } from "./timeline";
-import type { LaunchContext } from "./subscription";
+import type { LaunchContext } from "./session-launch";
 
 type Mode = "auto" | "manual";
 
@@ -75,7 +75,6 @@ export function createReservationDelivery(deps: {
   const { rows, sessions, readSettings, readResumeSettings, inspect, isBackground } = deps;
   /** The Labs overload switch; null while it cannot be read. */
   const overloadRetry = async () => (await readResumeSettings())?.overloadRetry ?? null;
-  const titleOf = (agent: Pick<PaseoAgent, "title">): string | null => agent.title?.trim() || null;
   /**
    * The session a check verified the reservation's account with. A token rotated for the same
    * account is saved with it, so a restart that only has the new token still recognizes it.

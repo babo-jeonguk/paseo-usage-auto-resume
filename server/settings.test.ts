@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PaseoApi } from "./paseo-types";
-import { cliFor, discoverProviders } from "./providers";
+import { cliFor } from "./provider-config";
+import { discoverProviders } from "./providers";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, PROMPT_MAX_CHARS, providerSettings, ProviderSettingsSchema, ResumeSettingsSchema } from "../shared/settings";
 
 type DaemonConfig = Awaited<ReturnType<PaseoApi["config"]["get"]>>["config"];

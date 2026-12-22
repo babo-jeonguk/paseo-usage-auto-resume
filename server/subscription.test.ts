@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { PaseoAgent, PaseoApi } from "./paseo-types";
-import { captureLaunch, captureTokens, claudeUsage, codexUsage, createSubscriptionReader } from "./subscription";
+import { stalledBody } from "./test-responses";
+import { captureLaunch, captureTokens } from "./session-launch";
+import { createSubscriptionReader } from "./subscription";
 
 const at = new Date("2026-10-16T10:24:00Z");
 const until = "2026-10-16T14:14:22Z";
@@ -20,64 +22,109 @@ const agent = (provider: string, selectedModel = model) => ({ id: "a", provider,
 const api = (providers: Record<string, unknown> = {}) => ({ config: { get: async () => ({ config: { providers } }) } }) as unknown as Pick<PaseoApi, "config">;
 const response = (data: unknown) => Promise.resolve(new Response(JSON.stringify(data), { status: 200 }));
 
-test("a workspace out of credits waits for its used-up five-hour window, as the live Team response shows", () => {
-  const check = codexUsage(baseUsage, "business-model", model);
+/** What a saved ChatGPT login's check says when Codex's usage endpoint answers `usage`. */
+async function savedCodexCheck(t: TestContext, usage: Record<string, unknown>) {
+  const home = await mkdtemp(join(tmpdir(), "resume-auth-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await writeFile(join(home, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: "test-token", account_id: "business-workspace" } }));
+  const read = createSubscriptionReader({
+    codex: async () => ({ account: { account: { type: "chatgpt" } }, config: { config: { model_provider: "openai" } }, authStatus: { authMethod: "chatgpt" } }),
+    fetch: () => response({ account_id: "business-workspace", ...usage }),
+  });
+  // Empty, so a base URL in the shell running the tests does not decide the route.
+  return read(api(), agent("codex"), "codex", at, captureLaunch({ env: { CODEX_HOME: home, OPENAI_BASE_URL: "" } }));
+}
+
+/** What a claude.ai login's check says for `selectedModel` when Claude's usage endpoint answers `usage`. */
+function savedClaudeCheck(usage: Record<string, unknown>, selectedModel: string) {
+  const read = createSubscriptionReader({
+    run: async () => JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "max", orgId: "org-a", email: "me@example.invalid" }),
+    readClaudeCredentials: async () => ({ accessToken: "test-token", expiresAt: at.getTime() + 60_000 }),
+    fetch: (url) => response(String(url).endsWith("/profile")
+      ? { account: { uuid: "account-a", email: "me@example.invalid" }, organization: { uuid: "org-a" } } : usage),
+  });
+  return read(api(), agent("claude", selectedModel), "claude", at, captureLaunch({ env: { ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_BASE_URL: "" } }));
+}
+
+test("a workspace out of credits waits for its used-up five-hour window, as the live Team response shows", async (t) => {
+  const check = await savedCodexCheck(t, baseUsage);
   assert.equal(check.status, "limited");
-  assert.deepEqual(check.windows, [{ id: "primary_window", usedPct: 100, resetAt: "2026-10-16T14:14:22.000Z" }]);
-  const renewed = codexUsage({ ...baseUsage, rate_limit: { allowed: false, limit_reached: false, primary_window: { used_percent: 3, reset_at: 1792178062 } } }, "business-model", model);
+  assert.deepEqual(check.windows, [{ id: "primary_window", usedPct: 100, resetAt: "2026-10-16T14:14:22.000Z" }],
+    "Codex names a reset in seconds");
+  const renewed = await savedCodexCheck(t, { ...baseUsage, rate_limit: { allowed: false, limit_reached: false, primary_window: { used_percent: 3, reset_at: 1792178062 } } });
   assert.equal(renewed.status, "ready", "credits alone never hold a continue");
 });
 
-test("the observed exact model availability supplies its own reset and recovery", () => {
-  const blocked = codexUsage({ ...baseUsage, model_usage: { [model]: { available: false, available_at: until } } }, "business-model", model);
+test("the observed exact model availability supplies its own reset and recovery", async (t) => {
+  const blocked = await savedCodexCheck(t, { ...baseUsage, model_usage: { [model]: { available: false, available_at: until } } });
   assert.equal(blocked.status, "limited");
   assert.equal(blocked.windows?.[0]?.resetAt, "2026-10-16T14:14:22.000Z");
-  const ready = codexUsage({ ...baseUsage, model_usage: { [model]: { available: true } } }, "business-model", model);
+  const ready = await savedCodexCheck(t, { ...baseUsage, model_usage: { [model]: { available: true } } });
   assert.equal(ready.status, "ready");
-  assert.equal(codexUsage({ ...baseUsage, model_usage: { "another-model": { available: true } } }, "business-model", model).status, "limited");
+  assert.equal((await savedCodexCheck(t, { ...baseUsage, model_usage: { "another-model": { available: true } } })).status, "limited");
 });
 
-test("a spending cap never decides readiness, and missing windows never read as ready", () => {
-  assert.equal(codexUsage({ ...baseUsage, spend_control: { reached: true }, model_usage: { [model]: { available: true } } }, "id", model).status, "ready");
-  assert.equal(codexUsage({ rate_limit: { primary_window: null }, spend_control: null }, "id", model).status, "unknown");
-  assert.equal(codexUsage({ rate_limit: { allowed: true, limit_reached: false } }, "id", model).status, "unknown");
+test("a spending cap never decides readiness, and missing windows never read as ready", async (t) => {
+  assert.equal((await savedCodexCheck(t, { ...baseUsage, spend_control: { reached: true }, model_usage: { [model]: { available: true } } })).status, "ready");
+  const { identity } = await savedCodexCheck(t, baseUsage);
+  assert.ok(identity);
+  for (const usage of [
+    { rate_limit: { primary_window: null }, spend_control: null },
+    { rate_limit: { allowed: true, limit_reached: false } },
+  ]) {
+    const check = await savedCodexCheck(t, usage);
+    assert.equal(check.status, "unknown", JSON.stringify(usage));
+    assert.equal(check.identity, identity, "the account was read; only its windows are missing");
+  }
 });
 
-test("stale exhausted windows are still limited even after their timestamp passes", () => {
-  const check = codexUsage({ rate_limit: { limit_reached: true, primary_window: { used_percent: 100, reset_at: 1 } } }, "id", model);
+test("stale exhausted windows are still limited even after their timestamp passes", async (t) => {
+  const check = await savedCodexCheck(t, { rate_limit: { limit_reached: true, primary_window: { used_percent: 100, reset_at: 1 } } });
   assert.equal(check.status, "limited");
 });
 
-test("Claude applies the selected model's weekly quota, not another model's", () => {
+test("Claude applies the selected model's weekly quota, not another model's", async () => {
   const usage = { five_hour: { utilization: 10, resets_at: until }, seven_day: { utilization: 20 }, seven_day_opus: { utilization: 100 } };
-  assert.equal(claudeUsage(usage, "id", "claude-sonnet-4-6").status, "ready");
-  assert.equal(claudeUsage(usage, "id", "claude-opus-4-6").status, "limited");
-  assert.equal(claudeUsage({ five_hour: null, seven_day: null }, "id", "sonnet").status, "unknown");
-  assert.equal(claudeUsage({ ...usage, limits: [{ kind: "unknown-new-budget" }] }, "id", "sonnet").status, "unknown");
+  assert.equal((await savedClaudeCheck(usage, "claude-sonnet-4-6")).status, "ready");
+  assert.equal((await savedClaudeCheck(usage, "claude-opus-4-6")).status, "limited");
+  const { identity } = await savedClaudeCheck(usage, "sonnet");
+  assert.ok(identity);
+  for (const unreadable of [{ five_hour: null, seven_day: null }, { ...usage, limits: [{ kind: "unknown-new-budget" }] }]) {
+    const check = await savedClaudeCheck(unreadable, "sonnet");
+    assert.equal(check.status, "unknown", JSON.stringify(unreadable));
+    assert.equal(check.identity, identity, "the account was read; only its windows are missing");
+  }
 });
 
-test("the current Claude limits array preserves global and applicable model quotas", () => {
+test("the current Claude limits array preserves global and applicable model quotas", async () => {
   const usage = { limits: [
     { kind: "session", percent: 100, resets_at: until, scope: null, is_active: true },
     { kind: "weekly_all", percent: 91, resets_at: "2026-10-19T19:00:00Z", scope: null, is_active: false },
     { kind: "weekly_scoped", percent: 100, scope: { model: { display_name: "Sonnet" } } },
   ] };
-  const opus = claudeUsage(usage, "id", "claude-opus-4-6");
+  const opus = await savedClaudeCheck(usage, "claude-opus-4-6");
   assert.equal(opus.status, "limited");
   assert.equal(opus.windows?.length, 2);
-  assert.equal(claudeUsage({ limits: usage.limits.map((w) => ({ ...w, percent: 10 })) }, "id", "claude-opus-4-6").status, "ready");
+  assert.equal((await savedClaudeCheck({ limits: usage.limits.map((w) => ({ ...w, percent: 10 })) }, "claude-opus-4-6")).status, "ready");
 });
 
-test("persisted launch context contains only paths and presence flags, never keys or tokens", () => {
-  const context = captureLaunch({ env: { CODEX_HOME: "/tmp/sub", OPENAI_API_KEY: "private-api-key", ANTHROPIC_AUTH_TOKEN: "private-token", OTHER_SECRET: "private-secret" } });
-  assert.deepEqual(context.env, { CODEX_HOME: "/tmp/sub" });
-  assert.deepEqual(context.authEnv, { OPENAI_API_KEY: true, ANTHROPIC_AUTH_TOKEN: true });
-  assert.doesNotMatch(JSON.stringify(context), /private/);
-  const tokens = captureLaunch({ env: { CLAUDE_CODE_OAUTH_TOKEN: "private-setup-token", CODEX_ACCESS_TOKEN: "private-access-token" } });
-  assert.deepEqual(Object.keys(tokens.fingerprints ?? {}).sort(), ["CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"]);
-  assert.doesNotMatch(JSON.stringify(tokens), /private/);
-  assert.equal(captureLaunch({ env: { CLAUDE_CODE_OAUTH_TOKEN: "private-setup-token" } }).fingerprints?.CLAUDE_CODE_OAUTH_TOKEN,
-    tokens.fingerprints?.CLAUDE_CODE_OAUTH_TOKEN, "the same token gives the same fingerprint");
+test("a usage answer whose body never arrives ends at the time limit and keeps the account", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stalled = stalledBody();
+  const read = createSubscriptionReader({
+    run: async () => JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "max", orgId: "org-a", email: "me@example.invalid" }),
+    readClaudeCredentials: async () => ({ accessToken: "test-token", expiresAt: at.getTime() + 60_000 }),
+    fetch: async (url, options) => String(url).endsWith("/profile")
+      ? response({ account: { uuid: "account-a", email: "me@example.invalid" }, organization: { uuid: "org-a" } })
+      : stalled.answer(options),
+  });
+  const pending = read(api(), agent("claude", "claude-opus-4-6"), "claude", at, captureLaunch({ env: { ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_BASE_URL: "" } }));
+  await stalled.reading;
+  t.mock.timers.tick(15_000);
+  assert.ok(stalled.aborted(), "the time limit covers the body too");
+  const check = await pending;
+  assert.equal(check.status, "unknown");
+  assert.equal(check.identity, (await savedClaudeCheck({ five_hour: { utilization: 1 } }, "claude-opus-4-6")).identity);
 });
 
 test("custom wrappers and explicit API environments are never probed as subscriptions", async () => {

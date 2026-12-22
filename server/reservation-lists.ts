@@ -1,12 +1,9 @@
 import type { HistoryRow, ScheduledJob } from "../shared/rpc";
 import { throwIfConnectionClosed } from "./connection";
 import type { HistoryStore } from "./history";
-import type { PaseoAgent, ResumerApi } from "./paseo-types";
+import { titleOf, type PaseoAgent, type ResumerApi } from "./paseo-types";
 import { providerLabels } from "./providers";
 import type { StoredReservations } from "./stored-reservations";
-
-/** The title an agent is shown with, or null when it has none. */
-export const titleOf = (agent: Pick<PaseoAgent, "title">): string | null => agent.title?.trim() || null;
 
 /** The two display lists: scheduled rows still ahead, and recorded results. */
 export function createReservationLists(deps: {

@@ -1,8 +1,8 @@
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
-import type { AgentRead } from "./resume-reads";
+import { agentOrNull, type AgentRead } from "./resume-reads";
 import type { ResumeJob } from "./store";
 import { isSubagent } from "./subagent";
-import { captureLaunch, captureTokens, type LaunchContext, type LaunchTokens } from "./subscription";
+import { captureLaunch, captureTokens, type LaunchContext, type LaunchTokens } from "./session-launch";
 import type { PaseoAgent } from "./paseo-types";
 
 /** A synchronous guard evaluated at the point of use, safe to pass into a serialized mutation. */
@@ -93,7 +93,6 @@ export function createSessionFreshness(): SessionFreshness {
         const id = runtimeSessionId(agent);
         return !sessionId || !id || sessionId === id;
       };
-      const agentOf = (read: AgentRead): PaseoAgent | null => read.kind === "found" ? read.agent : null;
       const against = (agent: PaseoAgent | null | undefined): AtWrite => () => current() && compatible(agent);
       const route = (provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined) => {
         if (remembered?.provider === provider) return { launch: remembered.context, tokens: remembered.tokens };
@@ -107,7 +106,7 @@ export function createSessionFreshness(): SessionFreshness {
         current,
         against,
         admit(provider, read, unreadable) {
-          const agent = agentOf(read);
+          const agent = agentOrNull(read);
           if (!against(agent)()) return null;
           if (read.kind === "unreadable") return unreadable === "allow" ? against(agent) : null;
           if (!eligibleFor(agent, provider)) return null;
@@ -118,7 +117,7 @@ export function createSessionFreshness(): SessionFreshness {
           if (!sessionId) return true;
           const result = await read();
           return current() && result.kind !== "unreadable" &&
-            eligibleFor(agentOf(result), provider) && compatible(agentOf(result));
+            eligibleFor(agentOrNull(result), provider) && compatible(agentOrNull(result));
         },
       };
     },

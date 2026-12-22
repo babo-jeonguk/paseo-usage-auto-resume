@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import type { PaseoAgent, PaseoApi } from "./paseo-types";
-import { captureLaunch, createSubscriptionReader } from "./subscription";
+import { captureLaunch } from "./session-launch";
+import { createSubscriptionReader } from "./subscription";
 import { createClaudeCredentialReader } from "./claude-credentials";
-import { createResumer, CONTINUE_PROMPT, type ResumerApi } from "./resumer";
+import { createResumer, type ResumerApi } from "./resumer";
 import { createJobStore } from "./store";
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
+import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 
 const NOW = new Date("2026-10-20T00:00:00Z");
 const authEnv = Object.fromEntries(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
@@ -106,7 +108,7 @@ for (const plan of ["pro", "max", "team"]) for (const window of ["five", "week"]
     clock += 15 * 60_000;
     await restarted.tick();
     await restarted.tick();
-    assert.deepEqual(sent, [CONTINUE_PROMPT]);
+    assert.deepEqual(sent, [DEFAULT_CONTINUE_PROMPT]);
     assert.doesNotMatch(await readFile(join(home, "jobs.json"), "utf8"), /keychain-fixture-token|stale-file/);
   });
 }

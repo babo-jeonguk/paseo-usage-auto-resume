@@ -5,12 +5,14 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import type { PaseoAgent } from "./paseo-types";
-import { CONTINUE_PROMPT, createResumer, type ResumerApi } from "./resumer";
+import { createResumer, type ResumerApi } from "./resumer";
 import { createJobStore } from "./store";
 import { pinOf } from "./test-pins";
-import { captureLaunch, createSubscriptionReader } from "./subscription";
+import { captureLaunch } from "./session-launch";
+import { createSubscriptionReader } from "./subscription";
 import { createClaudeCredentialReader } from "./claude-credentials";
 import type { UsageSource } from "../shared/settings";
+import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 
 const START = "2026-10-18T00:00:00.000Z";
 const SESSION = "2026-10-18T05:00:00.000Z";
@@ -200,7 +202,7 @@ for (const source of ["codex", "claude"] as const) {
     h.setTime("2026-10-23T00:17:00.000Z");
     await restarted.tick();
     await restarted.tick();
-    assert.deepEqual(h.sent, [{ agentId: h.agent.id, text: CONTINUE_PROMPT }]);
+    assert.deepEqual(h.sent, [{ agentId: h.agent.id, text: DEFAULT_CONTINUE_PROMPT }]);
   });
 
   for (const changed of ["model", "account"] as const) test(`${source}: a stated-reset reservation cancels a changed ${changed} after restart`, async (t) => {
@@ -261,7 +263,7 @@ for (const [source, plans] of [
     h.setTime("2026-10-23T00:32:00.000Z");
     await restarted.tick();
     await restarted.tick();
-    assert.deepEqual(h.sent, [{ agentId: "same-agent", text: CONTINUE_PROMPT }]);
+    assert.deepEqual(h.sent, [{ agentId: "same-agent", text: DEFAULT_CONTINUE_PROMPT }]);
     assert.equal((await h.store.list())[0]?.state, "sent");
     assert.equal(await readFile(h.authPath, "utf8"), h.credentials, "credentials are never rewritten");
   });
@@ -385,7 +387,7 @@ test("Claude setup token: a stated reset continues once after it, through a rest
   const restarted = h.makeResumer();
   await restarted.attach(h.api);
   await restarted.tick();
-  assert.deepEqual(h.sent, [{ agentId: h.agent.id, text: CONTINUE_PROMPT }]);
+  assert.deepEqual(h.sent, [{ agentId: h.agent.id, text: DEFAULT_CONTINUE_PROMPT }]);
   assert.equal(h.state.usageFetches, 0, "a setup token never reads usage");
 });
 
@@ -502,7 +504,7 @@ for (const [label, codexAuth, env] of [
     h.setTime("2026-10-23T00:17:00.000Z");
     await restarted.tick();
     await restarted.tick();
-    assert.deepEqual(h.sent, [{ agentId: h.agent.id, text: CONTINUE_PROMPT }]);
+    assert.deepEqual(h.sent, [{ agentId: h.agent.id, text: DEFAULT_CONTINUE_PROMPT }]);
     assert.equal(h.state.fetches, 0, "no access token reaches plugin HTTP code");
   });
 }
@@ -577,7 +579,7 @@ test("Codex access token: a token rotated for the same seat survives a restart t
   await restarted.attach(h.api);
   await restarted.tick();
   await restarted.tick();
-  assert.deepEqual(h.sent, [{ agentId: h.agent.id, text: CONTINUE_PROMPT }], "the verified seat's latest token is what a restart looks for");
+  assert.deepEqual(h.sent, [{ agentId: h.agent.id, text: DEFAULT_CONTINUE_PROMPT }], "the verified seat's latest token is what a restart looks for");
   await tokenFree(h);
 });
 
@@ -599,5 +601,5 @@ test("Codex access token: a blocked Resume now still saves the rotated token for
   await restarted.attach(h.api);
   await restarted.tick();
   await restarted.tick();
-  assert.deepEqual(h.sent, [{ agentId: h.agent.id, text: CONTINUE_PROMPT }]);
+  assert.deepEqual(h.sent, [{ agentId: h.agent.id, text: DEFAULT_CONTINUE_PROMPT }]);
 });

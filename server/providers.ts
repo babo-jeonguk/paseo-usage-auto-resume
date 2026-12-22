@@ -1,10 +1,11 @@
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { PaseoApi } from "./paseo-types";
-import { cliFor, type DaemonConfig } from "./provider-config";
-import { accountEmail } from "./usage";
+import { accountDirectoryOverride, cliFor, type DaemonConfig } from "./provider-config";
 import type { DiscoveredProvider } from "../shared/rpc";
+import type { UsageSource } from "../shared/settings";
 import { throwIfConnectionClosed } from "./connection";
-
-export { cliFor };
 
 type ProvidersApi = Pick<PaseoApi, "config" | "providers">;
 
@@ -25,6 +26,67 @@ export async function providerLabels(api: Pick<PaseoApi, "providers">): Promise<
   }));
 }
 
+async function readJson(path: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function field(value: unknown, key: string): unknown {
+  return value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+function text(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
+function jwtClaims(token: unknown): unknown {
+  const payload = typeof token === "string" ? token.split(".")[1] : undefined;
+  if (!payload) return null;
+  try {
+    return JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** Claude Code records the signed-in account in `.claude.json`: in the config dir when set, else the home. */
+async function claudeEmail(configDir: string | null): Promise<string | null> {
+  const file = configDir ? join(configDir, ".claude.json") : join(homedir(), ".claude.json");
+  return text(field(field(await readJson(file), "oauthAccount"), "emailAddress"));
+}
+
+/** Reads only the email claims of the Codex login, in the order Paseo's Codex usage source labels it. */
+async function codexEmail(codexHome: string): Promise<string | null> {
+  const tokens = field(await readJson(join(codexHome, "auth.json")), "tokens");
+  const access = jwtClaims(field(tokens, "access_token"));
+  const id = jwtClaims(field(tokens, "id_token"));
+  return (
+    text(field(field(access, "https://api.openai.com/profile"), "email")) ??
+    text(field(access, "email")) ??
+    text(field(field(id, "https://api.openai.com/profile"), "email")) ??
+    text(field(id, "email"))
+  );
+}
+
+/** The email a provider of this CLI signs in as, or null when it cannot be read. */
+async function providerEmail(config: DaemonConfig, provider: string, source: UsageSource): Promise<string | null> {
+  switch (source) {
+    case "codex": {
+      const codexHome = accountDirectoryOverride(config, provider, "codex", process.env) ?? join(homedir(), ".codex");
+      return await codexEmail(codexHome);
+    }
+    case "claude":
+      return await claudeEmail(accountDirectoryOverride(config, provider, "claude", process.env));
+    // Antigravity and OpenCode have no email this plugin can read.
+    case "antigravity":
+    case "opencode":
+      return null;
+  }
+}
+
 /** Every provider the daemon knows that runs Claude, Codex, Antigravity, or OpenCode, with the account it signs in as. */
 export async function discoverProviders(api: ProvidersApi): Promise<DiscoveredProvider[]> {
   const [{ entries }, { config }] = await Promise.all([api.providers.snapshot(), api.config.get()]);
@@ -38,7 +100,7 @@ export async function discoverProviders(api: ProvidersApi): Promise<DiscoveredPr
       label: entry.label ?? entry.provider,
       cli,
       paseoEnabled: entry.enabled !== false,
-      account: cli === "antigravity" || cli === "opencode" ? null : await accountEmail(config, entry.provider, cli).catch(() => null),
+      account: await providerEmail(config, entry.provider, cli).catch(() => null),
     })),
   );
 }
