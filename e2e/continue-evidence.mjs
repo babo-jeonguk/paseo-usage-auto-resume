@@ -19,7 +19,7 @@ export function continueEvidence({ requests, apis, defaultMark, waitFor, sleep, 
   return (suite, mark = defaultMark) => {
     const before = sent(suite, mark).length;
     const fresh = () => sent(suite, mark).slice(before);
-    const none = () => assert.equal(fresh().length, 0, 'a continue was sent');
+    const none = () => assert.equal(fresh().length, 0, `a continue to ${suite} was sent`);
     return {
       count: () => fresh().length,
       none,
@@ -30,7 +30,7 @@ export function continueEvidence({ requests, apis, defaultMark, waitFor, sleep, 
         }, `a continue to ${suite}`, WAIT_MS, afterRestart ? 3000 : 1000);
         await sleep(SETTLE_MS);
         const found = fresh();
-        assert.equal(found.length, 1, 'more than one continue');
+        assert.equal(found.length, 1, `${found.length} new continues to ${suite}, not one`);
         return found[0];
       },
     };

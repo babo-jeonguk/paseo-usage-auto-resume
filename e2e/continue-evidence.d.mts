@@ -14,7 +14,7 @@ export interface ModelRequest {
  * The continues a suite's models received since this was made. Make it just before the act that may
  * send one. The model log does not name the agent, so it covers every agent of the suite.
  */
-export interface NewContinues {
+interface NewContinues {
   count(): number;
   /** Fails if any was sent. */
   none(): void;
