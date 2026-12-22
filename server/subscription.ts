@@ -2,13 +2,13 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
-import type { PaseoAgent, PaseoApi } from "./paseo-types";
+import { subscriptionModel, type PaseoAgent, type PaseoApi } from "./paseo-types";
 import type { UsageSource } from "../shared/settings";
 import { providerLaunch } from "./usage";
 import { createClaudeCredentialReader, type ClaudeCredentialReader } from "./claude-credentials";
 import { CLI_STOP_GRACE_MS, cliHome, runCli, spawnCli, stopProcessTree } from "./cli-launch";
 import { createOpenCodeUsageReader } from "./opencode-usage";
-import { isExhausted, type QuotaWindow } from "./quota";
+import { isExhausted, unknownCheck, type QuotaWindow, type SubscriptionCheck } from "./quota";
 import { throwIfConnectionClosed } from "./connection";
 
 const TIMEOUT = 15_000;
@@ -38,22 +38,11 @@ export interface LaunchContext {
 }
 /** Automation token values a session opened with, kept in memory only. */
 export type LaunchTokens = Readonly<Record<string, string>>;
-export interface SubscriptionCheck {
-  auth: "subscription" | "api" | "unknown";
-  status: "ready" | "limited" | "unknown";
-  /** Account/organization and model scope, hashed; independent of rotating access tokens. */
-  identity?: string;
-  windows?: QuotaWindow[];
-}
 export type SubscriptionReader = (
   api: Pick<PaseoApi, "config">, agent: PaseoAgent, source: UsageSource, at: Date, launch?: LaunchContext,
   mode?: "identity" | "usage", tokens?: LaunchTokens,
 ) => Promise<SubscriptionCheck>;
 
-export const subscriptionModel = (agent: PaseoAgent): string | undefined =>
-  string(agent.runtimeInfo?.model) ?? string(agent.model);
-
-export const unknownCheck = (): SubscriptionCheck => ({ auth: "unknown", status: "unknown" });
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const string = (value: unknown): string | undefined => typeof value === "string" && value ? value : undefined;

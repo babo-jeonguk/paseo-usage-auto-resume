@@ -10,3 +10,9 @@ export type PaseoAgent = NonNullable<
 type TimelineRead = Awaited<ReturnType<ReturnType<PaseoApi["agents"]["ref"]>["timeline"]["refetch"]>>;
 export type AgentTimelineEntry = TimelineRead["entries"][number];
 export type AgentTimelineItem = AgentTimelineEntry["item"];
+
+/** The model Paseo reports the agent running: the runtime's when a non-empty string, else the configured one. */
+export function subscriptionModel(agent: Pick<PaseoAgent, "model" | "runtimeInfo">): string | undefined {
+  const nonEmpty = (value: unknown): string | undefined => typeof value === "string" && value ? value : undefined;
+  return nonEmpty(agent.runtimeInfo?.model) ?? nonEmpty(agent.model);
+}

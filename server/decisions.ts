@@ -1,9 +1,8 @@
 import type { HistoryEntry, HistoryOutcome, HistoryReason } from "../shared/rpc";
 import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
-import type { AgentTimelineEntry, PaseoAgent } from "./paseo-types";
+import { subscriptionModel, type AgentTimelineEntry, type PaseoAgent } from "./paseo-types";
 import type { ResumeJob } from "./store";
 import type { UsageSource } from "../shared/settings";
-import { subscriptionModel } from "./subscription";
 import { detectLimitStop } from "./limit";
 import { detectOverloadStop } from "./overload";
 import { isNotificationOnlyTurn, type LiveTurnView } from "./timeline";
@@ -29,6 +28,13 @@ export const NEW_MESSAGE = canceled("new_message", "a newer message reached the 
 export const ACCOUNT_CHANGED = canceled("account_changed", "account or model changed");
 export const API_ROUTE = canceled("api_route", "authentication uses API billing");
 const TURN_FINISHED = canceled("turn_finished", "a turn finished before the scheduled continue");
+
+/** Automatic resume is turned off for this provider. */
+export const providerOff = (provider: string) => canceled("provider_off", `automatic resume is turned off for ${provider}`);
+/** Automatic resume is turned off for background agents. */
+export const backgroundOff = () => canceled("background_off", "automatic resume is turned off for background agents");
+/** A subagent is the parent agent's to resume. */
+export const subagentCanceled = () => canceled("subagent", "subagents are managed by their parent agent");
 
 /** Statuses a continue can be sent in when no turn is running. */
 const RESUMABLE = new Set<PaseoAgent["status"]>(["idle", "error", "closed"]);
