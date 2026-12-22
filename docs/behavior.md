@@ -179,7 +179,7 @@ Continue prompts are sent through Paseo to the existing agent and its provider; 
 | Provider switches and the background-agents switch | `$PASEO_HOME/plugin-settings/usage-auto-resume/providers.json` |
 | Continue prompt (`null` uses the default) and Labs overload switch (default false) | `$PASEO_HOME/plugin-settings/usage-auto-resume/resume.json` |
 
-The default Paseo home is `~/.paseo`. Settings and jobs are separate from plugin source code. A job row this version cannot read is skipped and logged, and is not kept when the file is next written; the other reservations are kept. A file that is not a job list at all is read as empty. `paseo plugin remove` deletes the plugin's `plugin-settings` folder and leaves `plugin-data`, so reservations and recent activity stay until that folder is deleted.
+The default Paseo home is `~/.paseo`. Settings and jobs are separate from plugin source code. A job row this version cannot read is skipped and logged, and is not kept when the file is next written; the other reservations are kept. A file that is not a job list at all is read as empty. A file the system refuses to read is not: the read is tried again for a little over a second, and if it still fails, the list or change fails and the file stays as it is. Reservations already stored are checked again later, but a stop that could not be saved then can be missed, and a continue already being sent is not sent again. When a save fails, the plugin removes the temporary copy it wrote, and logs it if it cannot. `paseo plugin remove` deletes the plugin's `plugin-settings` folder and leaves `plugin-data`, so reservations and recent activity stay until that folder is deleted.
 
 ## Troubleshooting
 

@@ -341,7 +341,7 @@ export function createResumer(options: {
       .then(() => step("provider clean-up", settingsRetirement.reconcileProviders))
       .then(() => step("overload clean-up", settingsRetirement.reconcileOverload))
       .then(() => step("startup scan", () => scan(api)))
-      .then(tick);
+      .then(() => step("due checks", tick));
   }
 
   /**

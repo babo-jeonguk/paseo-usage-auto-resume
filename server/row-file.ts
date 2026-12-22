@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+
+const READ_RETRY_MS = [50, 200, 1000];
 
 /** A JSON file of rows, `{ version: 1, [field]: rows }`, changed by one owner at a time. */
 export function createRowFile<T>(options: {
@@ -38,33 +40,56 @@ export function createRowFile<T>(options: {
     return Array.isArray(rows) ? rows : null;
   };
 
-  async function read(): Promise<T[]> {
-    try {
-      const storedRows = rowsIn(JSON.parse(await readFile(path, "utf8")));
-      if (storedRows === null) {
-        report(`${noun} file failed validation; starting empty`);
-        return [];
-      }
-      // Rows are checked one by one, so a row this version cannot read costs only itself.
-      const rows = storedRows.flatMap((raw) => {
-        const row = decode(raw);
-        return row === null ? [] : [row];
-      });
-      if (rows.length < storedRows.length) report(`skipped ${noun} rows this version does not recognize`);
-      return rows;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        report(`could not read ${noun} file; starting empty`, String(error));
+  // A refused read is not an empty file; the waits stay in the queue so nothing is decided before the last try.
+  async function readText(): Promise<string | null> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await readFile(path, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        const wait = READ_RETRY_MS[attempt];
+        if (wait === undefined) throw error;
+        await new Promise((resolve) => setTimeout(resolve, wait));
       }
     }
-    return [];
+  }
+
+  async function read(): Promise<T[]> {
+    const text = await readText();
+    if (text === null) return [];
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch (error) {
+      report(`could not read ${noun} file; starting empty`, String(error));
+      return [];
+    }
+    const storedRows = rowsIn(raw);
+    if (storedRows === null) {
+      report(`${noun} file failed validation; starting empty`);
+      return [];
+    }
+    // Rows are checked one by one, so a row this version cannot read costs only itself.
+    const rows = storedRows.flatMap((row) => {
+      const decoded = decode(row);
+      return decoded === null ? [] : [decoded];
+    });
+    if (rows.length < storedRows.length) report(`skipped ${noun} rows this version does not recognize`);
+    return rows;
   }
 
   async function write(rows: readonly T[]): Promise<void> {
     await mkdir(dirname(path), { recursive: true });
     const temp = `${path}.${randomUUID()}.tmp`;
-    await writeFile(temp, JSON.stringify({ version: 1, [field]: rows }, null, 2), "utf8");
-    await rename(temp, path);
+    try {
+      await writeFile(temp, JSON.stringify({ version: 1, [field]: rows }, null, 2), "utf8");
+      await rename(temp, path);
+    } catch (error) {
+      await rm(temp, { force: true }).catch((removeError) => {
+        report(`could not remove a temporary ${noun} file`, String(removeError));
+      });
+      throw error;
+    }
   }
 
   return {

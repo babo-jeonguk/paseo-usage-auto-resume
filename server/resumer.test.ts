@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
@@ -3489,6 +3489,49 @@ test("a restart leaves a send that replaced the one it found", async () => {
   };
   await createResumer({ store: raced, history, now: () => clock }).recover();
   assert.deepEqual((await store.list()).map((job) => `${job.id} ${job.state}`), ["a1-next sending"]);
+  assert.deepEqual(await recorded(), []);
+});
+
+test("a stop seen while the job file cannot be read for a moment gets its one reservation and costs no other", async () => {
+  const { api, resumer } = await setup({ a1: { provider: "codex" } });
+  await store.update("other", () => ({ ...cutOff("other"), state: "pending" as const }));
+  const path = join(dir, "jobs.json"), aside = join(dir, "aside.json");
+  await rename(path, aside);
+  await mkdir(join(path, "in the way"), { recursive: true });
+  const ended = resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await rm(path, { recursive: true });
+  await rename(aside, path);
+  await ended;
+  assert.deepEqual((await store.list()).map((job) => `${job.agentId} ${job.state}`), ["other pending", "a1 pending"]);
+});
+
+test("a first connection that cannot read the reservations is logged, and a later check sends what is due", async () => {
+  await store.update("a1", () => ({ ...cutOff("a1"), state: "pending" as const, dueAt: clock.toISOString() }));
+  let broken = true;
+  const flaky: JobStore = { ...store, list: () => broken ? Promise.reject(new Error("EACCES: jobs.json")) : store.list() };
+  const { api, sent, readSubscription } = fakePaseo(new Map([["a1", { provider: "codex" }]]));
+  const resumer = createResumer({ store: flaky, history, now: () => clock, readSubscription });
+  const { errors } = await capturingConsole(() => resumer.attach(api));
+  assert.match(errors.at(-1)!.join(" "), /due checks failed.*EACCES/);
+  assert.deepEqual(sent, []);
+  broken = false;
+  await resumer.tick();
+  assert.equal(sent.length, 1);
+});
+
+test("a continue whose result cannot be stored is not sent again", async () => {
+  await store.update("a1", () => ({ ...cutOff("a1"), state: "pending" as const, dueAt: clock.toISOString() }));
+  const fake = fakePaseo(new Map([["a1", { provider: "codex" }]]));
+  const afterSend: JobStore = { ...store, update: (...change) => fake.sent.length ? Promise.reject(new Error("EACCES: jobs.json")) : store.update(...change) };
+  const resumer = createResumer({ store: afterSend, history, now: () => clock, readSubscription: fake.readSubscription });
+  const { errors } = await capturingConsole(async () => {
+    await resumer.attach(fake.api);
+    await resumer.tick();
+  });
+  assert.equal(fake.sent.length, 1);
+  assert.match(errors.map((line) => line.join(" ")).join("\n"), /resume check failed for a1.*EACCES/);
+  assert.deepEqual((await store.list()).map((job) => job.state), ["sending"]);
   assert.deepEqual(await recorded(), []);
 });
 

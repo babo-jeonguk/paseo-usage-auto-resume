@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdirSync, renameSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import disk, { mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -102,4 +102,62 @@ test("a change that throws or cannot be stored fails alone and announces nothing
   assert.deepEqual(f.changes, []);
   assert.equal(await f.add("b"), 1);
   assert.deepEqual(await f.names(), ["a", "b"]);
+});
+
+test("a file that cannot be read is not an empty one: nothing is decided, written or announced", async (t) => {
+  const f = await fixture(t, stored(row("a"), row("b")));
+  const unblock = f.block();
+  let decided = 0;
+  await assert.rejects(f.file.list(), { code: "EISDIR" });
+  await assert.rejects(f.file.edit((rows) => { decided += 1; return { rows: [...rows, row("c")], result: undefined }; }), { code: "EISDIR" });
+  await unblock();
+  assert.equal(decided, 0);
+  assert.deepEqual(f.changes, []);
+  assert.deepEqual(await f.beside(), ["rows.json"]);
+  await f.add("c");
+  assert.deepEqual(await f.names(), ["a", "b", "c"]);
+});
+
+test("a file that cannot be read for a moment is read again before the change is decided, once, and in turn", async (t) => {
+  const f = await fixture(t, stored(row("a")));
+  const unblock = f.block();
+  const seen: string[][] = [];
+  const add = (name: string) => f.file.edit((rows) => { seen.push(rows.map((entry) => entry.name)); return { rows: [...rows, row(name)], result: undefined }; });
+  const done = Promise.all([add("b"), add("c")]);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(seen, []);
+  await unblock();
+  await done;
+  assert.deepEqual(seen, [["a"], ["a", "b"]]);
+});
+
+test("a change that cannot be stored leaves no copy of the rows behind", async (t) => {
+  const f = await fixture(t, stored(row("a")));
+  await writeFile(join(f.dir, "data", "rows.json.other.tmp"), "not ours to remove");
+  let unblock!: () => Promise<void>;
+  await assert.rejects(f.file.edit((rows) => { unblock = f.block(); return { rows: [...rows, row("secret")], result: undefined }; }));
+  assert.deepEqual(await f.beside(), ["rows.json", "rows.json.other.tmp"]);
+  await unblock();
+  assert.deepEqual(await f.names(), ["a"]);
+  assert.deepEqual(f.said, []);
+});
+
+test("a copy that cannot be removed is reported, and the change still fails with its own error", async (t) => {
+  const f = await fixture(t, stored(row("a")));
+  t.mock.method(disk, "rename", async () => { throw new Error("replace refused"); });
+  const removal = t.mock.method(disk, "rm", async () => { throw new Error("removal refused"); });
+  await assert.rejects(f.add("b"), /replace refused/);
+  removal.mock.restore();
+  assert.equal(f.said.length, 1);
+  assert.match(f.said[0]!, /temporary job file.*removal refused/);
+  assert.deepEqual(f.changes, []);
+});
+
+test("a write cut off halfway leaves the stored rows and no copy", async (t) => {
+  const f = await fixture(t, stored(row("a")));
+  const write = t.mock.method(disk, "writeFile", async (path: string) => { await disk.appendFile(path, "{ half"); throw new Error("disk full"); });
+  await assert.rejects(f.add("b"), /disk full/);
+  write.mock.restore();
+  assert.deepEqual(await f.beside(), ["rows.json"]);
+  assert.deepEqual(await f.names(), ["a"]);
 });
