@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -389,6 +389,83 @@ for (const [label, snapshot] of [
     assert.notEqual(check.auth, "api");
   });
 }
+
+/**
+ * A `codex` that runs: it checks nothing, records each line it is sent, and answers with `replies`
+ * by id. Ids 2 to 4 are answered together once all are in, last first, among lines to be skipped.
+ */
+async function fakeCodex(t: TestContext, replies: Record<number, unknown>) {
+  const dir = await mkdtemp(join(tmpdir(), "fake codex "));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const script = join(dir, "codex.cjs"), transcript = join(dir, "transcript.jsonl");
+  await writeFile(transcript, "");
+  await writeFile(script, `
+    const replies = ${JSON.stringify(replies)}, waiting = [];
+    const answer = (id) => JSON.stringify({ id, ...(replies[id] ?? { result: {} }) }) + "\\n";
+    require("node:fs").appendFileSync(${JSON.stringify(transcript)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+    require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      require("node:fs").appendFileSync(${JSON.stringify(transcript)}, line + "\\n");
+      const { id } = JSON.parse(line);
+      if (id === 1 || id === 5) process.stdout.write(answer(id));
+      if (id >= 2 && id <= 4 && waiting.unshift(id) === 3) process.stdout.write('not json\\n{"method":"account/updated"}\\n' + waiting.map(answer).join(""));
+    });
+  `);
+  const onWindows = process.platform === "win32";
+  const command = join(dir, onWindows ? "codex.cmd" : "codex");
+  await writeFile(command, onWindows ? `@"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+  return { command, sent: async () => (await readFile(transcript, "utf8")).trim().split("\n").map((line) => JSON.parse(line)) };
+}
+const CODEX_REQUESTS = [
+  ["app-server", "--stdio"],
+  { id: 1, method: "initialize", params: { clientInfo: { name: "usage_auto_resume_status", version: "1.0" } } },
+  { method: "initialized" },
+  { id: 2, method: "account/read", params: { refreshToken: false } },
+  { id: 3, method: "config/read", params: { cwd: tmpdir(), includeLayers: false } },
+  { id: 4, method: "getAuthStatus", params: { includeToken: false, refreshToken: false } },
+];
+const RATE_LIMITS_REQUEST = { id: 5, method: "account/rateLimits/read" };
+const refused = { error: { code: -32601, message: "refused" } };
+
+test("a running Codex is asked for its login in one session, and for rate limits only with an access token", async (t) => {
+  const here = { ...agent("codex"), cwd: tmpdir() } as PaseoAgent;
+  const answers = {
+    2: { result: accountRead() }, 3: { result: { config: { model_provider: "openai" } } },
+    4: { result: { authMethod: "personalAccessToken", authToken: null } }, 5: { result: rateLimits() },
+  };
+  const check = async (replies: Record<number, unknown>, { launch, tokens }: { launch: ReturnType<typeof captureLaunch>; tokens?: ReturnType<typeof captureTokens> }) => {
+    const codex = await fakeCodex(t, replies);
+    const read = createSubscriptionReader({ fetch: async () => response(baseUsage) });
+    const result = await read(api({ codex: { command: [codex.command] } }), here, "codex", at, launch, "usage", tokens);
+    return { result, sent: await codex.sent() };
+  };
+
+  // The same answers through the injected check give the same reading.
+  const access = accessLaunch();
+  const injected = await accessTokenReader(() => ({})).read(api(), agent("codex"), "codex", at, access.launch, "usage", access.tokens);
+  assert.equal(injected.status, "limited");
+  const token = await check(answers, access);
+  assert.deepEqual(token.result, injected);
+  assert.deepEqual(token.sent, [...CODEX_REQUESTS, RATE_LIMITS_REQUEST]);
+
+  // Refused rate limits are missing ones; the account was still read.
+  const unread = await check({ ...answers, 5: refused }, access);
+  assert.deepEqual(unread.result, { auth: "subscription", status: "unknown" });
+  assert.deepEqual(unread.sent, [...CODEX_REQUESTS, RATE_LIMITS_REQUEST]);
+
+  // A saved login is read from the home Codex reports, and its rate limits are never asked of Codex.
+  const { launch } = await codexLogin(t).then((saved) => ({ launch: saved }));
+  const login = await check({ 1: { result: { codexHome: launch!.env.CODEX_HOME } }, 2: { result: { account: { type: "chatgpt" } } }, 3: { result: { config: {} } }, 4: { result: { authMethod: "chatgpt" } } }, { launch });
+  assert.equal(login.result.status, "limited");
+  assert.ok(login.result.identity);
+  assert.deepEqual(login.sent, CODEX_REQUESTS);
+
+  // An older Codex refuses the auth status, which leaves the login unknown; a refused account fails the check.
+  for (const id of [4, 2]) {
+    const { result, sent } = await check({ ...answers, [id]: refused }, access);
+    assert.deepEqual(result, UNBOUND);
+    assert.deepEqual(sent, CODEX_REQUESTS);
+  }
+});
 
 test("Codex's own auth status decides the route; CODEX_API_KEY, which its app-server ignores, does not", async () => {
   let authStatus: unknown = { authMethod: "apikey", authToken: null };

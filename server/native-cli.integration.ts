@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { PaseoAgent } from "./paseo-types";
-import { CLI_STOP_GRACE_MS, cliLaunch, runCli, spawnCli, stopProcessTree } from "./cli-launch";
+import { cliLaunch, runCli, talkToCli } from "./cli-launch";
 import { createSubscriptionReader } from "./subscription";
 
 const tool = process.env.NATIVE_CLI as "claude" | "codex" | undefined;
@@ -109,27 +109,11 @@ test("Codex starts its app server through the launcher, reports its home and exi
   const home = await signedIn("codex-handshake");
   const before = codexProcessList().length;
   const env = { ...process.env, CODEX_HOME: join(home, ".codex") };
-  const child = spawnCli("codex", ["app-server", "--stdio"], { env, cwd: root });
-  try {
-    const reported = await new Promise<unknown>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("no initialize response")), 30_000);
-      let buffer = "";
-      child.on("error", reject);
-      child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-        buffer += chunk;
-        for (let end; (end = buffer.indexOf("\n")) >= 0; buffer = buffer.slice(end + 1)) {
-          const frame = JSON.parse(buffer.slice(0, end));
-          if (frame.id === 1) { clearTimeout(timer); resolve(frame.result?.codexHome); }
-        }
-      });
-      child.stdin.write(JSON.stringify({ id: 1, method: "initialize", params: { clientInfo: { name: "usage_auto_resume_status", version: "1.0" } } }) + "\n");
-    });
-    // Windows may spell the same directory with its short 8.3 name.
-    assert.equal(realpathSync.native(String(reported)), realpathSync.native(join(home, ".codex")));
-  } finally {
-    child.stdin.end();
-    await stopProcessTree(child, { graceMs: CLI_STOP_GRACE_MS });
-  }
+  const { reported } = await talkToCli("codex", ["app-server", "--stdio"], { env, cwd: root, timeoutMs: 30_000, maxBytes: 2_000_000 },
+    { id: 1, method: "initialize", params: { clientInfo: { name: "usage_auto_resume_status", version: "1.0" } } },
+    (frame) => frame.id === 1 ? { reported: (frame.result as { codexHome?: unknown } | undefined)?.codexHome } : undefined);
+  // Windows may spell the same directory with its short 8.3 name.
+  assert.equal(realpathSync.native(String(reported)), realpathSync.native(join(home, ".codex")));
   await assertNoNewCodex(before);
 });
 
