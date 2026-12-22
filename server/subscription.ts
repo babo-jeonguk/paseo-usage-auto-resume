@@ -98,6 +98,8 @@ function applyLaunch(base: NodeJS.ProcessEnv, launch: LaunchContext | undefined,
   return env;
 }
 
+const apiCheck = (): SubscriptionCheck => ({ auth: "api", status: "unknown" });
+
 /** A verified binding keeps its identity through a failed usage read; a closed connection still stops the caller. */
 async function afterBinding(identity: string, mode: CheckMode, readUsage: () => Promise<SubscriptionCheck>): Promise<SubscriptionCheck> {
   if (mode === "identity") return { auth: "subscription", status: "unknown", identity };
@@ -137,25 +139,23 @@ export function createSubscriptionReader(deps: {
     return record(body);
   };
 
-  const apiCheck: SubscriptionCheck = { auth: "api", status: "unknown" };
-
   const checkCodex: NativeCheck = async (request) => {
     const { binary, options, model, mode } = request;
     const env = options.env;
     // Codex's app-server reports the credential it uses; only the base URL is invisible to it.
-    if (env.OPENAI_BASE_URL) return apiCheck;
+    if (env.OPENAI_BASE_URL) return apiCheck();
     if (env.CODEX_ACCESS_TOKEN === PLACEHOLDER) return unknownCheck();
     const snapshot = await codex(binary, [], options);
     const method = record(snapshot.authStatus).authMethod;
-    if (method === "apikey") return apiCheck;
+    if (method === "apikey") return apiCheck();
     if (method !== "chatgpt" && !ACCESS_TOKEN_METHODS.includes(method as string)) return unknownCheck();
     const accountRead = record(snapshot.account), account = record(accountRead.account);
-    if (account.type !== "chatgpt") return account.type ? apiCheck : unknownCheck();
+    if (account.type !== "chatgpt") return account.type ? apiCheck() : unknownCheck();
     const resolved = record(record(snapshot.config).config);
-    if ((resolved.model_provider ?? "openai") !== "openai") return apiCheck;
+    if ((resolved.model_provider ?? "openai") !== "openai") return apiCheck();
     const provider = record(record(resolved.model_providers).openai);
     if (provider.env_key || provider.experimental_bearer_token || provider.auth || provider.base_url ||
-      provider.requires_openai_auth === false) return apiCheck;
+      provider.requires_openai_auth === false) return apiCheck();
     if (method !== "chatgpt") {
       // An access token's quota is read by Codex itself, which attaches the credential.
       if (!account.planType || !model) return unknownCheck();
@@ -190,7 +190,7 @@ export function createSubscriptionReader(deps: {
     const readUsage = (token: string, identity: string, selectedModel: string) => afterBinding(identity, mode, async () =>
       claudeUsage(await json("https://api.anthropic.com/api/oauth/usage", headersFor(token)), identity, selectedModel));
     // auth status cannot tell a gateway token from a setup token, and omits the base URL.
-    if (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL) return apiCheck;
+    if (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL) return apiCheck();
     const status = record(JSON.parse(await run(binary, ["auth", "status", "--json"], { ...options, timeoutMs: TIMEOUT, maxBytes: 2_000_000 })));
     if (status.apiProvider === "firstParty" && status.authMethod === "oauth_token") {
       // A setup token outranks a saved login, so only its own value is ever checked.
@@ -208,7 +208,7 @@ export function createSubscriptionReader(deps: {
       return readUsage(token, hash("claude", account.uuid, organization.uuid, model), model);
     }
     if (status.authMethod !== "claude.ai" || status.apiProvider !== "firstParty") {
-      return status.loggedIn === true ? apiCheck : unknownCheck();
+      return status.loggedIn === true ? apiCheck() : unknownCheck();
     }
     if (!status.subscriptionType || !status.orgId || !status.email || !model) return unknownCheck();
     const credentials = await readClaudeCredentials(env, string(status.configDirectory));
@@ -242,7 +242,7 @@ export function createSubscriptionReader(deps: {
       // Antigravity has no quota probe or account identity. API routes are excluded here, an
       // unreadable config waits for verification, and otherwise the notice decides.
       if (source === "antigravity") {
-        if (env.GEMINI_API_KEY || env.AGY_ADC_AUTH || env.GOOGLE_GEMINI_BASE_URL) return apiCheck;
+        if (env.GEMINI_API_KEY || env.AGY_ADC_AUTH || env.GOOGLE_GEMINI_BASE_URL) return apiCheck();
         return { auth: "subscription", status: "ready" };
       }
       const model = subscriptionModel(agent);
