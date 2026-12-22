@@ -8,12 +8,12 @@ import { createSettingsRetirement } from "./settings-retirement";
 import { createStoredReservations } from "./stored-reservations";
 import { createLiveTurns, type LivePermit, type LiveStopOpportunity } from "./turn-observation";
 import { detectLimitStop } from "./limit";
-import type { HistoryRow, ResumeNowResult, ScheduledJob } from "../shared/rpc";
+import type { ResumeNowResult } from "../shared/rpc";
 import type { HistoryStore } from "./history";
 import type { JobStore, ResumeJob } from "./store";
 import { createSubscriptionReader, type SubscriptionReader } from "./subscription";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
-import { cliFor, providerLabels } from "./providers";
+import { cliFor } from "./providers";
 import { planFor, unknownCheck } from "./quota";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { readBackground } from "./background";
@@ -21,6 +21,7 @@ import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
 import { agentOrNull, paseoResumeReads } from "./resume-reads";
 import { createSessionFreshness, type Observation } from "./session-freshness";
+import { createReservationLists, titleOf } from "./reservation-lists";
 
 export type { ResumerApi } from "./paseo-types";
 
@@ -46,8 +47,6 @@ const itemsOf = (entries: readonly AgentTimelineEntry[]): AgentTimelineItem[] =>
 function log(message: string): void {
   console.log(`[usage-auto-resume] ${message}`);
 }
-
-const titleOf = (agent: Pick<PaseoAgent, "title">): string | null => agent.title?.trim() || null;
 
 /**
  * Detects usage-limit stops, keeps one durable resume job per agent, and continues the same
@@ -106,6 +105,7 @@ export function createResumer(options: {
 
   const delivery = createReservationDelivery({ rows, sessions, readSettings, readResumeSettings, inspect, isBackground });
   const liveTurns = createLiveTurns({ rows, sessions, now, overloadRetry, consider: considerLiveStop });
+  const lists = createReservationLists({ rows, history, isBackground });
 
   function sessionClosed(agentId: string): void {
     sessions.closed(agentId);
@@ -370,83 +370,6 @@ export function createResumer(options: {
     }).catch(failed);
   }
 
-  /** Jobs still ahead, with the agent's title and project for display. */
-  async function listScheduled(api: ResumerApi): Promise<ScheduledJob[]> {
-    const jobs = (await rows.list()).filter((job) => job.state === "pending" || job.state === "sending");
-    const labels = providerLabels(api);
-    const [scheduled] = await Promise.all([
-      Promise.all(
-        jobs.map(async (job): Promise<ScheduledJob> => {
-          // A disappeared agent only loses its title and project; a closed connection would make
-          // every row look gone, so the RPC fails instead.
-          const loaded = await api.agents
-            .ref(job.agentId)
-            .refresh()
-            .catch((error) => {
-              throwIfConnectionClosed(error);
-              return null;
-            });
-          const label = (await labels).get(job.provider);
-          return {
-            ...(job.kind ? { kind: job.kind } : {}),
-            id: job.id,
-            agentId: job.agentId,
-            provider: job.provider,
-            ...(label ? { providerLabel: label } : {}),
-            workspaceId: loaded?.agent.workspaceId ?? null,
-            title: loaded ? titleOf(loaded.agent) : null,
-            projectName: loaded?.project?.projectName ?? null,
-            workspaceName: loaded?.project?.workspaceName ?? null,
-            resetAt: job.resetAt,
-            dueAt: job.dueAt,
-            enabled: job.enabled,
-            sending: job.state === "sending",
-            waiting: job.waiting,
-            note: job.note,
-            // The stored flag is authoritative; a row written before it existed reads the agent.
-            background: job.background ?? (loaded ? await isBackground(api, loaded.agent) : false),
-          };
-        }),
-      ),
-      // Joined even when no row above needs a name, so a closed connection fails this request
-      // instead of rejecting with nobody listening.
-      labels,
-    ]);
-    return scheduled.sort((left, right) => left.dueAt.localeCompare(right.dueAt));
-  }
-
-  /** Recent results, newest first, named and placed by the live agent when it still exists. */
-  async function listHistory(api: ResumerApi): Promise<HistoryRow[]> {
-    const entries = await history.list();
-    const labels = providerLabels(api);
-    const ids = [...new Set(entries.map((entry) => entry.agentId))];
-    const [pairs, labelOf] = await Promise.all([
-      Promise.all(ids.map(async (id) => {
-        const loaded = await api.agents.ref(id).refresh().catch((error) => {
-          throwIfConnectionClosed(error);
-          return null;
-        });
-        return [id, loaded ? { agent: loaded.agent, background: await isBackground(api, loaded.agent) } : null] as const;
-      })),
-      // Joined beside the agent reads, so either failure reaches the caller as this request's.
-      labels,
-    ]);
-    const agents = new Map(pairs);
-    return entries.map((entry) => {
-      const live = agents.get(entry.agentId);
-      const agent = live?.agent;
-      const label = labelOf.get(entry.provider);
-      return {
-        ...entry,
-        ...(label ? { providerLabel: label } : {}),
-        title: (agent && titleOf(agent)) || entry.title,
-        workspaceId: agent?.workspaceId ?? null,
-        archived: !!agent?.archivedAt,
-        background: live?.background ?? false,
-      };
-    });
-  }
-
   return {
     rememberSession,
     sessionClosed,
@@ -458,8 +381,7 @@ export function createResumer(options: {
     recover,
     scan,
     scanIfAttached,
-    listScheduled,
-    listHistory,
+    ...lists,
     setEnabled: rows.setEnabled,
     setAllEnabled: rows.setAllEnabled,
     reschedule: rows.reschedule,
