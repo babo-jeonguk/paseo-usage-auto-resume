@@ -1,7 +1,5 @@
-import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
 import type { UsageSource } from "../shared/settings";
-import type { AgentTimelineItem } from "./paseo-types";
-import { closingAssistantText } from "./timeline";
+import type { TurnEvidence } from "./timeline";
 
 const CODEX_CAPACITY = "Selected model is at capacity. Please try a different model.";
 /**
@@ -13,15 +11,11 @@ const CLAUDE_OVERLOAD = /^API Error: (?:529\b|Repeated 529 Overloaded errors\b|.
 const EXCLUDED = /context[ _-](?:length|window)|(?:prompt|input) is too long|maximum context|too many (?:input )?tokens|insufficient[_ ]quota|credit[_ ]balance|billing|payment|prepaid|prepay|insufficient (?:funds|credits)|authentication|unauthorized|invalid[_ ]api[_ ]key|permission[_ ]denied/i;
 
 /** Only final provider capacity failures; see the real-CLI, fake-API fixtures in server/fixtures/overload-*.json. */
-export function detectOverloadStop(
-  outcome: PluginTurnOutcome,
-  timeline: readonly AgentTimelineItem[],
-  source: UsageSource,
-  closing?: string,
-): boolean {
+export function detectOverloadStop(turn: TurnEvidence, source: UsageSource): boolean {
+  const { outcome, closing } = turn;
   if (outcome.kind === "canceled") return false;
   const code = outcome.kind === "failed" ? outcome.error.code ?? "" : "";
-  const text = outcome.kind === "failed" ? outcome.error.message.trim() : source === "claude" ? (closing ?? closingAssistantText(timeline)).trim() : "";
+  const text = outcome.kind === "failed" ? outcome.error.message.trim() : source === "claude" ? closing.trim() : "";
   if ((!text && !code) || EXCLUDED.test(`${code} ${text}`)) return false;
   switch (source) {
     case "codex": return outcome.kind === "failed" && text === CODEX_CAPACITY;

@@ -8,6 +8,7 @@ import { createSettingsRetirement } from "./settings-retirement";
 import { createStoredReservations } from "./stored-reservations";
 import { createLiveTurns, type LivePermit, type LiveStopOpportunity } from "./turn-observation";
 import { detectLimitStop } from "./limit";
+import { latestPromptEvidence } from "./timeline";
 import type { HistoryRow, ResumeNowResult, ScheduledJob } from "../shared/rpc";
 import type { HistoryStore } from "./history";
 import type { JobStore, ResumeJob } from "./store";
@@ -278,9 +279,9 @@ export function createResumer(options: {
       const observedAt = new Date(agent.updatedAt);
       let stop = null;
       if (agent.status !== "idle" && agent.lastError) {
-        stop = detectLimitStop({ kind: "failed", error: { message: agent.lastError } }, [], observedAt);
+        stop = detectLimitStop(latestPromptEvidence({ kind: "failed", error: { message: agent.lastError } }), observedAt);
       } else if (agent.status !== "closed" && (source === "claude" || source === "antigravity")) {
-        stop = detectLimitStop({ kind: "completed" }, itemsOf(await paseoResumeReads(api).tail(agent.id)), observedAt);
+        stop = detectLimitStop(latestPromptEvidence({ kind: "completed" }, itemsOf(await paseoResumeReads(api).tail(agent.id))), observedAt);
       }
       if (stop) await schedule(api, agent, source, { provider: agent.provider, resetAt: stop.resetAt, at: observedAt, overload: false }, { kind: "scan", session: observation, baseline });
     }
