@@ -33,7 +33,8 @@ async function fixture(t: TestContext, jobs: ResumeJob[], given: {
   const history = createHistoryStore({ path: join(dir, "history.json"), now: () => new Date(AT) });
   for (const job of jobs) await store.update(job.agentId, () => job);
   const rows = createStoredReservations({ store, history, random: Math.random, now: () => new Date(AT) });
-  const api = { agents: { ref: (agentId: string) => ({ refresh: async () => { reads.push(agentId); return given.agent?.(agentId); } }) } } as unknown as ResumerApi;
+  const connection = (name = "") => ({ agents: { ref: (agentId: string) => ({ refresh: async () => { reads.push(name + agentId); return given.agent?.(agentId); } }) } }) as unknown as ResumerApi;
+  let api = connection();
   const retirement = createSettingsRetirement({
     rows: { ...rows, list: async () => { const listed = await rows.list(); await given.afterList?.(); return listed; } },
     readSettings: async () => { reads.push("settings"); return given.settings ? given.settings() : settings(); },
@@ -42,6 +43,7 @@ async function fixture(t: TestContext, jobs: ResumeJob[], given: {
   });
   return {
     retirement, reads, logged, store,
+    reconnect: (name: string) => { api = connection(name); },
     left: async () => (await store.list()).map((job) => job.id),
     recorded: async () => (await history.list()).reverse().map((entry) => `${entry.agentId} ${entry.outcome}/${entry.reason}`),
   };
@@ -67,6 +69,15 @@ test("a sweep judges a disabled provider without an agent, and background agents
   // The switch is read again only once an agent is judged, just before its row goes.
   assert.deepEqual(f.reads, ["settings", "missing", "settings", "unreadable", "subagent", "live", "settings", "closed"]);
   assert.equal(f.logged.filter((line) => line.includes("provider reconciliation stopped")).length, 1);
+});
+
+test("a background sweep reads each agent through the connection there is by then", async (t) => {
+  const f = await fixture(t, [row("a", { background: true }), row("b", { background: true })], {
+    settings: () => settings({ resumeBackground: false }),
+    agent: () => { f.reconnect("second "); return null; },
+  });
+  await f.retirement.reconcileProviders();
+  assert.deepEqual(f.reads, ["settings", "a", "settings", "second b", "settings"]);
 });
 
 test("a background sweep ends when the switch is found on again or unreadable", async (t) => {
