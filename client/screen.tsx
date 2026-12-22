@@ -13,22 +13,10 @@ import {
   type HistoryRow,
   type ScheduledJob,
 } from "../shared/rpc";
-import {
-  bulkAction,
-  clockLabel,
-  delayChoices,
-  groupByDay,
-  historyDateLabel,
-  historyLabel,
-  historySummary,
-  notePreview,
-  placeLabel,
-  providerLabel,
-  relativeLabel,
-  relativeSpoken,
-  summaryLabels,
-  waitingLabel,
-} from "./format";
+import { clockLabel, relativeLabel, relativeSpoken } from "./local-time";
+import { historyDateLabel, historyLabel, historySummary } from "./reservation-history";
+import { bulkAction, groupByDay, notePreview, placeLabel, providerLabel, reservationStateLine, summaryLabels } from "./reservation-labels";
+import { delayChoices } from "./reservation-time";
 import { Toggle } from "./toggle";
 import { TimeEditor } from "./time-editor";
 import { editorLocks, openEditor, type EditEvent, type EditSession } from "./edit-session";
@@ -224,10 +212,7 @@ function JobRow(props: {
   // The row offers only the first delay; the composer offers all of them.
   const bump = delayChoices(job, now)[0]!;
   const bumpUnavailable = busy || !!bump.problem;
-  // `left` is the time until the due time: compact on screen, in words for screen readers.
-  const statusLine = (left: string) =>
-    busy ? "Continuing…" : on ? waitingLabel(job) ?? (job.kind === "overload" ? `Retry ${left}` : job.resetAt ? left : `${left} · reset unknown`) : "Skipped";
-  const status = statusLine(relativeLabel(job.dueAt, now));
+  const status = reservationStateLine("list", job, relativeLabel(job.dueAt, now));
   const resetSpoken = job.kind === "overload" ? "overload retry" : job.resetAt ? `limit resets at ${clockLabel(job.resetAt)}` : "reset time unknown, checks again";
   // Beside the other controls on wide layouts; on a phone it ends the title line instead, so
   // the time and title keep the width they had.
@@ -273,7 +258,7 @@ function JobRow(props: {
               >
                 <Text style={[styles.time, { color: tone }, timeLocked ? null : styles.timeEditable]}>{clockLabel(job.dueAt)}</Text>
               </Pressable>
-              <SpokenText style={styles.relative} spoken={statusLine(relativeSpoken(job.dueAt, now))}>
+              <SpokenText style={styles.relative} spoken={reservationStateLine("list", job, relativeSpoken(job.dueAt, now))}>
                 {status}
               </SpokenText>
             </View>
