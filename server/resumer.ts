@@ -18,13 +18,13 @@ import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
 import { isNotificationOnlyTurn, liveTurnView, promptRecordedAfter, type LiveTurnView } from "./timeline";
+import { agentOrNull, agentOrThrow, paseoResumeReads } from "./resume-reads";
 
 /** Kept for callers that compare against the built-in prompt; sends go through `continuePrompt`. */
 export const CONTINUE_PROMPT = DEFAULT_CONTINUE_PROMPT;
 
 /** Startup scan looks at agents active this recently; older stops are left to the user. */
 const SCAN_WINDOW_MS = 12 * 3_600_000;
-const TAIL_TIMELINE_ITEMS = 20;
 
 export type ResumerApi = Pick<PaseoApi, "agents" | "config" | "providers" | "workspaces">;
 type TurnEnded = PluginHookEvents["agent.turn.after"];
@@ -228,24 +228,6 @@ export function createResumer(options: {
     }
   }
 
-  async function loadAgent(api: ResumerApi, agentId: string): Promise<PaseoAgent | null> {
-    return (await api.agents.ref(agentId).refresh())?.agent ?? null;
-  }
-
-  /** Refreshes an agent, telling an absent one from one this read could not supply. */
-  async function refreshAgent(api: ResumerApi, agentId: string): Promise<{ agent: PaseoAgent | null; unreadable: boolean }> {
-    try {
-      return { agent: await loadAgent(api, agentId), unreadable: false };
-    } catch (error) {
-      throwIfConnectionClosed(error);
-      return { agent: null, unreadable: true };
-    }
-  }
-
-  async function loadAgentAtTurn(api: ResumerApi, agentId: string): Promise<PaseoAgent | null> {
-    return (await refreshAgent(api, agentId)).agent;
-  }
-
   /** The CLI behind a provider that is turned on, or null when its agents are not resumed. */
   async function resumableSource(api: ResumerApi, provider: string, settings: ProviderSettings): Promise<UsageSource | null> {
     if (!isProviderOn(provider, settings)) return null;
@@ -271,13 +253,13 @@ export function createResumer(options: {
       if (needsInitialAgent) {
         // An ordinary failed read is retried once; an absent agent, a null marker or a closed
         // connection is already an observation and is not retried.
-        let observed = await refreshAgent(api, event.agent.id);
-        if (observed.unreadable) observed = await refreshAgent(api, event.agent.id);
-        if (observed.unreadable) {
+        let observed = await paseoResumeReads(api).agent(event.agent.id);
+        if (observed.kind === "unreadable") observed = await paseoResumeReads(api).agent(event.agent.id);
+        if (observed.kind === "unreadable") {
           initialMarker = undefined;
           latestMarker = undefined;
         } else {
-          initialAgent = observed.agent;
+          initialAgent = agentOrNull(observed);
           bindSession(observation, initialAgent);
           initialMarker = initialAgent?.lastUserMessageAt ?? null;
           latestMarker = initialMarker;
@@ -290,7 +272,7 @@ export function createResumer(options: {
       let view: LiveTurnView | null = null;
       if (outcome.kind !== "canceled") {
         // The event carries an empty timeline, so the agent's own tail is read instead.
-        const entries = await timelineTail(api, event.agent.id);
+        const entries = await paseoResumeReads(api).tail(event.agent.id);
         notificationOnly = outcome.kind === "completed" && isNotificationOnlyTurn(entries, event.turnId);
         view = liveTurnView(entries, event.turnId);
         if (!notificationOnly) {
@@ -355,7 +337,7 @@ export function createResumer(options: {
     const start = async () => {
       const row = (await store.list()).find((job) => job.agentId === agent.id) ?? null;
       if (!row || row.state !== "pending") return;
-      const loaded = await loadAgentAtTurn(api, agent.id);
+      const loaded = agentOrNull(await paseoResumeReads(api).agent(agent.id));
       const action = turnAction(row, loaded, "started", agent.provider);
       if (action.cancel) await retireNewer(agent.id, row, loaded?.lastUserMessageAt ?? null);
     };
@@ -391,9 +373,9 @@ export function createResumer(options: {
     // a tail read to see a marker or active turn that changed meanwhile.
     let agent = initialAgent;
     if (view) {
-      const refreshed = await refreshAgent(api, agentId);
-      agent = refreshed.agent;
-      if (!refreshed.unreadable) {
+      const refreshed = await paseoResumeReads(api).agent(agentId);
+      agent = agentOrNull(refreshed);
+      if (refreshed.kind !== "unreadable") {
         observeMarker(state, agent ? agent.lastUserMessageAt ?? null : null);
         bindSession(options.observation, agent);
       }
@@ -480,7 +462,7 @@ export function createResumer(options: {
     source: UsageSource | null,
     turn: TurnState,
   ): Promise<FinalTurnObservation> {
-    const entries = await timelineTail(api, agentId);
+    const entries = await paseoResumeReads(api).tail(agentId);
     const finalView = liveTurnView(entries, turn.turnId);
     const lostIds = turn.identified && !finalView.identified;
     const tailStale = finalView.stale || lostIds;
@@ -488,9 +470,9 @@ export function createResumer(options: {
     const overloadSource = transition && !tailStale && turn.provisional
       ? await settlementOverloadSource(api, provider, turn.provisional, source)
       : null;
-    const refreshed = await refreshAgent(api, agentId);
-    const latest = refreshed.agent;
-    if (!refreshed.unreadable) observeMarker(turn, latest ? latest.lastUserMessageAt ?? null : null);
+    const refreshed = await paseoResumeReads(api).agent(agentId);
+    const latest = agentOrNull(refreshed);
+    if (refreshed.kind !== "unreadable") observeMarker(turn, latest ? latest.lastUserMessageAt ?? null : null);
     await retireObservedNewer(agentId, turn);
     const markerAdvanced = turn.initialMarker !== undefined &&
       isLater(turn.latestMarker, turn.initialMarker);
@@ -501,7 +483,7 @@ export function createResumer(options: {
           turnId: turn.turnId, provisional: turn.provisional.kind, overloadSource,
         })
       : null;
-    return { agent: latest, unreadable: refreshed.unreadable, stale, decision };
+    return { agent: latest, unreadable: refreshed.kind === "unreadable", stale, decision };
   }
 
   /** Applies a resolved ordinary finish to the pinned row, once the current agent is readable and eligible. */
@@ -686,9 +668,10 @@ export function createResumer(options: {
     const sessionStale = (agent: PaseoAgent | null) =>
       !!sessionObservation && (!observationCurrent(sessionObservation) || !sessionCompatible(sessionObservation, agent));
     if (!turn) {
-      const observed = await refreshAgent(api, agentId);
-      if (sessionStale(observed.agent)) return { allowed: false, agent: observed.agent };
-      return admitObserved(observed, true);
+      const observed = await paseoResumeReads(api).agent(agentId);
+      const agent = agentOrNull(observed);
+      if (sessionStale(agent)) return { allowed: false, agent };
+      return admitObserved({ agent, unreadable: observed.kind === "unreadable" }, true);
     }
     const final = await observeFinalTurn(api, agentId, provider, source, turn);
     if (final.stale) return { allowed: false, agent: final.agent };
@@ -769,24 +752,6 @@ export function createResumer(options: {
     }
   }
 
-  /** The agent's latest timeline entries, oldest first; none, and a log line, when they cannot be read. */
-  async function timelineTail(api: ResumerApi, agentId: string): Promise<AgentTimelineEntry[]> {
-    let page;
-    try {
-      page = await api.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: TAIL_TIMELINE_ITEMS });
-    } catch (error) {
-      // A timeline this one agent cannot supply counts as empty; a closed connection is not
-      // about the agent at all, so the scan or turn end stops there.
-      throwIfConnectionClosed(error);
-      page = { error: String(error), entries: [] };
-    }
-    if (page.error) {
-      console.error(`[usage-auto-resume] could not read the timeline of ${agentId}`, page.error);
-      return [];
-    }
-    return [...page.entries].sort((left, right) => left.seqStart - right.seqStart);
-  }
-
   /**
    * Finds agents that a limit stopped while this plugin was not running (before install, or
    * during a reload), whose turn_ended was therefore never seen. Codex failures leave the
@@ -828,7 +793,7 @@ export function createResumer(options: {
       if (agent.status !== "idle" && agent.lastError) {
         stop = detectLimitStop({ kind: "failed", error: { message: agent.lastError } }, [], observedAt);
       } else if (agent.status !== "closed" && (source === "claude" || source === "antigravity")) {
-        stop = detectLimitStop({ kind: "completed" }, itemsOf(await timelineTail(api, agent.id)), observedAt);
+        stop = detectLimitStop({ kind: "completed" }, itemsOf(await paseoResumeReads(api).tail(agent.id)), observedAt);
       }
       if (stop) await schedule(api, agent, source, { provider: agent.provider, resetAt: stop.resetAt, at: observedAt }, { onlyIfNone: true, observation });
     }
@@ -959,7 +924,7 @@ export function createResumer(options: {
     const source = cliFor((await api.config.get()).config, job.provider);
     if (!source) return cancel(canceled("unsupported_cli", `${job.provider} no longer runs Claude, Codex, Antigravity, or OpenCode`));
     const observation = observeSession(job.agentId);
-    const preAgent = await loadAgent(api, job.agentId);
+    const preAgent = agentOrThrow(await paseoResumeReads(api).agent(job.agentId));
     bindSession(observation, preAgent);
     const title = preAgent && titleOf(preAgent);
     const agent = await checkAgent(preAgent, settings, source, title);
@@ -969,9 +934,10 @@ export function createResumer(options: {
     const earlySessionValid = async (): Promise<boolean> => {
       if (!observationCurrent(observation)) return false;
       if (!observation.sessionId) return true;
-      const refreshed = await refreshAgent(api, job.agentId);
-      return observationCurrent(observation) && !refreshed.unreadable &&
-        eligibleAgent(refreshed.agent, job.provider) && sessionCompatible(observation, refreshed.agent);
+      const refreshed = await paseoResumeReads(api).agent(job.agentId);
+      const current = agentOrNull(refreshed);
+      return observationCurrent(observation) && refreshed.kind !== "unreadable" &&
+        eligibleAgent(current, job.provider) && sessionCompatible(observation, current);
     };
     const session = routeOf(observation, job.provider, job);
     const check = await inspect(api, agent, source, at, session);
@@ -1019,14 +985,14 @@ export function createResumer(options: {
     // the agent record lost. On Paseo 0.18 and earlier, reading the timeline loads a closed agent,
     // which the continue would reopen anyway. One that cannot be read leaves the agent's message
     // time to decide.
-    if (job.stoppedAt && promptRecordedAfter(await timelineTail(api, job.agentId), job.stoppedAt)) {
+    if (job.stoppedAt && promptRecordedAfter(await paseoResumeReads(api).tail(job.agentId), job.stoppedAt)) {
       return cancel({ ...NEW_MESSAGE, title });
     }
     // The usage lookup takes seconds, and Paseo's send unarchives an agent, clears its permission
     // requests and replaces a running turn, so the agent and the switches are read once more just
     // before the claim. The agent is read first, then the provider settings and the workspace's
     // background flag, and Labs last, so a switch turned off during any of them is seen.
-    const latestAgent = await loadAgent(api, job.agentId);
+    const latestAgent = agentOrThrow(await paseoResumeReads(api).agent(job.agentId));
     const latestTitle = (latestAgent && titleOf(latestAgent)) ?? title;
     const currentSettings = await checkProvider(latestTitle);
     if ("result" in currentSettings) return currentSettings;
@@ -1120,7 +1086,7 @@ export function createResumer(options: {
       if (job.state !== "pending" || !isProviderOn(job.provider, settings) || job.background !== true) continue;
       let agent: PaseoAgent | null;
       try {
-        agent = await loadAgent(paseo, job.agentId);
+        agent = agentOrThrow(await paseoResumeReads(paseo).agent(job.agentId));
       } catch (error) {
         // The rest of this pass can read nothing either; leaving the row is safer than guessing.
         if (isConnectionClosed(error)) return log("provider reconciliation stopped: the daemon connection closed");
