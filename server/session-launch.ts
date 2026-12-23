@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
-import { normalizeGatewayUrl } from "../shared/settings";
+import { normalizeGatewayUrl, USAGE_SOURCES, type UsageSource } from "../shared/settings";
 
 /** Subscription credentials for unattended runs; probes use their values, which are never saved. */
 const AUTOMATION_TOKENS = ["CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"] as const;
@@ -28,12 +29,17 @@ export const StoredLaunchSchema = z.object({
    */
   fingerprints: z.record(z.string(), z.string()).optional(),
   /**
-   * Fingerprint of the base URL in effect when a Claude session opened, once its settings files
-   * are applied. It can differ from the session's own, which a settings file may hide for a while.
+   * What the session opened on. For Claude, the fingerprint of the base URL in effect once its
+   * settings files are applied, which can differ from the session's own while a file hides that.
+   * For Codex, that of its base URL and, after a colon, of its model provider. Otherwise one of the names below.
    */
   route: z.string().optional().catch(undefined),
+  /** The CLI the session opened under, when it was read. Its provider can name another one since. */
+  cli: z.enum(USAGE_SOURCES).optional().catch(undefined),
 });
 export type LaunchContext = z.infer<typeof StoredLaunchSchema>;
+/** A launch as one check takes it. `uncertain`: which route the session runs on is unknown to that check; it is never saved. */
+export type CheckedLaunch = LaunchContext & { uncertain?: true };
 /** Automation token values a session opened with, kept in memory only. */
 export type LaunchTokens = Readonly<Record<string, string>>;
 
@@ -63,8 +69,65 @@ export function captureTokens(request: Pick<PluginSessionOpenRequest, "env">): R
   return Object.fromEntries(AUTOMATION_TOKENS.flatMap((key) => request.env[key] ? [[key, request.env[key]!]] : []));
 }
 
-/** The launch of a Claude session known to have opened on the base URL behind this fingerprint. */
+/** Codex opened on its own service rather than a base URL. */
+export const NATIVE_ROUTE = "native";
+/** Reading the route failed as the session opened. */
+export const UNREAD_ROUTE = "unread";
+/** The provider trusted no Codex gateway as the session opened, so its route was not read. */
+export const UNCHECKED_ROUTE = "unchecked";
+
+/** The fingerprint of the base URL a session opened on; undefined for a login or an unknown route. */
+export const gatewayRoute = (route: string | undefined): string | undefined =>
+  route === NATIVE_ROUTE || route === UNREAD_ROUTE || route === UNCHECKED_ROUTE ? undefined : route;
+
+/** The base URL's own fingerprint, as `routeFingerprint` gives it, within a gateway route of either CLI. */
+export const routeUrl = (route: string | undefined): string | undefined => gatewayRoute(route)?.split(":")[0];
+
+/** What a session's opening or a refresh of it read: its route, and the CLI its provider ran. */
+export interface RouteReading { route: string | undefined; cli: UsageSource | undefined }
+
+/**
+ * Whether what a refresh brought and read agrees with what is known of its session. A login agrees
+ * with anything but a gateway; what the refresh leaves out says nothing. Only Claude uses the
+ * session's own Claude base URL. The CLI is compared by the session's state, with what stops saw too.
+ */
+export function agrees(opening: LaunchContext, refresh: LaunchContext, read: RouteReading): boolean {
+  const own = refresh.fingerprints?.ANTHROPIC_BASE_URL;
+  if ((read.cli ?? "claude") === "claude" && own && own !== opening.fingerprints?.ANTHROPIC_BASE_URL) return false;
+  const gateway = gatewayRoute(opening.route);
+  // Codex was not asked, and the refresh left out the base URL the session itself brought.
+  if (read.route === UNCHECKED_ROUTE && opening.authEnv.OPENAI_BASE_URL && refresh.authEnv.OPENAI_BASE_URL === undefined) return true;
+  return gateway ? read.route === gateway
+    : read.route === undefined || read.route === NATIVE_ROUTE || read.route === UNCHECKED_ROUTE;
+}
+
+/** The launch of a session known to have opened on this route. */
 export const routed = (launch: LaunchContext, route: string): LaunchContext => ({ ...launch, route });
+
+const OWN_URLS = ["ANTHROPIC_BASE_URL", "OPENAI_BASE_URL"];
+const withOwnUrls = <T>(into: Record<string, T>, from: Record<string, T>): Record<string, T> => Object.fromEntries([
+  ...Object.entries(into).filter(([key]) => !OWN_URLS.includes(key)),
+  ...Object.entries(from).filter(([key]) => OWN_URLS.includes(key)),
+]);
+
+/** `launch` with all that says which route a session runs on taken from its `opening`: the route, the CLI and the base URLs it brought. */
+export function withRoute(launch: LaunchContext, opening: LaunchContext): LaunchContext {
+  const { route: _route, cli: _cli, fingerprints, ...rest } = launch;
+  const kept = withOwnUrls(fingerprints ?? {}, opening.fingerprints ?? {});
+  return {
+    ...rest, authEnv: withOwnUrls(launch.authEnv, opening.authEnv),
+    ...(Object.keys(kept).length ? { fingerprints: kept } : {}),
+    ...(opening.route ? { route: opening.route } : {}), ...(opening.cli ? { cli: opening.cli } : {}),
+  };
+}
+
+/** All that `withRoute` takes from an opening. */
+const routeEvidence = (launch: LaunchContext | undefined) =>
+  [launch?.route, launch?.cli, ...OWN_URLS.flatMap((key) => [launch?.authEnv[key], launch?.fingerprints?.[key]])];
+
+/** Whether two launches hold the same evidence of a session's route; one that lacks some of it differs. */
+export const sameRoute = (left: LaunchContext | undefined, right: LaunchContext): boolean =>
+  isDeepStrictEqual(routeEvidence(left), routeEvidence(right));
 
 /**
  * Credential flags become placeholders that cannot authenticate. An automation token is restored

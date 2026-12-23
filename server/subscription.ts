@@ -1,17 +1,17 @@
 import { subscriptionModel, type PaseoAgent, type PaseoApi } from "./paseo-types";
 import { trustedUrls, type TrustedGateways, type UsageSource } from "../shared/settings";
-import { providerLaunch } from "./provider-config";
+import { cliFor, providerLaunch } from "./provider-config";
 import { createOpenCodeUsageReader } from "./opencode-usage";
 import { unknownCheck, type SubscriptionCheck } from "./quota";
 import { throwIfConnectionClosed } from "./connection";
-import { applyLaunch, type LaunchContext, type LaunchTokens } from "./session-launch";
+import { applyLaunch, type CheckedLaunch, type LaunchTokens } from "./session-launch";
 import { createCodexCheck, type CodexDeps } from "./codex-usage";
 import { createClaudeCheck, type ClaudeDeps } from "./claude-usage";
-import { apiCheck, type NativeRequest } from "./native-check";
+import { apiCheck, type NativeRequest, type GatewayContext } from "./native-check";
 
 export type SubscriptionReader = (
-  api: Pick<PaseoApi, "config">, agent: PaseoAgent, source: UsageSource, at: Date, launch?: LaunchContext,
-  mode?: "identity" | "usage", tokens?: LaunchTokens, trustedGateways?: TrustedGateways,
+  api: Pick<PaseoApi, "config">, agent: PaseoAgent, source: UsageSource, at: Date, launch?: CheckedLaunch,
+  mode?: "identity" | "usage", tokens?: LaunchTokens, trustedGateways?: TrustedGateways, gatewayContext?: GatewayContext,
 ) => Promise<SubscriptionCheck>;
 
 /** Uses native status and read-only endpoints; never requests model turns or token refresh. */
@@ -20,9 +20,12 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
   const checkClaude = createClaudeCheck(deps);
   const readOpenCodeUsage = createOpenCodeUsageReader({ fetch: deps.fetch });
 
-  return async (api, agent, source, at, launch, mode = "usage", tokens, trustedGateways) => {
+  return async (api, agent, source, at, launch, mode = "usage", tokens, trustedGateways, gatewayContext) => {
     try {
       const { config } = await api.config.get();
+      // The caller's source came from an earlier config read; this one decides the launch and the probe.
+      const cli = cliFor(config, agent.provider);
+      if (cli !== source) return { ...unknownCheck(), cliChanged: { to: cli } };
       const runtime = providerLaunch(config, agent.provider);
       // A missed session-open hook (a session opened before this plugin loaded) leaves the daemon
       // and provider environment, as v1.2.0 used; only values other session-open hooks add are unseen.
@@ -53,7 +56,7 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
           if (command.length !== 1) return unknownCheck();
           const binary = command[0]!;
           const request: NativeRequest = { binary, options, model, at, mode,
-            trusted: trustedUrls(trustedGateways, agent.provider, source), openedRoute: launch?.route, ownUrl: launch?.fingerprints?.ANTHROPIC_BASE_URL };
+            trusted: trustedUrls(trustedGateways, agent.provider, source), openedRoute: launch?.route, uncertain: launch?.uncertain, ownUrl: launch?.fingerprints?.ANTHROPIC_BASE_URL, gatewayContext };
           if (source === "codex") return await checkCodex(request);
           return await checkClaude(request);
         }

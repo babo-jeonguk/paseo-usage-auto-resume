@@ -1,6 +1,7 @@
 import type { Waiting } from "../shared/rpc";
 import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS, overloadDue, type OverloadStep } from "../shared/schedule";
-import { ACCOUNT_CHANGED, canceled, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
+import { ACCOUNT_CHANGED, canceled, CLI_CHANGED, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
+import { sameRoute, withRoute, type LaunchContext } from "./session-launch";
 import type { ResumeJob } from "./store";
 import { isProviderOn, type ProviderSettings } from "../shared/settings";
 
@@ -61,14 +62,24 @@ export interface Stop {
   baseline: string | null;
   /** When the stop was seen; a reservation planned again keeps the time of the one it keeps. */
   stoppedAt: string;
+  /** The CLI it happened on. */
+  cli?: ResumeJob["cli"];
   identity?: string;
   /** The identity is a trusted gateway's route rather than an account. */
   gateway?: boolean;
+  /** The fingerprint of that gateway's base URL, when it is known. */
+  gatewayUrl?: string;
   model?: string;
   launch?: ResumeJob["launch"];
   /** Paseo treats the agent as background; written when the reservation is created. */
   background?: boolean;
 }
+
+/**
+ * A stop to write. Its plan may be left to the write itself, which asks for it once the row is its
+ * own to change, without awaiting anything; null then leaves the row as it is.
+ */
+export type PlannedStop = Omit<Stop, "plan"> & { plan: Plan | (() => Plan | null) };
 
 /**
  * What a stop does to the stored row: `end` records how the reservation there ended, and `write`
@@ -79,7 +90,7 @@ export type Replan = { write?: ResumeJob; end?: Outcome } | null;
 /**
  * The table's "a turn stops at a limit", for the row the stop finds, decided inside the write.
  * - A row of a provider the agent has left is replaced, and none of it is kept or counted; a
- *   pending one ends as `provider_changed` (see `priorOf`).
+ *   pending one ends as `provider_changed` (see `priorOf`). So is one of another CLI.
  * - A message the user sent since a pending reservation was made cancels it, and the stop gets a
  *   reservation of its own. The turn event cancels it first; this covers a pending reservation
  *   another stop wrote after that event read the agent. A stop concerns the agent, so it plans
@@ -109,6 +120,9 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
   }
   const planned = retry ? new Date(at.getTime() + RETRY_DELAYS_MS[retries - 1]!).toISOString()
     : dueFor(plan.kind === "reset" ? plan.resetAt : null, at);
+  const identity = kept ? kept.identity ?? (stop.gateway ? undefined : stop.identity) : stop.identity;
+  // It belongs to the identity, so it is taken only with the stop's own.
+  const gatewayUrl = kept?.gatewayUrl ?? (identity === stop.identity ? stop.gatewayUrl : undefined);
   const keepTime = !!kept?.userChosenTime && Date.parse(kept.dueAt) > Date.parse(planned);
   const job: ResumeJob = {
     id: kept?.id ?? stop.id,
@@ -123,7 +137,9 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     state: "pending",
     enabled: kept?.enabled ?? true,
     waiting: plan.kind === "check" ? plan.waiting : undefined,
-    identity: kept ? kept.identity ?? (stop.gateway ? undefined : stop.identity) : stop.identity,
+    ...(stop.cli ? { cli: stop.cli } : {}),
+    identity,
+    ...(gatewayUrl ? { gatewayUrl } : {}),
     model: kept ? kept.model ?? stop.model : stop.model,
     launch: stop.launch,
     note: kept?.note,
@@ -140,11 +156,15 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
  * - A row of another provider is one the agent has left, since a stop is planned only for the
  *   provider the agent runs (Paseo 0.19 switches a conversation's provider under the same agent):
  *   nothing of it is kept or counted, and a pending one ends as the due-time check would end it.
+ * - A row of another CLI the same provider ran is replaced the same way.
  * - A pending row with a message sent since it was made is replaced and ends for that message.
  */
-function priorOf(current: ResumeJob | null, stop: Pick<Stop, "provider" | "baseline">): { kept: ResumeJob | null; previous: ResumeJob | null; end?: Outcome } {
+function priorOf(current: ResumeJob | null, stop: Pick<Stop, "provider" | "cli" | "baseline">): { kept: ResumeJob | null; previous: ResumeJob | null; end?: Outcome } {
   if (current && current.provider !== stop.provider) {
     return { kept: null, previous: null, end: current.state === "pending" ? canceled("provider_changed", `provider changed to ${stop.provider}`) : undefined };
+  }
+  if (current?.cli && stop.cli && current.cli !== stop.cli) {
+    return { kept: null, previous: null, end: current.state === "pending" ? CLI_CHANGED : undefined };
   }
   const pending = current?.state === "pending" ? current : null;
   if (pending && isLater(stop.baseline, pending.baseline)) return { kept: null, previous: null, end: NEW_MESSAGE };
@@ -183,6 +203,15 @@ export function verified(current: ResumeJob, update: { identity?: string; launch
   if (identity === current.identity && launch === current.launch) return undefined;
   return { ...current, identity, launch };
 }
+
+/**
+ * The agent's session was really opened again: what the row saved of the old session's route gives
+ * way to the new one's, so a restart never judges the new session by it. The account and the rest
+ * of the launch stay as they were verified.
+ */
+export const rerouted = (current: ResumeJob, provider: string, opening: LaunchContext): ResumeJob | undefined =>
+  current.provider !== provider || sameRoute(current.launch, opening) ? undefined
+    : { ...current, launch: withRoute(current.launch ?? { env: {}, authEnv: {} }, opening) };
 
 /** The user's own time, which turns the reservation on and survives a new plan while it is later. */
 export const rescheduled = (current: ResumeJob, dueAt: string): ResumeJob => ({ ...current, dueAt, enabled: true, userChosenTime: true });
@@ -321,20 +350,27 @@ export function claimEligible(current: ResumeJob | null, checked: ResumeJob, mod
   return current !== null && isSameJob(current, checked) && (mode === "manual" || current.enabled);
 }
 
-/** The row a winning claim started from, the row it checked, and the claim id it wrote, held to finish that claim. */
+/** The row a winning claim started from, the row it checked, and the claim id and launch it wrote, held to finish that claim. */
 export interface ClaimTicket {
   prior: ResumeJob;
   checked: ResumeJob;
   claimId: string;
+  launch?: LaunchContext;
 }
 
 /**
  * Finishes a claim only while the stored row is still its send: `restore` returns the exact prior
  * row, `failed` removes it, and `sent` marks the current row sent. Any other row is left alone.
+ * A route that is no longer the one the claim wrote is from a session really opened since, which
+ * undoing the claim does not undo, so the restored row keeps it.
  */
-export function finishClaim(current: ResumeJob | null, ticket: Pick<ClaimTicket, "prior" | "claimId">, action: "restore" | "failed" | "sent"): ResumeJob | null | undefined {
+export function finishClaim(current: ResumeJob | null, ticket: Pick<ClaimTicket, "prior" | "claimId" | "launch">, action: "restore" | "failed" | "sent"): ResumeJob | null | undefined {
   if (!current || current.state !== "sending" || current.id !== ticket.prior.id || current.claimId !== ticket.claimId) return undefined;
-  if (action === "restore") return ticket.prior;
+  if (action === "restore") {
+    const { launch } = current;
+    if (!launch || sameRoute(ticket.launch, launch)) return ticket.prior;
+    return rerouted(ticket.prior, current.provider, launch) ?? ticket.prior;
+  }
   return action === "failed" ? null : sent(current);
 }
 
@@ -354,6 +390,7 @@ export function replanOverload(current: ResumeJob | null, stop: Omit<Stop, "plan
       kind: "overload", overloadStep, attempts, retries: previous?.retries ?? 0,
       dueAt: overloadDue(stop.at, overloadStep, random), resetAt: null,
       baseline: stop.baseline, stoppedAt: stop.stoppedAt, identity: stop.identity, model: stop.model, launch: stop.launch,
+      ...(stop.cli ? { cli: stop.cli } : {}), ...(stop.gatewayUrl ? { gatewayUrl: stop.gatewayUrl } : {}),
       state: "pending", enabled: true, background: stop.background || undefined,
     },
   };

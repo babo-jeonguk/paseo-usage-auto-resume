@@ -22,6 +22,7 @@ export type Cancellation = Outcome & { outcome: "canceled"; reason: HistoryReaso
 export const canceled = (reason: HistoryReason, detail: string): Cancellation => ({ outcome: "canceled", reason, detail });
 export const NEW_MESSAGE = canceled("new_message", "a newer message reached the agent");
 export const ACCOUNT_CHANGED = canceled("account_changed", "account or model changed");
+export const CLI_CHANGED = canceled("provider_changed", "the provider now runs another CLI");
 export const API_ROUTE = canceled("api_route", "authentication uses API billing");
 const TURN_FINISHED = canceled("turn_finished", "a turn finished before the scheduled continue");
 

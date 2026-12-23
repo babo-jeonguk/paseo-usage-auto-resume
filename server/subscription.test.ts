@@ -811,7 +811,7 @@ test("a trusted Codex gateway reads codex-lb pooled usage with its configured ke
       return response({ limits, upstream_limits: limits });
     },
   });
-  const config = api({ codex: { env: { CODEX_LB_API_KEY: "fixture-gateway-key" } } });
+  const config = api({ codex: { env: { CODEX_LB_API_KEY: "fixture-gateway-key" } }, "codex-sub": { extends: "codex" } });
   const check = (mode: "identity" | "usage", who = agent("codex"), trusted: TrustedGateways | undefined = trust("codex", "codex", CODEX_LB)) =>
     read(config, who, "codex", at, captureLaunch({ env: {} }), mode, undefined, trusted);
   const identity = await check("identity");

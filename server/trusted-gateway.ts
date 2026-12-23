@@ -1,12 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
-import { normalizeGatewayUrl, type TrustedGatewayCli } from "../shared/settings";
-import { cliHome } from "./cli-launch";
-import { identityOf, resetIso, rolling, string } from "./native-check";
+import { normalizeGatewayUrl, trustedUrls, type TrustedGatewayCli, type TrustedGateways } from "../shared/settings";
+import { cliHome, type CliOptions } from "./cli-launch";
+import { identityOf, resetIso, rolling, string, type NativeRequest } from "./native-check";
 import { cliFor, providerLaunch, type DaemonConfig } from "./provider-config";
-import type { QuotaWindow, SubscriptionCheck } from "./quota";
-import { routeFingerprint } from "./session-launch";
+import { unknownCheck, type QuotaWindow, type SubscriptionCheck } from "./quota";
+import { fingerprint, NATIVE_ROUTE, routeFingerprint, UNCHECKED_ROUTE, UNREAD_ROUTE } from "./session-launch";
 import { finiteNumber, record } from "./usage-read";
 
 /**
@@ -15,6 +15,25 @@ import { finiteNumber, record } from "./usage-read";
  */
 export const trustedGatewayIdentity = (cli: TrustedGatewayCli, url: string | null, model: string, provider?: string) =>
   identityOf("trusted-gateway", cli, url, model, provider ?? null);
+
+/**
+ * What a check answers for the trusted gateway `identity` names, and whether it may read that
+ * gateway's usage, which is asked with the gateway's key. Every gateway check goes through it first.
+ * `agrees` says the session's opening does not contradict the route. A stop not observed in its
+ * session cannot tell which gateway it happened on, so it verifies none; a reservation bound to
+ * another route, or to none, still gets this one's identity, which decides what becomes of it. So
+ * does a check whose trust or session changed while it ran; the permission holds only until the
+ * caller next awaits anything.
+ */
+export function gatewayCheck(
+  identity: string, agrees: boolean, { mode, uncertain, gatewayContext: context }: Pick<NativeRequest, "mode" | "uncertain" | "gatewayContext">,
+): { check: SubscriptionCheck; readsUsage: boolean } {
+  if (!agrees || uncertain || (context?.for === "planning" && !context.observed)) {
+    return { check: { ...unknownCheck(), gateway: identity }, readsUsage: false };
+  }
+  const readsUsage = mode === "usage" && (!context || context.holds()) && (context?.for !== "delivery" || context.identity === identity);
+  return { check: { auth: "subscription", status: readsUsage ? "ready" : "unknown", identity, gateway: identity }, readsUsage };
+}
 
 /** The trusted URL a configured base URL exactly matches once normalized. */
 export function trustedMatch(trusted: readonly string[], raw: string | undefined): string | undefined {
@@ -73,6 +92,60 @@ export async function openedClaudeRoute(
   const env = { ...process.env, ...providerLaunch(config, request.provider).env, ...request.env };
   const url = env.ANTHROPIC_BASE_URL ? await claudeBaseUrl(env, request.cwd) : undefined;
   return url && routeFingerprint(url);
+}
+
+/** Codex's `config/read` result, `{ config }`, for the configuration in effect in a folder. */
+export type CodexConfigReader = (command: string, args: string[], options: CliOptions) => Promise<unknown>;
+
+/** The model provider a Codex configuration selects, and the entry it gives that provider. */
+export function selectedCodexProvider(config: Record<string, unknown>) {
+  const name = string(config.model_provider) ?? "openai";
+  return { name, configured: record(record(config.model_providers)[name]) };
+}
+
+const codexRouteFingerprint = (provider: string, url: string | undefined) =>
+  `${routeFingerprint(url ?? "")}:${fingerprint("CODEX_PROVIDER", provider)}`;
+
+/**
+ * What a Codex configuration sends requests to: its own service, else the model provider and its
+ * base URL, since two providers can share one.
+ */
+export function codexRoute(config: Record<string, unknown>): string {
+  const { name, configured } = selectedCodexProvider(config);
+  const url = string(configured.base_url) ?? (name === "openai" ? string(config.openai_base_url) : undefined);
+  return name === "openai" && !url ? NATIVE_ROUTE : codexRouteFingerprint(name, url);
+}
+
+/** What the Codex launcher needs to start and find its configuration; credentials and overrides stay out. */
+const CODEX_CONFIG_ENV = new Set([
+  "PATH", "HOME", "CODEX_HOME", "CODEX_SQLITE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "USER", "LOGNAME", "TMPDIR",
+  "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "TEMP", "TMP",
+  "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
+]);
+const codexConfigEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(
+  Object.entries(env).filter(([key]) => CODEX_CONFIG_ENV.has(process.platform === "win32" ? key.toUpperCase() : key)));
+
+/**
+ * The route a Codex session is being opened on. A base URL in the environment is known without
+ * asking Codex, which is started to read its configuration only for a provider that trusts a Codex
+ * gateway; without the reading a gateway is never taken for the session's.
+ */
+export async function openedCodexRoute(
+  config: DaemonConfig,
+  request: Pick<PluginSessionOpenRequest, "provider" | "cwd" | "env">,
+  trusted: TrustedGateways | undefined,
+  read: CodexConfigReader,
+): Promise<string> {
+  const launch = providerLaunch(config, request.provider);
+  const env = { ...process.env, ...launch.env, ...request.env };
+  // Codex does not report this one, which outranks its configuration.
+  if (env.OPENAI_BASE_URL) return codexRouteFingerprint("OPENAI_BASE_URL", env.OPENAI_BASE_URL);
+  if (!trustedUrls(trusted, request.provider, "codex").length) return UNCHECKED_ROUTE;
+  const [command, ...rest] = launch.command ?? ["codex"];
+  // As for a check, arbitrary command arguments are ambiguous.
+  if (!command || rest.length) return UNREAD_ROUTE;
+  const result = record(await read(command, [], { cwd: request.cwd, env: codexConfigEnv(env) }));
+  return result.config && typeof result.config === "object" ? codexRoute(record(result.config)) : UNREAD_ROUTE;
 }
 
 /** codex-lb's OpenAI-compatible base exposes aggregated credit windows at /v1/usage. */

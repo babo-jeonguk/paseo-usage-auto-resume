@@ -16,13 +16,16 @@ import { createSubscriptionReader, type SubscriptionReader } from "./subscriptio
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways, type UsageSource } from "../shared/settings";
 import { cliFor } from "./provider-config";
 import { createTrustRevisions } from "./gateway-trust";
-import { openedClaudeRoute } from "./trusted-gateway";
-import { planFor, unknownCheck } from "./quota";
+import { readCodexConfig } from "./codex-usage";
+import type { GatewayContext } from "./native-check";
+import { openedClaudeRoute, openedCodexRoute, type CodexConfigReader } from "./trusted-gateway";
+import { routeUrl, UNREAD_ROUTE } from "./session-launch";
+import { onGateway, planFor, unknownCheck } from "./quota";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
 import { agentOrNull, paseoResumeReads } from "./resume-reads";
-import { createSessionFreshness, type Observation } from "./session-freshness";
+import { createSessionFreshness, type Observation, type SessionRoute } from "./session-freshness";
 import { createReservationLists } from "./reservation-lists";
 
 export type { ResumerApi } from "./paseo-types";
@@ -78,15 +81,16 @@ export function createResumer(options: {
    */
   readResumeSettings?: () => Promise<ResumeSettings | null>;
   readSubscription?: SubscriptionReader;
+  /** Reads a Codex provider's configuration as its session opens; the default starts its app-server. */
+  readCodexConfig?: CodexConfigReader;
 }) {
   const history: HistoryStore = options.history ?? { list: async () => [], append: async () => {} };
   const now = options.now ?? (() => new Date());
   const trust = createTrustRevisions();
-  const readSettings = async (): Promise<ProviderSettings | null> => {
-    const settings = await (options.readSettings?.() ?? DEFAULT_PROVIDER_SETTINGS);
-    trust.observe(settings);
-    return settings;
-  };
+  const readHostSettings = (): Promise<ProviderSettings | null> => options.readSettings?.() ?? Promise.resolve(DEFAULT_PROVIDER_SETTINGS);
+  /** The settings with the trust they were read with, for whatever a gateway's trust decides. */
+  const observeSettings = () => trust.read(readHostSettings);
+  const readSettings = async (): Promise<ProviderSettings | null> => (await observeSettings())?.settings ?? null;
   const readResumeSettings = async (): Promise<ResumeSettings | null> => {
     try { return await (options.readResumeSettings?.() ?? DEFAULT_RESUME_SETTINGS); }
     catch { return null; }
@@ -98,10 +102,10 @@ export function createResumer(options: {
   let paseo: ResumerApi | null = null;
   const settingsRetirement = createSettingsRetirement({ rows, readSettings, overloadRetry, currentApi: () => paseo });
   let ticking = false;
-  const sessions = createSessionFreshness();
+  const sessions = createSessionFreshness(options.store.conflicts, rows.reroute);
   const readSubscription = options.readSubscription ?? createSubscriptionReader();
-  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens }: ReturnType<Observation["route"]>, mode?: "identity" | "usage", trustedGateways?: TrustedGateways) => {
-    try { return await readSubscription(api, agent, source, at, launch, mode, tokens, trustedGateways); }
+  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens, uncertain }: SessionRoute, mode?: "identity" | "usage", trustedGateways?: TrustedGateways, gatewayContext?: GatewayContext) => {
+    try { return await readSubscription(api, agent, source, at, uncertain ? { ...(launch ?? { env: {}, authEnv: {} }), uncertain } : launch, mode, tokens, trustedGateways, gatewayContext); }
     catch (error) {
       // An unreadable account is that check's fallback; a closed connection says nothing about it.
       throwIfConnectionClosed(error);
@@ -124,7 +128,7 @@ export function createResumer(options: {
     });
   }
 
-  const delivery = createReservationDelivery({ rows, sessions, trust, readSettings, readResumeSettings, inspect, isBackground });
+  const delivery = createReservationDelivery({ rows, sessions, trust, readSettings: readHostSettings, readResumeSettings, inspect, isBackground });
   const liveTurns = createLiveTurns({ rows, sessions, now, overloadRetry, consider: considerLiveStop });
   const lists = createReservationLists({ rows, history, isBackground });
 
@@ -134,26 +138,43 @@ export function createResumer(options: {
 
   /**
    * Only the fields read here, so the request type can grow across Paseo versions. The request has
-   * only the session's own variables, so the base URL a Claude session gets from its provider is
-   * read as it opens. The session counts as opened at once; the promise settles when that read has.
+   * only the session's own variables, so the route a Claude or Codex session gets from its provider
+   * is read as it opens. The session counts as opened at once; the promise settles once that is read
+   * and saving what it changed was attempted.
    */
   function rememberSession(
-    request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { cwd?: string; labels?: PluginSessionOpenRequest["labels"] | null },
+    request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; cwd?: string; labels?: PluginSessionOpenRequest["labels"] | null },
     api?: Pick<ResumerApi, "config">,
   ): Promise<void> {
-    const readRoute = async () => {
+    const readConfig = async () => {
       const { cwd } = request;
-      return api && cwd !== undefined ? openedClaudeRoute((await api.config.get()).config, { ...request, cwd }) : undefined;
+      if (request.purpose !== "interactive" || isSubagent(request)) return undefined;
+      // A refresh is judged against what a reservation saved of its session, recalled first. While
+      // that cannot be read, nothing shows that the refresh agrees, so it counts as a failed one.
+      if (request.reason === "refresh" && sessions.awaitsSaved(request.agentId)) await recall();
+      if (!api || cwd === undefined) return undefined;
+      const { config } = await api.config.get();
+      return { config, cli: cliFor(config, request.provider) ?? undefined, opening: { ...request, cwd } };
     };
-    const route = readRoute();
-    sessions.opened(request, route);
+    const reading = readConfig();
+    const readRoute = async () => {
+      const read = await reading;
+      if (!read) return undefined;
+      const { config, cli, opening } = read;
+      // A provider that names no CLI yet can name one by the stop, so its route was not read.
+      if (!cli) return UNREAD_ROUTE;
+      if (cli !== "codex") return openedClaudeRoute(config, opening);
+      const settings = await readSettings();
+      // Unreadable trust is not a provider that trusts no gateway.
+      return settings ? openedCodexRoute(config, opening, settings.trustedGateways, options.readCodexConfig ?? readCodexConfig) : UNREAD_ROUTE;
+    };
     // An unread route leaves the session unproven, so a gateway stop in it is not bound.
-    return route.then(() => {}, () => {});
+    return sessions.opened(request, readRoute().catch(() => UNREAD_ROUTE), reading.then((read) => read?.cli, () => undefined));
   }
 
-  /** The CLI behind a provider that is turned on, or null when its agents are not resumed. */
-  async function resumableSource(api: ResumerApi, provider: string, settings: ProviderSettings): Promise<UsageSource | null> {
-    if (!isProviderOn(provider, settings)) return null;
+  /** The CLI behind a provider, null when it names no supported one, or undefined, unread, when it is turned off. */
+  async function resumableSource(api: ResumerApi, provider: string, settings: ProviderSettings): Promise<UsageSource | null | undefined> {
+    if (!isProviderOn(provider, settings)) return undefined;
     return cliFor((await api.config.get()).config, provider);
   }
 
@@ -191,6 +212,8 @@ export function createResumer(options: {
     // Only a parent agent's stops are resumed; a subagent's reservation is never planned.
     if (isSubagent(agent) || agent.provider !== seen.provider) return;
     if (overload && !(await overloadRetry())) return;
+    // A stop right after a restart waits for what was saved about its session.
+    await ready();
     const previous = (await rows.list()).find((job) => job.agentId === agent.id);
     // A missed stop is planned unless a reservation is still waiting or being sent; after a sent
     // continue it counts as one more.
@@ -200,14 +223,28 @@ export function createResumer(options: {
     // credentials for a route that no longer matches this observation. A live turn's proven finish
     // is still settled by the turn itself.
     if (!observation.against(agent)()) return;
-    const session = observation.route(seen.provider, previous);
-    const { launch } = session;
+    // A live stop's CLI was noted as it was read. A scan reads the CLI only as it is now, so it
+    // counts once the stop is known to be missed.
+    if (origin.kind === "scan") await observation.stopped(seen.provider, source);
+    const session = await observation.settledRoute(seen.provider, previous, source);
+    if (!observation.against(agent)()) return;
+    // A gateway's route is known only for a stop seen in the session it happened in, not one a scan finds.
+    const observed = origin.kind === "live" && observation.saw(seen.provider);
     const at = now();
-    const settings = await readSettings();
+    const read = await observeSettings();
     // Without the settings a trusted gateway looks like API billing, which would cancel its reservation.
-    if (!settings) return;
+    if (!read) return;
+    const { settings } = read;
+    const trustKept = () => read.trustHolds(seen.provider);
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
-    const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage", settings.trustedGateways);
+    const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage", settings.trustedGateways,
+      { for: "planning", observed, holds: () => trustKept() && session.holds() });
+    // The stop belongs to the CLI it happened on, which the provider no longer runs, so nothing is
+    // planned; a live stop read under two CLIs leaves in doubt which one its session runs.
+    if (check.cliChanged) {
+      if (origin.kind === "live") await observation.stopped(seen.provider, check.cliChanged.to);
+      return;
+    }
     if (check.auth === "api") {
       // Only this provider's reservation still waiting is canceled; a continue already sent was
       // reported. The session stays open, so its capture stays too: its next stop must find the
@@ -217,7 +254,7 @@ export function createResumer(options: {
       const request: Exclude<Retire, { kind: "turnSent" }> = admitted.seen
         ? { kind: "api", provider: seen.provider, seen: admitted.seen }
         : { kind: "api", provider: seen.provider };
-      await rows.retire(agent.id, request, { ...API_ROUTE, title: titleOf(agent) }, admitted.guard);
+      await rows.retire(agent.id, request, { ...API_ROUTE, title: titleOf(agent) }, () => admitted.guard() && trustKept());
       return;
     }
     if (!isProviderOn(agent.provider, settings)) return;
@@ -229,14 +266,24 @@ export function createResumer(options: {
     if (!admitted) return;
     const resetAt = admitted.confirmed ? admitted.confirmed.resetAt : stated;
     if (stated && !resetAt) return;
-    // A gateway's route is known only for a stop seen in the session it happened in, not one a scan finds.
-    const bound = !check.gateway || (origin.kind === "live" && observation.saw(seen.provider));
-    const plan: Plan = resetAt ? { kind: "reset", resetAt } : planFor(check, at);
+    const bound = !onGateway(check) || observed;
+    // Its opening may have been read since the check, and a restart needs what it said.
+    const { launch } = observation.route(seen.provider, previous);
+    // A verified gateway is the one the session opened on.
+    const gatewayUrl = bound && onGateway(check) && check.identity ? routeUrl(launch?.route) : undefined;
+    // Decided as the row is written, since trust can still change while that waits. Trust that changed
+    // since the check leaves only a stop on a gateway known to be still trusted, without the usage
+    // read before the change; its delivery reads that again.
+    const plan = (): Plan | null => {
+      const kept = !onGateway(check) || trustKept();
+      if (!kept && (!gatewayUrl || trust.removed({ provider: seen.provider, cli: source, gatewayUrl }))) return null;
+      return resetAt ? { kind: "reset", resetAt } : planFor(kept ? check : { auth: check.auth, status: "unknown" }, at);
+    };
     const stop = {
       id: randomUUID(),
       agentId: agent.id, provider: seen.provider, plan, at: overload ? observedAt : at, baseline: admitted.baseline,
-      stoppedAt: observedAt.toISOString(), identity: bound ? check.identity : undefined, gateway: !!check.gateway,
-      model: subscriptionModel(agent), launch, background,
+      stoppedAt: observedAt.toISOString(), cli: source, identity: bound ? check.identity : undefined, gateway: onGateway(check),
+      gatewayUrl, model: subscriptionModel(agent), launch, background,
     };
     const written = await rows.plan(
       stop,
@@ -267,7 +314,12 @@ export function createResumer(options: {
   /** Sends a stop to the scheduler for a live turn after reading the provider settings and CLI. */
   async function considerLiveStop(api: ResumerApi, offer: LiveStopOpportunity): Promise<void> {
     const settings = await readSettings();
-    const source = settings && (await resumableSource(api, offer.agent.provider, settings));
+    if (!settings) return;
+    const source = await resumableSource(api, offer.agent.provider, settings);
+    if (source === undefined) return;
+    // Noted before anything else is read, so a send in progress sees at once a stop that contradicts
+    // its route. A provider that names no supported CLI can contradict it too, though nothing is planned.
+    if (offer.agent.provider === offer.stop.provider) void offer.session.stopped(offer.stop.provider, source);
     if (!source) return;
     await schedule(api, offer.agent, source, offer.stop, { kind: "live", offer });
   }
@@ -328,12 +380,14 @@ export function createResumer(options: {
 
   /** An archived agent's reservation goes with it; a continue already sent is cleared quietly. */
   async function forget(agentId: string): Promise<void> {
-    sessions.forgotten(agentId);
+    const forgotten = sessions.forgotten(agentId);
     await rows.retire(agentId, { kind: "archived" }, canceled("archived", "agent was archived"));
+    await forgotten;
   }
 
   /** Sends the continue now if the agent and its usage allow it, for the reservation and time the screen showed. */
   async function resumeNow(api: ResumerApi, agentId: string, pin: Required<Pin>): Promise<ResumeNowResult> {
+    await ready();
     const job = (await rows.list()).find((entry) => entry.agentId === agentId) ?? null;
     const state = pinned(job, pin);
     if (!job || state !== "pending") return { result: state === "pending" ? "changed" : state };
@@ -345,7 +399,10 @@ export function createResumer(options: {
     const api = paseo;
     if (!api || ticking) return;
     ticking = true;
+    void sessions.saveAgain();
+    void rows.rerouteAgain();
     try {
+      await ready();
       const at = now();
       for (const job of await rows.list()) {
         if (job.state !== "pending" || Date.parse(job.dueAt) > at.getTime()) continue;
@@ -394,21 +451,40 @@ export function createResumer(options: {
     return recover().then(() => step("rescan", () => scan(api)));
   }
 
-  let recovering: Promise<void> | null = null;
+  /** Shares one run among its callers until it succeeded, and keeps that; after a failure the next caller runs it again. */
+  function untilDone<T>(run: () => Promise<T>): () => Promise<T> {
+    let running: Promise<T> | null = null;
+    return () => running ??= run().catch((error) => {
+      running = null;
+      throw error;
+    });
+  }
 
   /**
-   * A job left mid-send by a crash may already have been delivered, so it is dropped. Both scans
-   * wait for it: a send still stored as `sending` would hide a missed stop.
+   * Reads what was saved before this start and hands each job's evidence to its session, so it
+   * outlives the job in one that stays open. Resolves with the sends that first read found cut off.
    */
-  function recover(): Promise<void> {
-    const failed = (error: unknown) => console.error("[usage-auto-resume] could not drop interrupted continues", String(error));
-    return recovering ??= rows.list().then(async (jobs) => {
-      for (const job of jobs) {
-        if (job.state !== "sending") continue;
-        await rows.retire(job.agentId, { kind: "interrupted", id: job.id, claimId: job.claimId }, { outcome: "interrupted" }).catch(failed);
-      }
-    }).catch(failed);
-  }
+  const recall = untilDone(async () => {
+    const jobs = await rows.list();
+    for (const job of jobs) sessions.recalled(job);
+    return jobs.filter((job) => job.state === "sending");
+  });
+
+  const dropFailed = (error: unknown) => console.error("[usage-auto-resume] could not drop interrupted continues", String(error));
+  /**
+   * Resolves once the saved jobs were recalled and the continues cut off by the last stop, which may
+   * already have been delivered, were dropped. Nothing is claimed before it, so the sends that first
+   * read found are all cut-off ones, and none of this start is ever dropped. Rejects while the jobs
+   * cannot be read. Scans need it too: a send still stored as `sending` would hide a missed stop.
+   */
+  const ready = untilDone(async () => {
+    for (const job of await recall()) {
+      await rows.retire(job.agentId, { kind: "interrupted", id: job.id, claimId: job.claimId }, { outcome: "interrupted" }).catch(dropFailed);
+    }
+  });
+
+  /** `ready` for a start or a hook, which goes on without it: whatever needs it tries again. */
+  const recover = (): Promise<void> => ready().catch(dropFailed);
 
   return {
     rememberSession,

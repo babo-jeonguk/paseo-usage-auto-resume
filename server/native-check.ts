@@ -4,6 +4,16 @@ import { throwIfConnectionClosed } from "./connection";
 import { record, timedRead } from "./usage-read";
 
 export type CheckMode = "identity" | "usage";
+/** What a check is for, which decides how far it may go with a trusted gateway. A check without one stands alone. */
+export type GatewayContext = {
+  /** Whether the trust and the session the check began with still hold, asked right before a gateway's usage is. */
+  holds: () => boolean;
+} & (
+  /** Scheduling a stop: `observed` when it was seen live in a session seen opening on its provider. */
+  | { for: "planning"; observed: boolean }
+  /** Delivering a reservation bound to `identity`, undefined when its stop verified no account or route. */
+  | { for: "delivery"; identity: string | undefined }
+);
 export type NativeRequest = {
   binary: string;
   options: { cwd: string; env: NodeJS.ProcessEnv };
@@ -12,10 +22,13 @@ export type NativeRequest = {
   mode: CheckMode;
   /** Gateway base URLs the user trusts for this agent's provider. */
   trusted: readonly string[];
-  /** Fingerprint of the base URL in effect when the agent's Claude session opened, when that was seen. */
+  /** What the agent's session opened on, as its launch recorded it. */
   openedRoute?: string;
+  /** Which route the session runs on is unknown, so only a new session can prove one. */
+  uncertain?: boolean;
   /** Fingerprint of the base URL a Claude session brought itself, which `env` may only mark as present. */
   ownUrl?: string;
+  gatewayContext?: GatewayContext;
 };
 export type NativeCheck = (request: NativeRequest) => Promise<SubscriptionCheck>;
 
