@@ -3,11 +3,11 @@ import { continuePrompt } from "../shared/prompt";
 import { isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways, type UsageSource } from "../shared/settings";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, CLI_CHANGED, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { isConnectionClosed } from "./connection";
-import { trustRemoved, type TrustRevisions } from "./gateway-trust";
+import { trustRemoved, type ObservedSettings, type TrustRevisions } from "./gateway-trust";
 import type { GatewayContext } from "./native-check";
 import { titleOf, type PaseoAgent, type ResumerApi } from "./paseo-types";
 import { cliFor } from "./provider-config";
-import { autoDelay, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
+import { autoDelay, onGateway, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
 import { agentOrThrow, paseoResumeReads } from "./resume-reads";
 import type { AssessedRoute, AtWrite, SessionFreshness, SessionRoute } from "./session-freshness";
 import type { StoredReservations } from "./stored-reservations";
@@ -60,7 +60,7 @@ function routeCancellation(job: ResumeJob, check: SubscriptionCheck, settings: P
  * is not saved on it, so a gateway seen later is never taken for the original route.
  */
 const unprovenGateway = (job: ResumeJob, check: SubscriptionCheck): boolean =>
-  check.gateway !== undefined && (!job.identity || check.identity !== job.identity);
+  onGateway(check) && (!job.identity || check.identity !== job.identity);
 
 /**
  * The account and usage check: a changed CLI or API billing cancels ahead of a changed account, which cancels
@@ -96,7 +96,8 @@ export function createReservationDelivery(deps: {
   inspect: InspectSubscription;
   isBackground: (api: ResumerApi, agent: PaseoAgent) => Promise<boolean>;
 }): ReservationDelivery {
-  const { rows, sessions, trust, readSettings, readResumeSettings, inspect, isBackground } = deps;
+  const { rows, sessions, trust, readResumeSettings, inspect, isBackground } = deps;
+  const observeSettings = () => trust.read(deps.readSettings);
   /** The Labs overload switch; null while it cannot be read. */
   const overloadRetry = async () => (await readResumeSettings())?.overloadRetry ?? null;
   /**
@@ -134,11 +135,11 @@ export function createReservationDelivery(deps: {
     };
     // Unreadable settings wait, a provider turned off cancels, and otherwise the settings go on
     // for the checks that need them.
-    const providerGate = async (title: string | null): Promise<ProviderSettings | AutoResult> => {
-      const settings = await readSettings();
-      if (!settings) return { result: "unavailable" };
-      if (!isProviderOn(job.provider, settings)) return cancel({ ...providerOff(job.provider), title });
-      return settings;
+    const providerGate = async (title: string | null): Promise<ObservedSettings | AutoResult> => {
+      const read = await observeSettings();
+      if (!read) return { result: "unavailable" };
+      if (!isProviderOn(job.provider, read.settings)) return cancel({ ...providerOff(job.provider), title });
+      return read;
     };
     const liveCheck = async (
       agent: PaseoAgent | null,
@@ -172,9 +173,10 @@ export function createReservationDelivery(deps: {
     // First pass: the switches before the agent, then the live agent before any account read.
     const labs = await labsGate(null);
     if (labs) return labs;
-    const settings = await providerGate(null);
-    if ("result" in settings) return settings;
-    const trustAtFirst = trust.pin(job.provider);
+    const first = await providerGate(null);
+    if ("result" in first) return first;
+    const { settings } = first;
+    const trustAtFirst = () => first.trustHolds(job.provider);
     // The CLI behind the job's provider: a provider whose CLI no longer resumes its agents cancels.
     const source = cliFor((await api.config.get()).config, job.provider);
     if (!source) return cancel(canceled("unsupported_cli", `${job.provider} no longer runs Claude, Codex, Antigravity, or OpenCode`));
@@ -196,20 +198,25 @@ export function createReservationDelivery(deps: {
     // An attempt that may no longer send: its unchanged pending row is canceled when its gateway's
     // trust is gone, and otherwise, or while the settings cannot be read, left as it is.
     const withdraw = async (title: string | null): Promise<AutoResult> => {
-      const now = job.gatewayUrl ? await readSettings().catch(() => null) : null;
-      const decided = trust.pin(job.provider);
-      return now && trustRemoved(job, now)
-        ? cancel({ ...API_ROUTE, title }, () => observation.current() && decided()) : stale();
+      if (!job.gatewayUrl || !(await observeSettings().catch(() => trust.observe(null)))) return stale();
+      // Asked of the latest settings again inside the write, so trust given back by then keeps the row.
+      const removed = () => trust.removed(job);
+      return removed() ? cancel({ ...API_ROUTE, title }, () => observation.current() && removed()) : stale();
+    };
+    // Cancels for what a check found, unless trust changed before the write: only its removal counts then.
+    const cancelChecked = async (outcome: Cancellation, trustHolds: AtWrite): Promise<AutoResult> => {
+      const answer = await cancel(outcome, () => observation.current() && trustHolds());
+      return answer.result === "changed" ? withdraw(outcome.title ?? null) : answer;
     };
     // What the check says of a gateway, or of leaving one, counts only with the trust it began with.
     // A changed CLI is decided without it.
-    const checkHolds = () => !!check.cliChanged || !(check.gateway || job.gatewayUrl) || trustAtFirst();
+    const checkHolds = () => !!check.cliChanged || !(onGateway(check) || job.gatewayUrl) || trustAtFirst();
     const usage = decideUsage(job, mode, at, check, settings);
     if ((usage.kind !== "go" || !checkHolds()) && !(await earlySessionValid())) return stale();
     if (!checkHolds()) return withdraw(title);
     const holdable = () => observation.current() && checkHolds();
     if (usage.kind === "cancel") {
-      return cancel({ ...usage.outcome, title }, () => observation.current() && trustAtFirst());
+      return cancelChecked({ ...usage.outcome, title }, trustAtFirst);
     }
     if (usage.kind === "keep") {
       // Blocked, it keeps its time and switch, but the account and the session that verified it are still saved.
@@ -238,38 +245,38 @@ export function createReservationDelivery(deps: {
     // background flag, and Labs last, so a switch turned off during any of them is seen.
     const latestAgent = agentOrThrow(await paseoResumeReads(api).agent(job.agentId));
     const latestTitle = (latestAgent && titleOf(latestAgent)) ?? title;
-    const currentSettings = await providerGate(latestTitle);
-    if ("result" in currentSettings) return currentSettings;
-    const trustKept = trust.pin(job.provider);
-    const rechecked = await liveCheck(latestAgent, currentSettings, source, latestTitle);
+    const latestRead = await providerGate(latestTitle);
+    if ("result" in latestRead) return latestRead;
+    const trustKept = () => latestRead.trustHolds(job.provider);
+    const rechecked = await liveCheck(latestAgent, latestRead.settings, source, latestTitle);
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
     // A gateway's trust and route can change without a session event, so both are checked against the
     // settings just read.
-    if (check.gateway) {
-      const latest = await inspect(api, rechecked, source, at, session, "identity", currentSettings.trustedGateways);
+    if (onGateway(check)) {
+      const latest = await inspect(api, rechecked, source, at, session, "identity", latestRead.settings.trustedGateways);
       if (!observation.current()) return stale();
       // That check takes seconds too, so whatever it found is decided with the trust there is now.
       // Trust that changed without losing this gateway, even back again, leaves the reservation for
       // the next attempt.
       const confirmed = await providerGate(latestTitle);
       if ("result" in confirmed) return confirmed;
-      if (!trustKept() && !trustRemoved(job, confirmed)) return stale();
-      const decided = trust.pin(job.provider);
-      const outcome = routeCancellation(job, latest, confirmed);
+      if (!trustKept() && !trustRemoved(job, confirmed.settings)) return withdraw(latestTitle);
+      const decided = () => confirmed.trustHolds(job.provider);
+      const outcome = routeCancellation(job, latest, confirmed.settings);
       if (outcome) {
         if (!(await earlySessionValid())) return stale();
         // The agent read takes time as well: an outcome decided with older trust is not applied.
         if (!decided()) return withdraw(latestTitle);
-        return cancel({ ...outcome, title: latestTitle }, () => observation.current() && decided());
+        return cancelChecked({ ...outcome, title: latestTitle }, decided);
       }
       if (latest.identity !== job.identity) return manual ? { result: "unverified", waiting: "auth" } : { result: "postponed" };
     }
     // The one permission to send, read in the claim's write and again right before the send: the
     // session, the evidence its route rests on, and its gateway's trust are all as they were checked.
     const sameSession = observation.against(latestAgent);
-    const authorized = () => sameSession() && session.holds() && (!check.gateway || trustKept());
+    const authorized = () => sameSession() && session.holds() && (!onGateway(check) || trustKept());
     // Claim before sending so a crash mid-send, or a tick and Resume now at once, never delivers
     // a second continue. The current row decides: the job may have been turned off while the
     // agent was being checked, which only stops the tick.
@@ -282,7 +289,7 @@ export function createReservationDelivery(deps: {
     // failure here must not leave the claim behind, so it falls back to the built-in prompt.
     const custom = (await readResumeSettings())?.continuePrompt ?? null;
     // Read last, so trust removed while the claim was written or the prompt read is seen.
-    if (check.gateway) await readSettings().catch(() => trust.observe(null));
+    if (onGateway(check)) await observeSettings().catch(() => trust.observe(null));
     if (!authorized()) {
       // The session was replaced, its route came into doubt, or a gateway's trust changed or became
       // unreadable, since the claim: restore the exact pending row only while it is still this claim, never a newer or

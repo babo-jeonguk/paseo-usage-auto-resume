@@ -20,7 +20,7 @@ import { readCodexConfig } from "./codex-usage";
 import type { GatewayContext } from "./native-check";
 import { openedClaudeRoute, openedCodexRoute, type CodexConfigReader } from "./trusted-gateway";
 import { routeUrl, UNREAD_ROUTE } from "./session-launch";
-import { planFor, unknownCheck } from "./quota";
+import { onGateway, planFor, unknownCheck } from "./quota";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
@@ -87,11 +87,10 @@ export function createResumer(options: {
   const history: HistoryStore = options.history ?? { list: async () => [], append: async () => {} };
   const now = options.now ?? (() => new Date());
   const trust = createTrustRevisions();
-  const readSettings = async (): Promise<ProviderSettings | null> => {
-    const settings = await (options.readSettings?.() ?? DEFAULT_PROVIDER_SETTINGS);
-    trust.observe(settings);
-    return settings;
-  };
+  const readHostSettings = (): Promise<ProviderSettings | null> => options.readSettings?.() ?? Promise.resolve(DEFAULT_PROVIDER_SETTINGS);
+  /** The settings with the trust they were read with, for whatever a gateway's trust decides. */
+  const observeSettings = () => trust.read(readHostSettings);
+  const readSettings = async (): Promise<ProviderSettings | null> => (await observeSettings())?.settings ?? null;
   const readResumeSettings = async (): Promise<ResumeSettings | null> => {
     try { return await (options.readResumeSettings?.() ?? DEFAULT_RESUME_SETTINGS); }
     catch { return null; }
@@ -129,7 +128,7 @@ export function createResumer(options: {
     });
   }
 
-  const delivery = createReservationDelivery({ rows, sessions, trust, readSettings, readResumeSettings, inspect, isBackground });
+  const delivery = createReservationDelivery({ rows, sessions, trust, readSettings: readHostSettings, readResumeSettings, inspect, isBackground });
   const liveTurns = createLiveTurns({ rows, sessions, now, overloadRetry, consider: considerLiveStop });
   const lists = createReservationLists({ rows, history, isBackground });
 
@@ -232,10 +231,11 @@ export function createResumer(options: {
     // A gateway's route is known only for a stop seen in the session it happened in, not one a scan finds.
     const observed = origin.kind === "live" && observation.saw(seen.provider);
     const at = now();
-    const settings = await readSettings();
+    const read = await observeSettings();
     // Without the settings a trusted gateway looks like API billing, which would cancel its reservation.
-    if (!settings) return;
-    const trustKept = trust.pin(seen.provider);
+    if (!read) return;
+    const { settings } = read;
+    const trustKept = () => read.trustHolds(seen.provider);
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
     const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage", settings.trustedGateways,
       { for: "planning", observed, holds: () => trustKept() && session.holds() });
@@ -266,23 +266,23 @@ export function createResumer(options: {
     if (!admitted) return;
     const resetAt = admitted.confirmed ? admitted.confirmed.resetAt : stated;
     if (stated && !resetAt) return;
-    const bound = !check.gateway || observed;
+    const bound = !onGateway(check) || observed;
     // Its opening may have been read since the check, and a restart needs what it said.
     const { launch } = observation.route(seen.provider, previous);
     // A verified gateway is the one the session opened on.
-    const gatewayUrl = bound && check.gateway && check.identity ? routeUrl(launch?.route) : undefined;
+    const gatewayUrl = bound && onGateway(check) && check.identity ? routeUrl(launch?.route) : undefined;
     // Decided as the row is written, since trust can still change while that waits. Trust that changed
     // since the check leaves only a stop on a gateway known to be still trusted, without the usage
     // read before the change; its delivery reads that again.
     const plan = (): Plan | null => {
-      const kept = !check.gateway || trustKept();
+      const kept = !onGateway(check) || trustKept();
       if (!kept && (!gatewayUrl || trust.removed({ provider: seen.provider, cli: source, gatewayUrl }))) return null;
       return resetAt ? { kind: "reset", resetAt } : planFor(kept ? check : { auth: check.auth, status: "unknown" }, at);
     };
     const stop = {
       id: randomUUID(),
       agentId: agent.id, provider: seen.provider, plan, at: overload ? observedAt : at, baseline: admitted.baseline,
-      stoppedAt: observedAt.toISOString(), cli: source, identity: bound ? check.identity : undefined, gateway: !!check.gateway,
+      stoppedAt: observedAt.toISOString(), cli: source, identity: bound ? check.identity : undefined, gateway: onGateway(check),
       gatewayUrl, model: subscriptionModel(agent), launch, background,
     };
     const written = await rows.plan(

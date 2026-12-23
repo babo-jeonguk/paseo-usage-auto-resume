@@ -19,11 +19,15 @@ export interface SubscriptionCheck {
    * equals it only when nothing leaves the session's route in doubt. A Claude session must have
    * opened on that route. A Codex one must too when its opening was read, which is done only for a
    * provider that trusts a Codex gateway; without that reading it is the route read at the stop.
+   * Null for a gateway whose model is not known, which has no identity but is still no login.
    */
-  gateway?: string;
+  gateway?: string | null;
   /** The provider now runs `to`, or null for no supported CLI, rather than the one asked about, so nothing else was read. */
   cliChanged?: { to: UsageSource | null };
 }
+
+/** Whether the check found the session's route to be a gateway, identified or not. */
+export const onGateway = (check: SubscriptionCheck): boolean => check.gateway !== undefined;
 
 export const unknownCheck = (): SubscriptionCheck => ({ auth: "unknown", status: "unknown" });
 

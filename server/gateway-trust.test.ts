@@ -22,7 +22,8 @@ test("trust is kept only while the provider's own entry stays exactly as it was"
   for (const [label, changes, kept] of cases) {
     const trust = createTrustRevisions();
     const read = await trust.read(async () => settings(start));
-    assert.ok(read?.trustHolds("codex"), "the first settings change nothing");
+    assert.ok(read);
+    assert.ok(read.trustHolds("codex"), "the first settings change nothing");
     for (const change of changes) trust.observe(change);
     assert.equal(read.trustHolds("codex"), kept, label);
     assert.ok((await trust.read(async () => settings(start)))?.trustHolds("codex"), "a later attempt starts over");

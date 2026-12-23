@@ -151,7 +151,7 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
     if (providerName === "openai" && (string(resolved.openai_base_url) || string(configured.base_url))) return apiCheck();
     const gateway = trustedMatch(trusted, string(configured.base_url));
     if (gateway) {
-      if (!model) return unknownCheck();
+      if (!model) return { ...unknownCheck(), gateway: null };
       const identity = trustedGatewayIdentity("codex", gateway, model, providerName);
       // A launch without a route, such as one saved before it was read, leaves the stop's own reading to decide.
       const { check, readsUsage } = gatewayCheck(identity, !openedRoute || openedRoute === codexRoute(resolved), request);
@@ -181,7 +181,7 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
     if (provider.env_key || provider.experimental_bearer_token || provider.auth || provider.base_url ||
       provider.requires_openai_auth === false) return apiCheck();
     // The login configured now is not what a session opened on a gateway runs on, and may not be when that is unknown.
-    if (gatewayRoute(openedRoute)) return { ...unknownCheck(), ...(model ? { gateway: trustedGatewayIdentity("codex", null, model) } : {}) };
+    if (gatewayRoute(openedRoute)) return { ...unknownCheck(), gateway: model ? trustedGatewayIdentity("codex", null, model) : null };
     if (uncertain) return unknownCheck();
     if (method !== "chatgpt") {
       // An access token's quota is read by Codex itself, which attaches the credential.

@@ -66,7 +66,7 @@ async function claudeGateway(request: NativeRequest): Promise<SubscriptionCheck 
   if (!route && !openedRoute) return null;
   const known = (fingerprint: string | undefined) => trusted.find((entry) => routeFingerprint(entry) === fingerprint);
   if ((route && !known(route)) || (openedRoute && !known(openedRoute))) return apiCheck();
-  if (!model) return unknownCheck();
+  if (!model) return { ...unknownCheck(), gateway: null };
   return gatewayCheck(trustedGatewayIdentity("claude", known(route) ?? null, model), route === openedRoute, request).check;
 }
 
