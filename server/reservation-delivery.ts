@@ -4,6 +4,7 @@ import { isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedG
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, CLI_CHANGED, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { isConnectionClosed } from "./connection";
 import { trustRemoved, type TrustRevisions } from "./gateway-trust";
+import type { StopBinding } from "./native-check";
 import { titleOf, type PaseoAgent, type ResumerApi } from "./paseo-types";
 import { cliFor } from "./provider-config";
 import { autoDelay, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
@@ -26,6 +27,7 @@ type InspectSubscription = (
   route: SessionRoute,
   mode?: "identity" | "usage",
   trustedGateways?: TrustedGateways,
+  binding?: StopBinding,
 ) => Promise<SubscriptionCheck>;
 
 type UsageDecision =
@@ -188,7 +190,7 @@ export function createReservationDelivery(deps: {
     const earlySessionValid = () => observation.beforeEarlyResult(job.provider, () => paseoResumeReads(api).agent(job.agentId));
     const session = await observation.settledRoute(job.provider, job, source);
     if (!observation.current()) return stale();
-    const check = await inspect(api, agent, source, at, session, undefined, settings.trustedGateways);
+    const check = await inspect(api, agent, source, at, session, undefined, settings.trustedGateways, { identity: job.identity });
     if (!observation.current()) return stale();
     const usage = decideUsage(job, mode, at, check, settings);
     if (usage.kind === "cancel") {

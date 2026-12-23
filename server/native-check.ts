@@ -4,6 +4,11 @@ import { throwIfConnectionClosed } from "./connection";
 import { record, timedRead } from "./usage-read";
 
 export type CheckMode = "identity" | "usage";
+/**
+ * What a reservation's stop was bound to, for a check that delivers it. Without an `identity` the
+ * stop verified no account or route, which is not the same as a check that delivers nothing and has no binding.
+ */
+export type StopBinding = { identity: string | undefined };
 export type NativeRequest = {
   binary: string;
   options: { cwd: string; env: NodeJS.ProcessEnv };
@@ -18,6 +23,8 @@ export type NativeRequest = {
   uncertain?: boolean;
   /** Fingerprint of the base URL a Claude session brought itself, which `env` may only mark as present. */
   ownUrl?: string;
+  /** Set only when delivering a reservation: a gateway other than its own is not asked for usage. */
+  binding?: StopBinding;
 };
 export type NativeCheck = (request: NativeRequest) => Promise<SubscriptionCheck>;
 

@@ -17,6 +17,7 @@ import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type 
 import { cliFor } from "./provider-config";
 import { createTrustRevisions } from "./gateway-trust";
 import { readCodexConfig } from "./codex-usage";
+import type { StopBinding } from "./native-check";
 import { openedClaudeRoute, openedCodexRoute, type CodexConfigReader } from "./trusted-gateway";
 import { routeUrl, UNREAD_ROUTE } from "./session-launch";
 import { planFor, unknownCheck } from "./quota";
@@ -104,8 +105,8 @@ export function createResumer(options: {
   let ticking = false;
   const sessions = createSessionFreshness(options.store.conflicts, rows.reroute);
   const readSubscription = options.readSubscription ?? createSubscriptionReader();
-  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens, uncertain }: SessionRoute, mode?: "identity" | "usage", trustedGateways?: TrustedGateways) => {
-    try { return await readSubscription(api, agent, source, at, uncertain ? { ...(launch ?? { env: {}, authEnv: {} }), uncertain } : launch, mode, tokens, trustedGateways); }
+  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens, uncertain }: SessionRoute, mode?: "identity" | "usage", trustedGateways?: TrustedGateways, binding?: StopBinding) => {
+    try { return await readSubscription(api, agent, source, at, uncertain ? { ...(launch ?? { env: {}, authEnv: {} }), uncertain } : launch, mode, tokens, trustedGateways, binding); }
     catch (error) {
       // An unreadable account is that check's fallback; a closed connection says nothing about it.
       throwIfConnectionClosed(error);

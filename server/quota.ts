@@ -15,7 +15,7 @@ export interface SubscriptionCheck {
   identity?: string;
   windows?: QuotaWindow[];
   /**
-   * Set for an opted-in gateway: the identity of the route a continue would take now. `identity`
+   * Set for an opted-in gateway: the identity of the configured route this check sees. `identity`
    * equals it only when nothing leaves the session's route in doubt. A Claude session must have
    * opened on that route. A Codex one must too when its opening was read, which is done only for a
    * provider that trusts a Codex gateway; without that reading it is the route read at the stop.

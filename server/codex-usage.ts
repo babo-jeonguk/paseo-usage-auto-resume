@@ -138,7 +138,7 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
   const { json } = nativeHttp(deps.fetch ?? fetch);
 
   const checkCodex: NativeCheck = async (request) => {
-    const { binary, options, model, mode, trusted, openedRoute, uncertain } = request;
+    const { binary, options, model, mode, trusted, openedRoute, uncertain, binding } = request;
     const env = options.env;
     // Codex's app-server reports the credential it uses; only the base URL is invisible to it.
     if (env.OPENAI_BASE_URL) return apiCheck();
@@ -155,7 +155,9 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
       const identity = trustedGatewayIdentity("codex", gateway, model, providerName);
       // A launch without a route, such as one saved before it was read, leaves the stop's own reading to decide.
       if (uncertain || (openedRoute && openedRoute !== codexRoute(resolved))) return { ...unknownCheck(), gateway: identity };
-      if (mode === "identity") return { auth: "subscription", status: "unknown", identity, gateway: identity };
+      // Usage is asked with the gateway's key, so never of one the reservation being delivered is not bound to.
+      const elsewhere = binding !== undefined && binding.identity !== identity;
+      if (mode === "identity" || elsewhere) return { auth: "subscription", status: "unknown", identity, gateway: identity };
       const usageUrl = codexLbUsageUrl(gateway);
       const envKey = string(configured.env_key);
       const key = envKey ? string(env[envKey]) : undefined;

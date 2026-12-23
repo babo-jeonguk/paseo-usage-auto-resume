@@ -6790,11 +6790,11 @@ for (const mode of ["auto", "manual"] as const) {
 }
 
 for (const mode of ["auto", "manual"] as const) {
-  for (const changed of [true, false]) {
-    test(`codex-lb usage is read only for the stop's bound route (changed ${changed}, ${mode})`, async () => {
+  for (const route of ["same", "changed", "unbound"] as const) {
+    test(`codex-lb usage is read only for the stop's bound route (${route}, ${mode})`, async () => {
       const a = "https://a.example/backend-api/codex";
       const b = "https://b.example/backend-api/codex";
-      let url = a;
+      let url = route === "unbound" ? b : a;
       const config = () => ({ model_provider: "pool", model_providers: { pool: { base_url: url, env_key: "POOL_KEY" } } });
       const requests: string[] = [];
       const readSubscription = createSubscriptionReader({
@@ -6812,15 +6812,19 @@ for (const mode of ["auto", "manual"] as const) {
       Object.assign(world.api, { config: { get: async () => ({ config: { providers: { codex: { env } } } }) } });
       const open = () => world.resumer.rememberSession({ ...codexOpen, cwd: dir, reason: "resume", env: { OPENAI_BASE_URL: "" } }, world.api);
       await open();
+      url = a;
       await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
-      assert.ok((await store.list())[0]?.identity);
+      const [job] = await store.list();
+      assert.ok(job);
+      assert.equal(Boolean(job.identity), route !== "unbound");
       assert.deepEqual(requests, []);
-      if (changed) url = b;
+      if (route === "changed") url = b;
       await open();
       await deliver(world, mode);
-      assert.equal(world.sent.length, changed ? 0 : 1);
-      if (changed) assert.equal((await history.list())[0]?.reason, "account_changed");
-      assert.deepEqual(requests, changed ? [] : ["https://a.example/v1/usage"]);
+      assert.equal(world.sent.length, route === "same" ? 1 : 0);
+      if (route === "changed") assert.equal((await history.list())[0]?.reason, "account_changed");
+      if (route === "unbound") assert.deepEqual((await store.list()).map(row => row.identity), [undefined]);
+      assert.deepEqual(requests, route === "same" ? ["https://a.example/v1/usage"] : []);
     });
   }
 }
