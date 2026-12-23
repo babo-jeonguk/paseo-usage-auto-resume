@@ -1,6 +1,6 @@
 import { subscriptionModel, type PaseoAgent, type PaseoApi } from "./paseo-types";
 import { trustedUrls, type TrustedGateways, type UsageSource } from "../shared/settings";
-import { providerLaunch } from "./provider-config";
+import { cliFor, providerLaunch } from "./provider-config";
 import { createOpenCodeUsageReader } from "./opencode-usage";
 import { unknownCheck, type SubscriptionCheck } from "./quota";
 import { throwIfConnectionClosed } from "./connection";
@@ -23,6 +23,8 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
   return async (api, agent, source, at, launch, mode = "usage", tokens, trustedGateways) => {
     try {
       const { config } = await api.config.get();
+      // The caller's source came from an earlier config read; this one decides the launch and the probe.
+      if (cliFor(config, agent.provider) !== source) return { ...unknownCheck(), cliChanged: true };
       const runtime = providerLaunch(config, agent.provider);
       // A missed session-open hook (a session opened before this plugin loaded) leaves the daemon
       // and provider environment, as v1.2.0 used; only values other session-open hooks add are unseen.

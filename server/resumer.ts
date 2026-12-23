@@ -208,6 +208,8 @@ export function createResumer(options: {
     if (!settings) return;
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
     const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage", settings.trustedGateways);
+    // The stop belongs to the CLI it happened on, which the provider no longer runs.
+    if (check.cliChanged) return;
     if (check.auth === "api") {
       // Only this provider's reservation still waiting is canceled; a continue already sent was
       // reported. The session stays open, so its capture stays too: its next stop must find the

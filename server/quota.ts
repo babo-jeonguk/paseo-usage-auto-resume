@@ -18,6 +18,8 @@ export interface SubscriptionCheck {
    * equals it only when a Claude session opened on that route; Codex's is first read at the stop.
    */
   gateway?: string;
+  /** The provider now runs another CLI than the one asked about, so nothing else was read. */
+  cliChanged?: true;
 }
 
 export const unknownCheck = (): SubscriptionCheck => ({ auth: "unknown", status: "unknown" });

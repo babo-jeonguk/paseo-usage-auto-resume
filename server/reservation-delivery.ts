@@ -1,7 +1,7 @@
 import type { ResumeNowResult, Waiting } from "../shared/rpc";
 import { continuePrompt } from "../shared/prompt";
 import { isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways, type UsageSource } from "../shared/settings";
-import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
+import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, CLI_CHANGED, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { isConnectionClosed } from "./connection";
 import type { TrustRevisions } from "./gateway-trust";
 import { titleOf, type PaseoAgent, type ResumerApi } from "./paseo-types";
@@ -42,8 +42,9 @@ interface ReservationDelivery {
 
 // The account and usage decision, kept separate from the reads that feed it.
 
-/** API billing cancels, and so does a route or account other than the one the reservation is bound to. */
+/** A changed CLI or API billing cancels, and so does a route or account other than the one the reservation is bound to. */
 function routeCancellation(job: ResumeJob, check: SubscriptionCheck): Cancellation | null {
+  if (check.cliChanged) return CLI_CHANGED;
   if (check.auth === "api") return API_ROUTE;
   const route = check.gateway ?? check.identity;
   return job.identity && route && job.identity !== route ? ACCOUNT_CHANGED : null;
@@ -58,7 +59,7 @@ const unprovenGateway = (job: ResumeJob, check: SubscriptionCheck): boolean =>
   check.gateway !== undefined && (!job.identity || check.identity !== job.identity);
 
 /**
- * The account and usage check: API billing cancels ahead of a changed account, which cancels
+ * The account and usage check: a changed CLI or API billing cancels ahead of a changed account, which cancels
  * ahead of any usage hold. Resume now keeps a held reservation and reports why; the tick
  * postpones it to when it renews or can be checked again.
  */

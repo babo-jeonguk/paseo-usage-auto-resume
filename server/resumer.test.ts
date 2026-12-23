@@ -5788,3 +5788,35 @@ test("trust removed while the last route check runs stops the continue, even whe
     assert.equal((await recorded()).at(-1), again ? "a1 continued" : "a1 canceled/api_route");
   }
 });
+
+for (const mode of ["auto", "manual"] as const) {
+  test(`a restored gateway reservation checks the provider CLI again before sending (${mode})`, async () => {
+    const provider = "team";
+    const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { team: { cli: "claude", urls: [GATEWAY_A] } } };
+    const agents = { a1: { provider, cwd: dir, model: "claude-opus-4-6" } };
+    const read = createSubscriptionReader({ run: async () => { throw new Error("unexpected CLI probe"); } });
+    for (const change of [false, true]) {
+      clock = START;
+      await store.update("a1", () => null);
+      let source = "claude";
+      const config = { get: async () => ({ config: { providers: { team: { extends: source, env: { ANTHROPIC_BASE_URL: GATEWAY_A } } } } }) };
+      const first = await setup(agents, { readSettings: async () => settings, readSubscription: read });
+      Object.assign(first.api, { config });
+      await first.resumer.rememberSession({ ...codexOpen, provider, cwd: dir }, first.api);
+      await first.resumer.onTurnEnded(turnEnded("a1", provider, failed(CODEX_LIMIT)), first.api);
+      assert.ok((await store.list())[0]?.identity);
+      const world = await setup(agents, {
+        readSettings: async () => settings,
+        readSubscription: async (...args) => {
+          const result = await read(...args);
+          if (change) source = "codex";
+          return result;
+        },
+      });
+      Object.assign(world.api, { config });
+      await deliver(world, mode);
+      assert.equal(world.sent.length, change ? 0 : 1);
+      if (change) assert.equal((await recorded()).at(-1), mode === "auto" ? "a1 canceled/provider_changed" : "a1 canceled/provider_changed (manual)");
+    }
+  });
+}
