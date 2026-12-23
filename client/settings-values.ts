@@ -28,7 +28,8 @@ export const gatewayLimitReached = (trusted: readonly string[]): boolean => trus
 /**
  * The base URL a typed gateway would be saved as, or why it cannot be added; empty text is neither.
  * `suggested` is the address already offered above the field, and `editing` the one an edit started
- * from, which left as it is offers nothing and is no mistake.
+ * from, which left as it is offers nothing and is no mistake. Only a saved address being edited can
+ * become the suggested one: that replaces it, where a new entry would repeat the row above.
  */
 export function gatewayDraft(
   text: string, trusted: readonly string[], suggested: string | null = null, editing: string | null = null,
@@ -39,7 +40,8 @@ export function gatewayDraft(
   if (url === editing) return { url: null, problem: null };
   if (url.length > GATEWAY_URL_MAX_CHARS) return { url: null, problem: `Enter an address of at most ${GATEWAY_URL_MAX_CHARS} characters.` };
   if (trusted.includes(url)) return { url: null, problem: "This gateway is already trusted." };
-  return url === suggested ? { url: null, problem: "This gateway is already listed above." } : { url, problem: null };
+  const replacing = editing !== null && trusted.includes(editing);
+  return url === suggested && !replacing ? { url: null, problem: "This gateway is already listed above." } : { url, problem: null };
 }
 
 /** What Settings stores for the typed prompt: null, the built-in one, when it is empty or the same text. */

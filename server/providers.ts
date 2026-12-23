@@ -124,7 +124,8 @@ export async function discoverGateway(
     const env: NodeJS.ProcessEnv = { ...process.env, ...launch.env };
     const configured = cli === "codex" ? await codexBaseUrl(launch.command, env, readCodex)
       : claudeCloudSwitchedOn(env) ? undefined : env.ANTHROPIC_BASE_URL;
-    const url = normalizeGatewayUrl(configured ?? "");
+    // Even an empty query or fragment, which normalizing would drop, is not a base URL to suggest.
+    const url = configured && !/[?#]/.test(configured) ? normalizeGatewayUrl(configured) : null;
     return { url: url && url.length <= GATEWAY_URL_MAX_CHARS ? url : null };
   } catch (error) {
     // A suggestion that cannot be read is left out; a closed connection is not that provider's answer.

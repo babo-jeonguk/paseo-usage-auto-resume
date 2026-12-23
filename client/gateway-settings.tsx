@@ -34,6 +34,9 @@ function Action({ text, label = text, primary = false, disabled, onPress, colors
 type Edit = { from: string; replaces: boolean; text: string };
 /** What a confirmation is for: exactly this address, in place of exactly that saved one when there is one. */
 type Offer = { url: string; replaces: string | null };
+/** The suggested address can be offered on its own and as a replacement at once, so the address alone never decides. */
+const sameOffer = (left: Offer | null, right: Offer | null) =>
+  left !== null && right !== null && left.url === right.url && left.replaces === right.replaces;
 
 /**
  * One provider's gateways while its row is open: the address its own configuration names, then the
@@ -73,7 +76,7 @@ export function GatewaySettings({ hostId, provider, urls, saving, draft, onDraft
     ...(suggested !== null && !urls.includes(suggested) && !full ? [{ url: suggested, replaces: null }] : []),
     ...(typed !== null && (replaces !== null || !full) ? [{ url: typed, replaces }] : []),
   ];
-  const isOffered = (offer: Offer) => offers.some((entry) => entry.url === offer.url && entry.replaces === offer.replaces);
+  const isOffered = (offer: Offer) => offers.some((entry) => sameOffer(entry, offer));
   // An address edited, replaced or trusted elsewhere loses its confirmation for good, and so does an
   // edit whose saved address is no longer trusted.
   if (confirming !== null && !isOffered(confirming)) setConfirming(null);
@@ -119,7 +122,9 @@ export function GatewaySettings({ hostId, provider, urls, saving, draft, onDraft
   const address = (url: string, source?: string) => {
     const trusted = urls.includes(url);
     const editing = replaces === url;
-    const asking = !trusted && confirming?.url === url;
+    const asking = !trusted && sameOffer(confirming, { url, replaces: null });
+    // While an edit is putting this address in place of a saved one, the field alone offers it.
+    const offeredBelow = replaces !== null && typed === url;
     return (
       <View key={url} style={{ gap: 8 }}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
@@ -134,7 +139,7 @@ export function GatewaySettings({ hostId, provider, urls, saving, draft, onDraft
             </View>
             {source ? <Text style={mutedText(colors)}>{source}</Text> : null}
           </View>
-          {editing || asking ? null : (
+          {editing || asking || offeredBelow ? null : (
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
               {editButton(url, saving || (!trusted && full))}
               {trusted ? (
@@ -155,8 +160,8 @@ export function GatewaySettings({ hostId, provider, urls, saving, draft, onDraft
   };
   // The one address field: under the saved address being changed, else at the end of the list.
   const field = () => {
-    const offer = offers.find((entry) => entry.url === typed) ?? null;
-    const asking = offer !== null && confirming?.url === offer.url;
+    const offer = typed === null ? null : offers.find((entry) => sameOffer(entry, { url: typed, replaces })) ?? null;
+    const asking = sameOffer(confirming, offer);
     const ask = () => { if (offer !== null && !saving) setConfirming(offer); };
     return (
       <View style={{ gap: 10 }}>
