@@ -6817,18 +6817,17 @@ async function pooledCodex(limits: unknown[] = []) {
   const env = { OPENAI_BASE_URL: "", POOL_KEY: "fixture" };
   Object.assign(world.api, { config: { get: async () => ({ config: { providers: { codex: { env } } } }) } });
   const open = () => world.resumer.rememberSession({ ...codexOpen, cwd: dir, reason: "resume", env: { OPENAI_BASE_URL: "" } }, world.api);
-  const revokeAtSnapshot = (restore = false) => {
-    duringSnapshot = async () => {
-      const previous = settings;
-      settings = DEFAULT_PROVIDER_SETTINGS;
+  const revoke = async (restore = false) => {
+    const previous = settings;
+    settings = DEFAULT_PROVIDER_SETTINGS;
+    await world.resumer.reconcileProviders();
+    if (restore) {
+      settings = previous;
       await world.resumer.reconcileProviders();
-      if (restore) {
-        settings = previous;
-        await world.resumer.reconcileProviders();
-      }
-    };
+    }
   };
-  return { world, agent, requests, open, revokeAtSnapshot, select: (pool: "a" | "b") => { url = pool === "a" ? a : b; } };
+  const revokeAtSnapshot = (restore = false) => { duringSnapshot = () => revoke(restore); };
+  return { world, agent, requests, open, revoke, revokeAtSnapshot, select: (pool: "a" | "b") => { url = pool === "a" ? a : b; } };
 }
 
 for (const mode of ["auto", "manual"] as const) {
@@ -6935,5 +6934,35 @@ for (const mode of ["auto", "manual"] as const) {
     await deliver(world, mode);
     assert.deepEqual(requests, ["https://a.example/v1/usage"]);
     assert.equal(world.sent.length, 1);
+  });
+}
+
+for (const change of ["none", "restored", "removed", "restored with notice"] as const) {
+  test(`writing a gateway plan uses only quota that still has the original trust (${change})`, async () => {
+    const reset = "2026-10-06T12:00:00.000Z";
+    const { world, requests, open, revoke } = await pooledCodex([{
+      limit_type: "credits", limit_window: "5h", max_value: 450, current_value: 450, remaining_value: 0,
+      reset_at: reset, model_filter: null, source: "aggregate",
+    }]);
+    await open();
+    const notice = change === "restored with notice";
+    const update = store.update.bind(store);
+    let intercepted = false;
+    store.update = async (...args) => {
+      if (!intercepted && (notice || requests.length)) {
+        intercepted = true;
+        if (change !== "none") await revoke(change !== "removed");
+      }
+      return update(...args);
+    };
+    await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(notice ? CODEX_LIMIT : "You've hit your usage limit.")), world.api);
+    assert.ok(intercepted);
+    assert.equal(requests.length, notice ? 0 : 1);
+    const [job] = await store.list();
+    if (change === "removed") return assert.equal(job, undefined);
+    assert.ok(job?.identity);
+    if (notice) return assert.equal(job.dueAt, CODEX_DUE);
+    if (change === "none") return assert.equal(job.resetAt, reset);
+    assert.deepEqual([job.waiting, job.resetAt, job.dueAt], ["usage", null, new Date(START.getTime() + 15 * MINUTE).toISOString()]);
   });
 }
