@@ -6795,14 +6795,21 @@ async function pooledCodex(limits: unknown[] = []) {
   let url = a;
   const config = () => ({ model_provider: "pool", model_providers: { pool: { base_url: url, env_key: "POOL_KEY" } } });
   const requests: string[] = [];
+  let duringSnapshot: (() => Promise<void>) | undefined;
   const readSubscription = createSubscriptionReader({
-    codex: async () => ({ account: null, config: { config: config() } }),
+    codex: async () => {
+      const snapshot = { account: null, config: { config: config() } };
+      const run = duringSnapshot;
+      duringSnapshot = undefined;
+      await run?.();
+      return snapshot;
+    },
     fetch: async (request) => {
       requests.push(String(request));
       return new Response(JSON.stringify({ limits }));
     },
   });
-  const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { codex: { cli: "codex", urls: [a, b] } } };
+  let settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { codex: { cli: "codex", urls: [a, b] } } };
   const agent = { provider: "codex", cwd: dir, model: "gpt-5" };
   const world = await setup({ a1: agent }, {
     readSubscription, readSettings: async () => settings, readCodexConfig: async () => ({ config: config() }),
@@ -6810,7 +6817,13 @@ async function pooledCodex(limits: unknown[] = []) {
   const env = { OPENAI_BASE_URL: "", POOL_KEY: "fixture" };
   Object.assign(world.api, { config: { get: async () => ({ config: { providers: { codex: { env } } } }) } });
   const open = () => world.resumer.rememberSession({ ...codexOpen, cwd: dir, reason: "resume", env: { OPENAI_BASE_URL: "" } }, world.api);
-  return { world, agent, requests, open, select: (pool: "a" | "b") => { url = pool === "a" ? a : b; } };
+  const revokeAtSnapshot = () => {
+    duringSnapshot = async () => {
+      settings = DEFAULT_PROVIDER_SETTINGS;
+      await world.resumer.reconcileProviders();
+    };
+  };
+  return { world, agent, requests, open, revokeAtSnapshot, select: (pool: "a" | "b") => { url = pool === "a" ? a : b; } };
 }
 
 for (const mode of ["auto", "manual"] as const) {
@@ -6884,5 +6897,21 @@ for (const scan of [true, false]) {
     assert.ok(job);
     assert.equal(Boolean(job.identity), !scan);
     assert.equal(job.waiting, scan ? "auth" : undefined);
+  });
+}
+
+for (const phase of ["planning", "auto", "manual"] as const) {
+  test(`revoking trust during a Codex snapshot prevents the pooled request (${phase})`, async () => {
+    const { world, requests, open, revokeAtSnapshot } = await pooledCodex();
+    await open();
+    const stop = (message: string) => world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(message)), world.api);
+    if (phase !== "planning") await stop(CODEX_LIMIT);
+    revokeAtSnapshot();
+    if (phase === "planning") await stop("You've hit your usage limit.");
+    else await deliver(world, phase);
+    assert.deepEqual(requests, []);
+    assert.equal(world.sent.length, 0);
+    assert.deepEqual(await store.list(), []);
+    if (phase !== "planning") assert.equal((await history.list())[0]?.reason, "api_route");
   });
 }
