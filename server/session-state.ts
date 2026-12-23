@@ -24,7 +24,7 @@ export interface SessionState {
    */
   readonly opening: { readonly provider: string; readonly launch: LaunchContext; readonly seen: boolean; readonly reading: boolean } | null;
   /** The CLI refreshes and stops found each provider running. It reveals conflicts and proves nothing. */
-  readonly observed: Readonly<Record<string, UsageSource>>;
+  readonly observed: ReadonlyMap<string, UsageSource>;
   /** Refreshes read before the opening was, still to be compared with it. */
   readonly waiting: readonly Refreshed[];
   /** Readings not in yet. */
@@ -57,21 +57,21 @@ export type SessionEffect =
   | { kind: "saveRoute"; provider: string; launch: LaunchContext };
 
 export const unknownSession: SessionState = {
-  started: false, restored: false, latest: null, opening: null, observed: {}, waiting: [], pending: 0, conflict: false,
+  started: false, restored: false, latest: null, opening: null, observed: new Map(), waiting: [], pending: 0, conflict: false,
 };
 
 /** Notes a provider's CLI; one that differs from an earlier note is a conflict. */
 function observe(state: SessionState, provider: string, cli: UsageSource | null): SessionState {
-  const known = state.observed[provider] ?? (state.opening?.provider === provider ? state.opening.launch.cli : undefined);
+  const known = state.observed.get(provider) ?? (state.opening?.provider === provider ? state.opening.launch.cli : undefined);
   if (cli === null) return known ? { ...state, conflict: true } : state;
-  return { ...state, observed: { ...state.observed, [provider]: cli }, conflict: state.conflict || (known !== undefined && known !== cli) };
+  return { ...state, observed: new Map(state.observed).set(provider, cli), conflict: state.conflict || (known !== undefined && known !== cli) };
 }
 
 /** The opening against all it can be compared with now, whichever became known last. */
 function compared(state: SessionState): SessionState {
   const { opening } = state;
   if (!opening || opening.reading) return state;
-  const cli = state.observed[opening.provider];
+  const cli = state.observed.get(opening.provider);
   const disagrees = (cli && opening.launch.cli && cli !== opening.launch.cli) ||
     state.waiting.some(({ launch, read }) => !agrees(opening.launch, launch, read));
   return { ...state, waiting: [], conflict: state.conflict || !!disagrees };
@@ -98,7 +98,7 @@ function next(state: SessionState, event: SessionEvent): SessionState {
     case "refreshed": {
       const { provider, launch, tokens, reading } = event;
       // A session of another provider may still be the one running.
-      const others = [state.latest?.provider, state.opening?.provider, ...Object.keys(state.observed)];
+      const others = [state.latest?.provider, state.opening?.provider, ...state.observed.keys()];
       return {
         ...state, latest: { provider, launch, tokens }, opening: state.opening ?? { provider, launch, seen: false, reading: false },
         pending: state.pending + (reading ? 1 : 0), conflict: state.conflict || others.some((other) => other !== undefined && other !== provider),
@@ -158,6 +158,6 @@ export const verifiesRoute = (source: UsageSource): boolean => source === "claud
  */
 export function certain(state: SessionState, provider: string, launch: LaunchContext | undefined, source: UsageSource): boolean {
   if (!verifiesRoute(source)) return true;
-  const cli = launch?.cli ?? state.observed[provider];
+  const cli = launch?.cli ?? state.observed.get(provider);
   return !state.conflict && state.pending === 0 && (state.started || state.restored) && (cli === undefined || cli === source);
 }
