@@ -6640,3 +6640,50 @@ for (const mode of ["auto", "manual"] as const) {
     assert.deepEqual(await recorded(), [mode === "auto" ? "a1 continued" : "a1 continued (manual)"]);
   });
 }
+
+for (const mode of ["auto", "manual"] as const) {
+  for (const phase of ["pending overload", "claimed overload", "stop inspection"] as const) {
+    for (const changed of [false, true]) {
+      test(`a CLI sampled during ${phase} counts even if no stop is planned (changed ${changed}, ${mode})`, { timeout: 10000 }, async () => {
+        const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
+        let source = "codex";
+        let next: string | undefined;
+        const config = { get: async () => {
+          const snapshot = { config: { providers: { team: { extends: source, env } } } };
+          if (next) { source = next; next = undefined; }
+          return snapshot;
+        } };
+        let observed = false;
+        const interrupt = async () => {
+          observed = true;
+          if (phase === "stop inspection") {
+            next = changed ? "claude" : "codex";
+            await world.stop();
+          } else {
+            source = changed ? "claude" : "codex";
+            next = "codex";
+            const outcome = failed(changed ? "API Error: 529 Overloaded" : CAPACITY);
+            await world.resumer.onTurnEnded(turnEnded("a1", "team", outcome), world.api);
+          }
+          assert.equal(next, undefined);
+          source = "codex";
+        };
+        const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => "native", {
+          provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS,
+          readResumeSettings: async () => {
+            if (!observed && (await store.list())[0]?.state === "sending") await interrupt();
+            return labs;
+          },
+        });
+        Object.assign(world.api, { config });
+        await world.open();
+        await world.stop();
+        if (phase === "pending overload") await interrupt();
+        await deliver(world, mode);
+        assert.ok(observed);
+        assert.equal(world.sent.length, changed ? 0 : 1);
+        if (changed) assert.equal((await store.list())[0]?.state, "pending");
+      });
+    }
+  }
+}
