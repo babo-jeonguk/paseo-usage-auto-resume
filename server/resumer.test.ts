@@ -6436,3 +6436,26 @@ test("a provider unresolved at opening cannot supply a Codex gateway binding at 
   assert.equal(world.sent.length, 0);
   assert.equal((await store.list())[0]?.identity, undefined);
 });
+
+for (const mode of ["auto", "manual"] as const) {
+  for (const change of ["a Codex session URL", "a provider round trip"] as const) {
+    test(`refresh cannot erase route evidence after ${change} (${mode})`, async () => {
+      const world = await codexRoutes(() => "native", { settings: () => DEFAULT_PROVIDER_SETTINGS });
+      await world.open();
+      const refresh = { ...codexOpen, reason: "refresh", cwd: dir } as const;
+      if (change === "a Codex session URL") {
+        await world.resumer.rememberSession({ ...refresh, env: { OPENAI_BASE_URL: GATEWAY_B } }, world.api);
+      } else {
+        const get = world.api.config.get;
+        world.api.config.get = async () => { throw new Error("refresh failed"); };
+        try { await world.open("refresh"); } finally { world.api.config.get = get; }
+        await world.resumer.rememberSession({ ...refresh, provider: "claude" }, world.api);
+      }
+      await world.open("refresh");
+      await world.stop();
+      await deliver(world, mode);
+      assert.equal(world.sent.length, 0);
+      assert.equal((await store.list())[0]?.state, "pending");
+    });
+  }
+}
