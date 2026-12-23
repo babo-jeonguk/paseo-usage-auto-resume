@@ -1,10 +1,10 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createChangeFeed, createChangeSubscriptions } from "./server/changes";
 import { createHistoryStore } from "./server/history";
-import { discoverProviders } from "./server/providers";
+import { discoverGateway, discoverProviders } from "./server/providers";
 import { createResumer } from "./server/resumer";
 import { createJobStore } from "./server/store";
-import { changesSubscription, listHistoryRpc, listProvidersRpc, listScheduledRpc, rescheduleRpc, resumeNowRpc, setAllEnabledRpc, setEnabledRpc, setNoteRpc } from "./shared/rpc";
+import { changesSubscription, discoverGatewayRpc, listHistoryRpc, listProvidersRpc, listScheduledRpc, rescheduleRpc, resumeNowRpc, setAllEnabledRpc, setEnabledRpc, setNoteRpc } from "./shared/rpc";
 import { providerSettings, resumeSettings } from "./shared/settings";
 
 const TICK_MS = 30_000;
@@ -98,6 +98,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(listProvidersRpc, async (_input, { paseo }) => {
     void resumer.attach(paseo);
     return { providers: await discoverProviders(paseo) };
+  });
+  server.handle(discoverGatewayRpc, async (provider, { paseo }) => {
+    void resumer.attach(paseo);
+    return discoverGateway(paseo, provider);
   });
   server.handle(setEnabledRpc, async ({ agentId, id, dueAt, enabled }, { paseo }) => {
     void resumer.attach(paseo);

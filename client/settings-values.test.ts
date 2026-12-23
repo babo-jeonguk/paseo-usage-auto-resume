@@ -48,3 +48,15 @@ test("a typed gateway can be added only as a new exact base URL", () => {
   assert.deepEqual(gatewayDraft("https://gateway.example/", trusted), { url: null, problem: "This gateway is already trusted." });
   assert.deepEqual(gatewayDraft("https://user:pass@gateway.example", trusted), { url: null, problem: "Enter an http(s) base URL without credentials, query or fragment." });
 });
+
+test("gateway edits distinguish an unchanged address from a duplicate and enforce the saved URL limit", () => {
+  const saved = "https://pool.example";
+  const suggestion = "https://other.example";
+  assert.deepEqual(gatewayDraft(saved + "/", [saved], suggestion, saved), { url: null, problem: null });
+  const duplicate = gatewayDraft(suggestion + "/", [saved], suggestion);
+  assert.equal(duplicate.url, null);
+  assert.ok(duplicate.problem);
+  const longest = (saved + "/").padEnd(2048, "a");
+  assert.equal(gatewayDraft(longest, []).url, longest);
+  assert.equal(gatewayDraft(longest + "a", []).url, null);
+});

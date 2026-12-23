@@ -20,12 +20,16 @@ export function normalizeGatewayUrl(value: string): string | null {
   return `${url.protocol}//${url.host}${path}`;
 }
 
-const TrustedGatewayUrlSchema = z.string().trim().max(2048)
+/** What one provider's trusted gateways may hold: this many addresses, each at most this long. */
+export const MAX_TRUSTED_GATEWAYS = 32;
+export const GATEWAY_URL_MAX_CHARS = 2048;
+
+const TrustedGatewayUrlSchema = z.string().trim().max(GATEWAY_URL_MAX_CHARS)
   .refine((value) => normalizeGatewayUrl(value) !== null, "Enter an http(s) base URL without credentials, query or fragment")
   .transform((value) => normalizeGatewayUrl(value)!);
 const TrustedGatewaysSchema = z.record(z.string().min(1), z.object({
   cli: z.enum(TRUSTED_GATEWAY_CLIS),
-  urls: z.array(TrustedGatewayUrlSchema).max(32).refine((urls) => new Set(urls).size === urls.length, "Duplicate trusted gateway URL"),
+  urls: z.array(TrustedGatewayUrlSchema).max(MAX_TRUSTED_GATEWAYS).refine((urls) => new Set(urls).size === urls.length, "Duplicate trusted gateway URL"),
 })).default({});
 
 export const ProviderSettingsSchema = z.object({

@@ -1,6 +1,7 @@
 // UI phase of the e2e (Linux and Windows): drives the real Paseo web app with Playwright against the same
 // daemon/plugin as e2e.mjs. Imported by e2e.mjs when --ui 1.
 import assert from 'node:assert/strict';
+import { gatewaySettings } from './gateway-settings.mjs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { chmod, writeFile } from 'node:fs/promises';
@@ -555,6 +556,12 @@ export async function uiPhase(run) {
       await shot('ui-6-recent-activity');
       assert.ok(seen.filter((s) => s.endsWith(':y')).length >= 4, seen.join(' '));
       return `header "${summary.replace(/\s+/g, ' ')}"; rows ${seen.join(', ')}; chip "Claude Sub"`;
+    });
+
+    await guarded(23, 'gateway suggestions require confirmation and removing trust restores the suggestion', async () => {
+      await openSettings();
+      await gatewaySettings(page, 'Claude Sub', run.modelUrl, shot, readOnlyDirs ? settingsDir : null);
+      return 'Claude Sub gateway trust removed';
     });
   } finally {
     if (pageErrors.length) note(0, S, 'browser page errors', pageErrors.slice(0, 5).join(' | '));

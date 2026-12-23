@@ -8,10 +8,11 @@ import { listProvidersRpc, listScheduledRpc, type DiscoveredProvider } from "../
 import { isProviderOn, PROMPT_MAX_CHARS, providerSettings, ProviderSettingsSchema, resumeSettings, ResumeSettingsSchema, trustedUrls, USAGE_SOURCES, type TrustedGatewayCli } from "../shared/settings";
 import { filled, outlined } from "./button-styles";
 import { charactersLeft } from "./characters-left";
+import { GatewaySettings } from "./gateway-settings";
 import { jobsQueryKey } from "./query-keys";
 import type { SaveFailure } from "./save-failure";
 import { gatewaysKey, OVERLOAD_RETRY_LABEL, type ProviderEdits, type ResumeEdits } from "./settings-edits";
-import { gatewayDraft, promptToSave, providerHint, sortProviders, trustedGatewaysLabel } from "./settings-values";
+import { promptToSave, providerHint, sortProviders, trustedGatewaysLabel } from "./settings-values";
 import { accentText, bodyText, dangerText, headingText, inputText, mutedText } from "./text-styles";
 import { Toggle } from "./toggle";
 import { useProviderEdits, useResumeEdits } from "./use-settings-edits";
@@ -47,7 +48,8 @@ function SaveFailureNote({ failure, onReload, saving, colors }: { failure: SaveF
 }
 
 /** One provider's trusted gateways, under its switch: collapsed until opened, and the draft survives closing. */
-function TrustedGateways({ provider, settings, edits, theme }: {
+function TrustedGateways({ hostId, provider, settings, edits, theme }: {
+  hostId: string;
   provider: DiscoveredProvider & { cli: TrustedGatewayCli };
   settings: ReadySettings;
   edits: ReadyProviderEdits;
@@ -57,14 +59,6 @@ function TrustedGateways({ provider, settings, edits, theme }: {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const urls = trustedUrls(settings.values.trustedGateways, provider.id, provider.cli);
-  const { url: next, problem } = gatewayDraft(draft, urls);
-  const canAdd = next !== null && !settings.saving;
-  const add = async () => {
-    if (next === null || settings.saving) return;
-    if (await edits.trustedGateways(provider, [...urls, next], `Trusted gateway added for ${provider.label}`)) setDraft("");
-  };
-  const remove = (url: string) =>
-    void edits.trustedGateways(provider, urls.filter((entry) => entry !== url), `Trusted gateway removed for ${provider.label}`);
   const label = trustedGatewaysLabel(urls.length);
   return (
     <View style={{ gap: 10, paddingHorizontal: 16, paddingBottom: 12 }}>
@@ -81,57 +75,16 @@ function TrustedGateways({ provider, settings, edits, theme }: {
         <Text style={mutedText(colors)}>{label}</Text>
       </Pressable>
       {open ? (
-        <>
-          <Text style={mutedText(colors)}>
-            Only add gateways you've confirmed use subscription billing. This plugin can't verify how a gateway bills.
-          </Text>
-          {urls.map((url) => (
-            <View key={url} style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-              <Text selectable style={[bodyText(colors), { flexGrow: 1, flexShrink: 1, flexBasis: 180 }]}>{url}</Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Remove trusted gateway ${url} for ${provider.label}`}
-                accessibilityState={{ disabled: settings.saving }}
-                disabled={settings.saving}
-                onPress={() => remove(url)}
-                style={({ pressed }) => outlined(colors, pressed, settings.saving)}
-              >
-                <Text style={bodyText(colors)}>Remove</Text>
-              </Pressable>
-            </View>
-          ))}
-          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-            <TextInput
-              accessibilityLabel={`Trusted gateway base URL for ${provider.label}`}
-              value={draft}
-              onChangeText={setDraft}
-              onSubmitEditing={() => void add()}
-              editable={!settings.saving}
-              placeholder="https://gateway.example"
-              placeholderTextColor={colors.foregroundMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={{
-                ...inputText(colors),
-                flexGrow: 1, flexShrink: 1, flexBasis: 220, minHeight: 40,
-                paddingVertical: 8, paddingHorizontal: 12,
-                borderWidth: 1, borderColor: colors.border, borderRadius: 6,
-                backgroundColor: colors.surface2,
-              }}
-            />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Add trusted gateway for ${provider.label}`}
-              accessibilityState={{ disabled: !canAdd }}
-              disabled={!canAdd}
-              onPress={() => void add()}
-              style={({ pressed }) => filled(colors, pressed, !canAdd)}
-            >
-              <Text style={accentText(colors)}>Add</Text>
-            </Pressable>
-          </View>
-          {problem ? <Text accessibilityLiveRegion="polite" style={dangerText(colors)}>{problem}</Text> : null}
-        </>
+        <GatewaySettings
+          hostId={hostId}
+          provider={provider}
+          urls={urls}
+          saving={settings.saving}
+          draft={draft}
+          onDraft={setDraft}
+          onSave={(next, message) => edits.trustedGateways(provider, next, message)}
+          colors={colors}
+        />
       ) : null}
       <SaveFailureNote failure={edits.failureFor(gatewaysKey(provider.id))} onReload={edits.reloadFailure} saving={settings.saving} colors={colors} />
     </View>
@@ -215,7 +168,7 @@ function ProviderSwitches({ settings, edits, host, theme }: { settings: ReadySet
                 return cli === "claude" || cli === "codex" ? (
                   <View key={provider.id}>
                     {row}
-                    <TrustedGateways provider={{ ...provider, cli }} settings={settings} edits={edits} theme={theme} />
+                    <TrustedGateways key={host.id} hostId={host.id} provider={{ ...provider, cli }} settings={settings} edits={edits} theme={theme} />
                   </View>
                 ) : row;
               })}

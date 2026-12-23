@@ -1,7 +1,7 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { NOTE_MAX_CHARS } from "./prompt";
-import { USAGE_SOURCES } from "./settings";
+import { TRUSTED_GATEWAY_CLIS, USAGE_SOURCES } from "./settings";
 
 /**
  * A revision pushed after a reservation or a result is written. Clients refetch through the list
@@ -221,4 +221,12 @@ export const listProvidersRpc = defineRpc({
   name: "auto-resume.providers",
   input: z.object({}),
   output: z.object({ providers: z.array(DiscoveredProviderSchema) }),
+});
+
+export const discoverGatewayRpc = defineRpc({
+  name: "auto-resume.discover-gateway",
+  /** `cli` is the CLI the screen showed for the provider. */
+  input: z.object({ id: z.string().min(1), cli: z.enum(TRUSTED_GATEWAY_CLIS) }),
+  /** A normalized base URL to suggest, never trusted by itself; null when there is none to suggest. */
+  output: z.object({ url: z.string().max(2048).nullable() }),
 });

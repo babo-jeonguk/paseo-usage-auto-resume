@@ -2,10 +2,12 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PaseoApi } from "./paseo-types";
-import { accountDirectoryOverride, cliFor, type DaemonConfig } from "./provider-config";
+import { accountDirectoryOverride, cliFor, providerLaunch, type DaemonConfig } from "./provider-config";
 import type { DiscoveredProvider } from "../shared/rpc";
-import type { UsageSource } from "../shared/settings";
+import { GATEWAY_URL_MAX_CHARS, normalizeGatewayUrl, type TrustedGatewayCli, type UsageSource } from "../shared/settings";
+import { readCodexConfig } from "./codex-usage";
 import { throwIfConnectionClosed } from "./connection";
+import { claudeCloudSwitchedOn, codexBaseUrl, type CodexConfigReader } from "./trusted-gateway";
 
 type ProvidersApi = Pick<PaseoApi, "config" | "providers">;
 
@@ -103,4 +105,30 @@ export async function discoverProviders(api: ProvidersApi): Promise<DiscoveredPr
       account: await providerEmail(config, entry.provider, cli).catch(() => null),
     })),
   );
+}
+
+/**
+ * The gateway base URL one provider is configured with, to suggest in Settings: the one Claude's
+ * environment names, or the one Codex reports; null without a usable one. Only configuration is
+ * read: nothing is saved, and neither the gateway nor an account is contacted.
+ */
+export async function discoverGateway(
+  api: ProvidersApi,
+  { id, cli }: { id: string; cli: TrustedGatewayCli },
+  readCodex: CodexConfigReader = readCodexConfig,
+): Promise<{ url: string | null }> {
+  try {
+    const [{ entries }, { config }] = await Promise.all([api.providers.snapshot(), api.config.get()]);
+    if (!entries.some((entry) => entry.provider === id) || cliFor(config, id) !== cli) return { url: null };
+    const launch = providerLaunch(config, id);
+    const env: NodeJS.ProcessEnv = { ...process.env, ...launch.env };
+    const configured = cli === "codex" ? await codexBaseUrl(launch.command, env, readCodex)
+      : claudeCloudSwitchedOn(env) ? undefined : env.ANTHROPIC_BASE_URL;
+    const url = normalizeGatewayUrl(configured ?? "");
+    return { url: url && url.length <= GATEWAY_URL_MAX_CHARS ? url : null };
+  } catch (error) {
+    // A suggestion that cannot be read is left out; a closed connection is not that provider's answer.
+    throwIfConnectionClosed(error);
+    return { url: null };
+  }
 }
