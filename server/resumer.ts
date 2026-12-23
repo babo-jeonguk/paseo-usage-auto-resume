@@ -221,6 +221,7 @@ export function createResumer(options: {
     if (!observation.against(agent)()) return;
     // A stop right after a restart waits for what was saved about its session.
     await recovering;
+    await observation.stopped(seen.provider, source);
     const session = await observation.settledRoute(seen.provider, previous, source);
     if (!observation.against(agent)()) return;
     const at = now();

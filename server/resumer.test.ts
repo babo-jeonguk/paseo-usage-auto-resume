@@ -6543,3 +6543,15 @@ for (const mode of ["auto", "manual"] as const) {
     });
   }
 }
+
+for (const mode of ["auto", "manual"] as const) {
+  test(`refresh CLI evidence cannot establish a gateway opening (${mode})`, async () => {
+    const world = await codexRoutes(() => onA);
+    await world.open("refresh");
+    await world.stop();
+    await deliver(world, mode);
+    assert.equal(world.sent.length, 0);
+    assert.equal((await store.list())[0]?.state, "pending");
+    assert.equal((await store.list())[0]?.identity, undefined);
+  });
+}
