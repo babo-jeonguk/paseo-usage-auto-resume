@@ -6752,3 +6752,39 @@ test("an ordinary login can resume on a provider named constructor", async () =>
   await deliver(world, "manual");
   assert.equal(world.sent.length, 1);
 });
+
+for (const mode of ["auto", "manual"] as const) {
+  for (const lookup of ["unsupported", "same", "no settings"] as const) {
+    test(`a live stop during prompt reading distinguishes an unsupported CLI from no sample (${lookup}, ${mode})`, async () => {
+      let checking = false;
+      let sampled = false;
+      let interrupted = false;
+      const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "" };
+      const config = { get: async () => {
+        if (checking) sampled = true;
+        const source = checking && lookup !== "same" ? "other" : "codex";
+        return { config: { providers: { team: { extends: source, env } } } };
+      } };
+      const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => "native", {
+        provider: "team",
+        settings: () => checking && lookup === "no settings" ? null : DEFAULT_PROVIDER_SETTINGS,
+        readResumeSettings: async () => {
+          if (!interrupted && (await store.list())[0]?.state === "sending") {
+            interrupted = true;
+            checking = true;
+            try { await world.stop(); } finally { checking = false; }
+          }
+          return DEFAULT_RESUME_SETTINGS;
+        },
+      });
+      Object.assign(world.api, { config });
+      await world.open();
+      await world.stop();
+      await deliver(world, mode);
+      assert.ok(interrupted);
+      assert.equal(sampled, lookup !== "no settings");
+      assert.equal(world.sent.length, lookup === "unsupported" ? 0 : 1);
+      if (lookup === "unsupported") assert.equal((await store.list())[0]?.state, "pending");
+    });
+  }
+}
