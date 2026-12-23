@@ -6789,36 +6789,43 @@ for (const mode of ["auto", "manual"] as const) {
   }
 }
 
+async function pooledCodex(limits: unknown[] = []) {
+  const a = "https://a.example/backend-api/codex";
+  const b = "https://b.example/backend-api/codex";
+  let url = a;
+  const config = () => ({ model_provider: "pool", model_providers: { pool: { base_url: url, env_key: "POOL_KEY" } } });
+  const requests: string[] = [];
+  const readSubscription = createSubscriptionReader({
+    codex: async () => ({ account: null, config: { config: config() } }),
+    fetch: async (request) => {
+      requests.push(String(request));
+      return new Response(JSON.stringify({ limits }));
+    },
+  });
+  const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { codex: { cli: "codex", urls: [a, b] } } };
+  const agent = { provider: "codex", cwd: dir, model: "gpt-5" };
+  const world = await setup({ a1: agent }, {
+    readSubscription, readSettings: async () => settings, readCodexConfig: async () => ({ config: config() }),
+  });
+  const env = { OPENAI_BASE_URL: "", POOL_KEY: "fixture" };
+  Object.assign(world.api, { config: { get: async () => ({ config: { providers: { codex: { env } } } }) } });
+  const open = () => world.resumer.rememberSession({ ...codexOpen, cwd: dir, reason: "resume", env: { OPENAI_BASE_URL: "" } }, world.api);
+  return { world, agent, requests, open, select: (pool: "a" | "b") => { url = pool === "a" ? a : b; } };
+}
+
 for (const mode of ["auto", "manual"] as const) {
   for (const route of ["same", "changed", "unbound"] as const) {
     test(`codex-lb usage is read only for the stop's bound route (${route}, ${mode})`, async () => {
-      const a = "https://a.example/backend-api/codex";
-      const b = "https://b.example/backend-api/codex";
-      let url = route === "unbound" ? b : a;
-      const config = () => ({ model_provider: "pool", model_providers: { pool: { base_url: url, env_key: "POOL_KEY" } } });
-      const requests: string[] = [];
-      const readSubscription = createSubscriptionReader({
-        codex: async () => ({ account: null, config: { config: config() } }),
-        fetch: async (request) => {
-          requests.push(String(request));
-          return new Response(JSON.stringify({ limits: [] }));
-        },
-      });
-      const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { codex: { cli: "codex", urls: [a, b] } } };
-      const world = await setup({ a1: { provider: "codex", cwd: dir, model: "gpt-5" } }, {
-        readSubscription, readSettings: async () => settings, readCodexConfig: async () => ({ config: config() }),
-      });
-      const env = { OPENAI_BASE_URL: "", POOL_KEY: "fixture" };
-      Object.assign(world.api, { config: { get: async () => ({ config: { providers: { codex: { env } } } }) } });
-      const open = () => world.resumer.rememberSession({ ...codexOpen, cwd: dir, reason: "resume", env: { OPENAI_BASE_URL: "" } }, world.api);
+      const { world, requests, open, select } = await pooledCodex();
+      if (route === "unbound") select("b");
       await open();
-      url = a;
+      select("a");
       await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
       const [job] = await store.list();
       assert.ok(job);
       assert.equal(Boolean(job.identity), route !== "unbound");
       assert.deepEqual(requests, []);
-      if (route === "changed") url = b;
+      if (route === "changed") select("b");
       await open();
       await deliver(world, mode);
       assert.equal(world.sent.length, route === "same" ? 1 : 0);
@@ -6827,4 +6834,30 @@ for (const mode of ["auto", "manual"] as const) {
       assert.deepEqual(requests, route === "same" ? ["https://a.example/v1/usage"] : []);
     });
   }
+}
+
+for (const origin of ["missed opening", "scan", "witnessed", "scan after open"] as const) {
+  test(`codex-lb usage can schedule an untimed stop only in its observed session (${origin})`, async () => {
+    const reset = "2026-10-06T12:00:00.000Z";
+    const { world, agent, requests, open } = await pooledCodex([{
+      limit_type: "credits", limit_window: "5h", max_value: 450, current_value: 450, remaining_value: 0,
+      reset_at: reset, model_filter: null, source: "aggregate",
+    }]);
+    const message = "You've hit your usage limit.";
+    const witnessed = origin === "witnessed";
+    if (witnessed || origin === "scan after open") await open();
+    if (origin.startsWith("scan")) {
+      Object.assign(agent, { status: "error", lastError: message });
+      await world.resumer.scan(world.api);
+    } else {
+      await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(message)), world.api);
+    }
+    const [job] = await store.list();
+    assert.ok(job);
+    assert.deepEqual(requests, witnessed ? ["https://a.example/v1/usage"] : []);
+    assert.equal(Boolean(job.identity), witnessed);
+    assert.equal(job.resetAt, witnessed ? reset : null);
+    if (!witnessed) assert.equal(job.waiting, "auth");
+    assert.equal(world.sent.length, 0);
+  });
 }
