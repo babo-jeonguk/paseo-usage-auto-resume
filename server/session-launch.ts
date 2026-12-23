@@ -93,7 +93,7 @@ export const agrees = (known: string | undefined, read: string | undefined): boo
 export const routed = (launch: LaunchContext, route: string): LaunchContext => ({ ...launch, route });
 
 /** The launch of a session whose route is no longer known. */
-export const uncertain = (launch: LaunchContext): LaunchContext => ({ ...launch, uncertain: true });
+export const uncertain = (launch: LaunchContext = { env: {}, authEnv: {} }): LaunchContext => ({ ...launch, uncertain: true });
 
 /** A refreshed launch with the route evidence of the session it refreshes, which it never replaces. */
 export const carried = (launch: LaunchContext, session: LaunchContext): LaunchContext => ({

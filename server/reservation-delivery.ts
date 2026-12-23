@@ -8,7 +8,7 @@ import { titleOf, type PaseoAgent, type ResumerApi } from "./paseo-types";
 import { cliFor } from "./provider-config";
 import { autoDelay, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
 import { agentOrThrow, paseoResumeReads } from "./resume-reads";
-import type { AtWrite, Observation, SessionFreshness } from "./session-freshness";
+import type { AtWrite, SessionFreshness, SessionRoute } from "./session-freshness";
 import type { StoredReservations } from "./stored-reservations";
 import type { ResumeJob } from "./store";
 import { isSubagent } from "./subagent";
@@ -24,7 +24,7 @@ type InspectSubscription = (
   agent: PaseoAgent,
   source: UsageSource,
   at: Date,
-  route: ReturnType<Observation["route"]>,
+  route: SessionRoute,
   mode?: "identity" | "usage",
   trustedGateways?: TrustedGateways,
 ) => Promise<SubscriptionCheck>;
@@ -186,7 +186,7 @@ export function createReservationDelivery(deps: {
     if (!observation.current()) return stale();
     // Early inspection-derived results must not outlive a runtime session replacement either.
     const earlySessionValid = () => observation.beforeEarlyResult(job.provider, () => paseoResumeReads(api).agent(job.agentId));
-    const session = await observation.settledRoute(job.provider, job);
+    const session = await observation.settledRoute(job.provider, job, source);
     if (!observation.current()) return stale();
     const check = await inspect(api, agent, source, at, session, undefined, settings.trustedGateways);
     if (!observation.current()) return stale();

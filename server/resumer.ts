@@ -24,7 +24,7 @@ import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
 import { agentOrNull, paseoResumeReads } from "./resume-reads";
-import { createSessionFreshness, type Observation } from "./session-freshness";
+import { createSessionFreshness, type Observation, type SessionRoute } from "./session-freshness";
 import { createReservationLists } from "./reservation-lists";
 
 export type { ResumerApi } from "./paseo-types";
@@ -104,8 +104,8 @@ export function createResumer(options: {
   let ticking = false;
   const sessions = createSessionFreshness(options.store.conflicts);
   const readSubscription = options.readSubscription ?? createSubscriptionReader();
-  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens }: ReturnType<Observation["route"]>, mode?: "identity" | "usage", trustedGateways?: TrustedGateways) => {
-    try { return await readSubscription(api, agent, source, at, launch, mode, tokens, trustedGateways); }
+  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens, unread }: SessionRoute, mode?: "identity" | "usage", trustedGateways?: TrustedGateways) => {
+    try { return await readSubscription(api, agent, source, at, unread ? uncertain(launch) : launch, mode, tokens, trustedGateways); }
     catch (error) {
       // An unreadable account is that check's fallback; a closed connection says nothing about it.
       throwIfConnectionClosed(error);
@@ -211,7 +211,7 @@ export function createResumer(options: {
     if (!observation.against(agent)()) return;
     // A stop right after a restart waits for what was saved about its session.
     await recovering;
-    const session = await observation.settledRoute(seen.provider, previous);
+    const session = await observation.settledRoute(seen.provider, previous, source);
     if (!observation.against(agent)()) return;
     const { launch } = session;
     const at = now();
@@ -363,6 +363,7 @@ export function createResumer(options: {
     const api = paseo;
     if (!api || ticking) return;
     ticking = true;
+    void sessions.saveAgain();
     try {
       const at = now();
       for (const job of await rows.list()) {
@@ -417,21 +418,12 @@ export function createResumer(options: {
   /**
    * A job left mid-send by a crash may already have been delivered, so it is dropped. Both scans
    * wait for it: a send still stored as `sending` would hide a missed stop. The route evidence saved
-   * with each job, and each saved conflict, is recalled first, so it outlives the job in a session
-   * that stays open.
+   * with each job is recalled first, so it outlives the job in a session that stays open.
    */
   function recover(): Promise<void> {
     const failed = (error: unknown) => console.error("[usage-auto-resume] could not drop interrupted continues", String(error));
-    const conflictsUnread = (error: unknown) => {
-      console.error("[usage-auto-resume] could not read saved route conflicts", String(error));
-      return [];
-    };
     return recovering ??= rows.list().then(async (jobs) => {
       for (const job of jobs) sessions.recalled(job);
-      for (const { agentId, provider } of (await options.store.conflicts?.list().catch(conflictsUnread)) ?? []) {
-        const launch = jobs.find((job) => job.agentId === agentId && job.provider === provider)?.launch;
-        sessions.recalled({ agentId, provider, launch: uncertain(launch ?? { env: {}, authEnv: {} }) });
-      }
       for (const job of jobs) {
         if (job.state !== "sending") continue;
         await rows.retire(job.agentId, { kind: "interrupted", id: job.id, claimId: job.claimId }, { outcome: "interrupted" }).catch(failed);

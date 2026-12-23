@@ -6168,3 +6168,47 @@ test("a stalled Claude opening cannot delay the stop indefinitely or authorize a
   await deliver(world, "auto");
   assert.equal(world.sent.length, 0);
 });
+
+for (const mode of ["auto", "manual"] as const) {
+  test(`invalid saved refresh evidence cannot authorize an unobserved login (${mode})`, async () => {
+    const path = join(dir, "route-conflicts.json");
+    const first = await claudeRoutes();
+    await first.open("create");
+    first.env.ANTHROPIC_BASE_URL = "";
+    await first.open("refresh");
+    const saved = await readFile(path, "utf8");
+    await writeFile(path, saved.slice(0, -2));
+    const restarted = await claudeRoutes();
+    restarted.env.ANTHROPIC_BASE_URL = "";
+    const checkDue = async () => {
+      clock = new Date((await store.list())[0]!.dueAt);
+      if (mode === "auto") await restarted.resumer.tick();
+      else await restarted.resumer.resumeNow(restarted.api, "a1", await pinOf(store, "a1"));
+    };
+    await restarted.stop();
+    await checkDue();
+    assert.equal(restarted.sent.length, 0);
+    assert.equal((await store.list())[0]?.state, "pending");
+    await writeFile(path, saved);
+    await checkDue();
+    assert.equal(restarted.sent.length, 0, "the recovered record still has a conflict");
+    await restarted.open("resume");
+    await checkDue();
+    assert.equal(restarted.sent.length, 1, "a new session establishes the login");
+  });
+}
+
+test("a transient conflict file read error holds a missed login only until evidence is readable", async () => {
+  const path = join(dir, "route-conflicts.json");
+  await mkdir(path);
+  const world = await claudeRoutes();
+  world.env.ANTHROPIC_BASE_URL = "";
+  await world.stop();
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 0);
+  assert.equal((await store.list())[0]?.state, "pending");
+  await disk.rmdir(path);
+  clock = new Date((await store.list())[0]!.dueAt);
+  await world.resumer.tick();
+  assert.equal(world.sent.length, 1);
+});

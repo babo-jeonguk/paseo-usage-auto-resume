@@ -116,11 +116,12 @@ const ConflictSchema = z.object({ agentId: z.string(), provider: z.string() });
 
 /**
  * Agents whose session's route became uncertain, kept beside the jobs so a restart before any stop
- * still knows. Only the agent and its provider are saved, never a route.
+ * still knows. Only the agent and its provider are saved, never a route. A file that cannot be
+ * read fails every call: it may name any agent.
  */
-function createConflictStore(path: string): RouteConflicts & { list(): Promise<Array<z.infer<typeof ConflictSchema>>> } {
+function createConflictStore(path: string): RouteConflicts {
   const file = createRowFile({
-    path, noun: "route conflict", field: "conflicts",
+    path, noun: "route conflict", field: "conflicts", strict: true,
     decode: (raw) => ConflictSchema.safeParse(raw).data ?? null,
   });
   return {

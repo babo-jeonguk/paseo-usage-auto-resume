@@ -12,13 +12,18 @@ export function createRowFile<T>(options: {
   field: "jobs" | "entries" | "conflicts";
   /** The row, or null when this version cannot read it; the other rows are kept. */
   decode: (raw: unknown) => T | null;
+  /**
+   * Fail instead of reading damaged content, or a row this version cannot read, as empty. A change
+   * fails too, so what is there is never written over. Only a missing file is empty.
+   */
+  strict?: boolean;
   onChange?: () => void;
 }): {
   list(): Promise<T[]>;
   /** Decides on the rows as stored now, in one turn of the queue. Without `rows` nothing is written or announced. */
   edit<R>(change: (rows: T[]) => { rows?: readonly T[]; result: R }): Promise<R>;
 } {
-  const { path, noun, field, decode, onChange } = options;
+  const { path, noun, field, decode, strict, onChange } = options;
   // Hooks and the tick share one process; a promise chain serializes read-modify-write.
   let tail: Promise<unknown> = Promise.resolve();
   const serialize = <R>(work: () => Promise<R>): Promise<R> => {
@@ -57,15 +62,19 @@ export function createRowFile<T>(options: {
   async function read(): Promise<T[]> {
     const text = await readText();
     if (text === null) return [];
+    // The content is left out of the error, which is logged.
+    const damaged = () => new Error(`The ${noun} file ${path} is damaged`);
     let raw: unknown;
     try {
       raw = JSON.parse(text);
     } catch (error) {
+      if (strict) throw damaged();
       report(`could not read ${noun} file; starting empty`, String(error));
       return [];
     }
     const storedRows = rowsIn(raw);
     if (storedRows === null) {
+      if (strict) throw damaged();
       report(`${noun} file failed validation; starting empty`);
       return [];
     }
@@ -74,6 +83,7 @@ export function createRowFile<T>(options: {
       const decoded = decode(row);
       return decoded === null ? [] : [decoded];
     });
+    if (strict && rows.length < storedRows.length) throw damaged();
     if (rows.length < storedRows.length) report(`skipped ${noun} rows this version does not recognize`);
     return rows;
   }

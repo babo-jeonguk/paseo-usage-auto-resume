@@ -4,6 +4,7 @@ import type { ResumeJob } from "./store";
 import { isSubagent } from "./subagent";
 import { agrees, captureLaunch, captureTokens, carried, gatewayRoute, routed, uncertain, type LaunchContext, type LaunchTokens } from "./session-launch";
 import type { PaseoAgent } from "./paseo-types";
+import type { UsageSource } from "../shared/settings";
 
 /** The most an operation waits, in all, for the route readings of its session. */
 const ROUTE_WAIT_MS = 2_000;
@@ -11,11 +12,23 @@ const ROUTE_WAIT_MS = 2_000;
 /** A synchronous guard evaluated at the point of use, safe to pass into a serialized mutation. */
 export type AtWrite = () => boolean;
 
-/** Remembers, over a restart, the agents whose session's route became uncertain. */
+/** Remembers, over a restart, the agents whose session's route became uncertain. Any call can fail. */
 export interface RouteConflicts {
+  list(): Promise<Array<{ agentId: string; provider: string }>>;
   /** Saved only if `current` still holds when it is written. */
   mark(agentId: string, provider: string, current: AtWrite): Promise<void>;
   clear(agentId: string): Promise<void>;
+}
+
+/** The session a check of an account reads for. */
+export interface SessionRoute {
+  launch: LaunchContext | undefined;
+  tokens: LaunchTokens | undefined;
+  /**
+   * The conflicts saved before a restart cannot be read, so the check must take the route as
+   * uncertain. It is kept out of `launch`, which is saved, because the next attempt may read them.
+   */
+  unread?: true;
 }
 
 /** What one operation observed of an agent's session, captured when the operation began. */
@@ -28,12 +41,14 @@ export interface Observation {
    * 0.19 switches a conversation's provider under the same agent, and two profiles of one CLI keep
    * their accounts in different places.
    */
-  route(provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined): { launch: LaunchContext | undefined; tokens: LaunchTokens | undefined };
+  route(provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined): SessionRoute;
   /**
    * `route` once the session's own readings are in. One still out after a bounded wait leaves the
-   * route uncertain for this operation. The session can change meanwhile, so recheck a guard after it.
+   * route uncertain for this operation. For a Claude or Codex session not seen opening here, the
+   * conflicts saved before a restart are read first, again if that failed before. The session can
+   * change meanwhile, so recheck a guard after it.
    */
-  settledRoute(...args: Parameters<Observation["route"]>): Promise<ReturnType<Observation["route"]>>;
+  settledRoute(provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined, source: UsageSource): Promise<SessionRoute>;
   /** Whether this plugin saw the session the agent opened on `provider`, rather than one a reservation saved. */
   saw(provider: string): boolean;
   /** Whether the agent's session has not been opened, closed or forgotten since the observation began. */
@@ -63,12 +78,14 @@ export interface SessionFreshness {
    * settles, never rejecting, once the reading and what it changed are saved.
    */
   opened(request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; labels?: PluginSessionOpenRequest["labels"] | null }, route?: Promise<string | undefined>): Promise<void>;
-  /** Takes the route evidence saved before a restart for a session not seen opening here. */
+  /** Takes the route evidence a reservation saved before a restart for a session not seen opening here. */
   recalled(saved: Pick<ResumeJob, "agentId" | "provider" | "launch">): void;
   /** A closed agent invalidates in-flight session observations; its captured launch stays for a reopen. */
   closed(agentId: string): void;
   /** Invalidates in-flight session observations and drops the captured launch for a fresh start; settles once that is saved. */
   forgotten(agentId: string): Promise<void>;
+  /** Tries again, never rejecting, to save what failed to be. */
+  saveAgain(): Promise<void>;
   /** Snapshots the agent's epoch and remembered launch for one operation. */
   begin(agentId: string): Observation;
 }
@@ -106,8 +123,50 @@ export function createSessionFreshness(conflicts?: RouteConflicts): SessionFresh
   /** Each agent's session invalidation epoch, advanced synchronously on session open and forget. */
   const sessionEpochs = new Map<string, number>();
   const bumpSession = (agentId: string) => sessionEpochs.set(agentId, (sessionEpochs.get(agentId) ?? 0) + 1);
-  const saved = (write: Promise<void> | undefined): Promise<void> => (write ?? Promise.resolve())
-    .catch((error) => console.error("[usage-auto-resume] could not save a session's route conflict", String(error)));
+  /** Agents opened anew or forgotten here, for which nothing saved before counts any more. */
+  const superseded = new Set<string>();
+  /** The provider of each agent with a conflict saved before this start; null until they could be read. */
+  let conflicted: Map<string, string> | null = conflicts ? null : new Map();
+  // A failure lasts until its file is mended, so each is reported once.
+  const reported = new Set<string>();
+  const report = (problem: string, error: unknown) => {
+    const text = `${problem}: ${String(error)}`;
+    if (reported.has(text)) return;
+    reported.add(text);
+    console.error(`[usage-auto-resume] ${text}`);
+  };
+  let loading: Promise<void> | null = null;
+  /** Reads the saved conflicts unless they are known, once at a time. */
+  const loadConflicts = async (): Promise<void> => {
+    if (conflicted || !conflicts) return;
+    await (loading ??= conflicts.list()
+      .then((rows) => { conflicted = new Map(rows.map(({ agentId, provider }) => [agentId, provider])); })
+      .catch((error) => report("could not read saved route conflicts; sessions not seen opening wait", error))
+      .finally(() => { loading = null; }));
+  };
+  /** Each agent's latest change to the saved conflicts, until it is stored. */
+  const unsaved = new Map<string, () => Promise<void>>();
+  const store = async (agentId: string, write: () => Promise<void>): Promise<boolean> => {
+    try {
+      await write();
+      if (unsaved.get(agentId) === write) unsaved.delete(agentId);
+      return true;
+    } catch (error) {
+      report("could not save a session's route conflict", error);
+      return false;
+    }
+  };
+  const save = async (agentId: string, write: (saved: RouteConflicts) => Promise<void>): Promise<void> => {
+    if (!conflicts) return;
+    const change = () => write(conflicts);
+    unsaved.set(agentId, change);
+    await store(agentId, change);
+  };
+  let savingAgain = false;
+  const supersede = (agentId: string): Promise<void> => {
+    superseded.add(agentId);
+    return save(agentId, (saved) => saved.clear(agentId));
+  };
   const runtimeSessionId = (agent: PaseoAgent | null | undefined): string | null => {
     const id = agent?.runtimeInfo?.sessionId;
     return typeof id === "string" && id.trim() ? id : null;
@@ -127,7 +186,7 @@ export function createSessionFreshness(conflicts?: RouteConflicts): SessionFresh
           opened: !refresh || !!kept?.opened, reading: Promise.resolve(),
         };
         launches.set(request.agentId, session);
-        const cleared = refresh ? undefined : saved(conflicts?.clear(request.agentId));
+        const cleared = refresh ? undefined : supersede(request.agentId);
         if (!route) return cleared;
         const read = route.then((name) => ({ name }), () => null);
         session.reading = (async () => {
@@ -143,7 +202,7 @@ export function createSessionFreshness(conflicts?: RouteConflicts): SessionFresh
         await cleared;
         const latest = () => launches.get(request.agentId) === session;
         // A newer open or a forget has already cleared what this session would save.
-        if (refresh && session.context.uncertain && latest()) await saved(conflicts?.mark(request.agentId, request.provider, latest));
+        if (refresh && session.context.uncertain && latest()) await save(request.agentId, (saved) => saved.mark(request.agentId, request.provider, latest));
       }
     },
     recalled({ agentId, provider, launch }) {
@@ -158,7 +217,17 @@ export function createSessionFreshness(conflicts?: RouteConflicts): SessionFresh
     forgotten(agentId) {
       bumpSession(agentId);
       launches.delete(agentId);
-      return saved(conflicts?.clear(agentId));
+      return supersede(agentId);
+    },
+    async saveAgain() {
+      if (savingAgain) return;
+      savingAgain = true;
+      for (const agentId of [...unsaved.keys()]) {
+        const change = unsaved.get(agentId);
+        // They share one file, so the rest would fail too.
+        if (change && !(await store(agentId, change))) break;
+      }
+      savingAgain = false;
     },
     begin(agentId) {
       const epoch = sessionEpochs.get(agentId) ?? 0;
@@ -172,22 +241,26 @@ export function createSessionFreshness(conflicts?: RouteConflicts): SessionFresh
         return !sessionId || !id || sessionId === id;
       };
       const against = (agent: PaseoAgent | null | undefined): AtWrite => () => current() && compatible(agent);
-      const route = (provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined) => {
+      const route = (provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined): SessionRoute => {
         // What was saved before a restart may be recalled only after the operation began.
         const remembered = known();
-        if (remembered?.provider === provider) return { launch: remembered.context, tokens: remembered.tokens };
-        return { launch: saved?.provider === provider ? saved.launch : undefined, tokens: undefined };
+        const { launch, tokens } = remembered?.provider === provider ? { launch: remembered.context, tokens: remembered.tokens }
+          : { launch: saved?.provider === provider ? saved.launch : undefined, tokens: undefined };
+        const conflict = !superseded.has(agentId) && conflicted?.get(agentId) === provider;
+        return { launch: conflict ? uncertain(launch) : launch, tokens };
       };
       return {
         bindFirst(agent) {
           if (sessionId === undefined) sessionId = runtimeSessionId(agent);
         },
         route,
-        async settledRoute(provider, saved) {
+        async settledRoute(provider, saved, source) {
+          const judged = (source === "claude" || source === "codex") && !superseded.has(agentId);
+          if (judged) await loadConflicts();
           const remembered = known();
           const settled = remembered?.provider !== provider || await settles(remembered.reading);
           const { launch, tokens } = route(provider, saved);
-          return { launch: launch && !settled ? uncertain(launch) : launch, tokens };
+          return { launch: launch && !settled ? uncertain(launch) : launch, tokens, ...(judged && !conflicted ? { unread: true } : {}) };
         },
         saw: (provider) => first?.provider === provider && first.opened,
         current,
