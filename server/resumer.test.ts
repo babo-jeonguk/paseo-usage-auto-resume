@@ -6740,3 +6740,15 @@ for (const mode of ["auto", "manual"] as const) {
     }
   }
 }
+
+test("an ordinary login can resume on a provider named constructor", async () => {
+  const provider = "constructor";
+  const world = await codexRoutes(() => "native", { provider, settings: () => DEFAULT_PROVIDER_SETTINGS });
+  const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "" };
+  const config = { get: async () => ({ config: { providers: { [provider]: { extends: "codex", env } } } }) };
+  Object.assign(world.api, { config });
+  await world.open();
+  await world.stop();
+  await deliver(world, "manual");
+  assert.equal(world.sent.length, 1);
+});
