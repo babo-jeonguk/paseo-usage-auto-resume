@@ -143,3 +143,16 @@ test("gateway discovery skips a stale provider selection, a command with argumen
   }
   assert.deepEqual(launched, []);
 });
+
+test("discovery never suggests a URL containing the provider's authentication token in its path", async () => {
+  const token = "fixture-only-credential";
+  const api = {
+    config: { get: async () => ({ config: { providers: { claude: { env: {
+      ANTHROPIC_BASE_URL: "https://pool.example/" + token + "/v1",
+      ANTHROPIC_AUTH_TOKEN: token,
+      CLAUDE_CODE_USE_BEDROCK: "", CLAUDE_CODE_USE_VERTEX: "", CLAUDE_CODE_USE_FOUNDRY: "",
+    } } } } }) },
+    providers: { snapshot: async () => ({ entries: [{ provider: "claude" }] }) },
+  } as unknown as Parameters<typeof discoverProviders>[0];
+  assert.deepEqual(await discoverGateway(api, { id: "claude", cli: "claude" }), { url: null });
+});
