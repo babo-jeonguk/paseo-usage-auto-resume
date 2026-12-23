@@ -6813,9 +6813,23 @@ async function pooledCodex(limits: unknown[] = []) {
   const agent = { provider: "codex", cwd: dir, model: "gpt-5" };
   let handoff: { remaining: number; before: boolean; restore: boolean } | undefined;
   const revokeOnRead = (remaining: number, before: boolean, restore = false) => { handoff = { remaining, before, restore }; };
+  let conflicts = 0;
+  let afterClaim = 0;
+  const conflictAtFinalRead = (count: number) => { afterClaim = count; };
   const world = await setup({ a1: agent }, {
-    readSubscription, readSettings: async (): Promise<ProviderSettings> => {
+    readSubscription,
+    readResumeSettings: async () => {
+      conflicts = afterClaim;
+      afterClaim = 0;
+      return null;
+    },
+    readSettings: async (): Promise<ProviderSettings> => {
       const snapshot = settings;
+      if (conflicts > 0) {
+        const url = "https://other.example/" + conflicts--;
+        settings = { ...settings, trustedGateways: { ...settings.trustedGateways, other: { cli: "codex", urls: [url] } } };
+        world.resumer.providerSettingsChanged(settings);
+      }
       if (handoff && --handoff.remaining === 0) {
         const restore = handoff.restore;
         const remove = () => {
@@ -6846,7 +6860,7 @@ async function pooledCodex(limits: unknown[] = []) {
     }
   };
   const revokeAtSnapshot = (restore = false) => { duringSnapshot = () => revoke(restore); };
-  return { world, agent, requests, open, revokeOnRead, revoke, revokeAtSnapshot, select: (pool: "a" | "b") => { url = pool === "a" ? a : b; } };
+  return { world, agent, requests, open, conflictAtFinalRead, revokeOnRead, revoke, revokeAtSnapshot, select: (pool: "a" | "b") => { url = pool === "a" ? a : b; } };
 }
 
 for (const mode of ["auto", "manual"] as const) {
@@ -7051,4 +7065,23 @@ for (const mode of ["manual", "auto"] as const) {
     await deliver(world, mode);
     assert.equal(world.sent.length, 1);
   });
+}
+
+for (const mode of ["auto", "manual"] as const) {
+  for (const conflicts of [1, 2]) {
+    test(`the final settings read must settle before a claimed send (${mode}, conflicting reads ${conflicts})`, async () => {
+      const { world, open, conflictAtFinalRead } = await pooledCodex();
+      await open();
+      await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
+      const before = await store.list();
+      conflictAtFinalRead(conflicts);
+      await deliver(world, mode);
+      if (conflicts === 2) {
+        assert.equal(world.sent.length, 0);
+        assert.deepEqual(await store.list(), before);
+        await deliver(world, mode);
+      }
+      assert.equal(world.sent.length, 1);
+    });
+  }
 }
