@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 // Run in the isolated daemon only. The provider starts with a configured URL and no trusted gateways.
 export async function gatewaySettings(page, provider, url, shot, settingsDir) {
   const button = name => page.getByRole('button', { name: name + ' for ' + provider, exact: true });
+  const actions = address => button('Gateway actions for ' + address);
+  const input = page.getByLabel('Trusted gateway base URL for ' + provider, { exact: true });
   const empty = button('Trusted gateways');
   const saved = button('Trusted gateways (1)');
   const trust = button('Trust ' + url);
@@ -12,6 +14,12 @@ export async function gatewaySettings(page, provider, url, shot, settingsDir) {
   assert.equal(await empty.getAttribute('aria-expanded'), 'false');
   await empty.click();
   await trust.waitFor();
+  assert.equal(await input.count(), 0, 'adding an address starts with Add gateway');
+  await page.getByText('Configured endpoints', { exact: true }).waitFor();
+  assert.equal(await button('Edit ' + url).count(), 0);
+  await button('Add gateway').click();
+  await input.waitFor();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.equal(await icon.count(), 0);
   await shot('ui-gateway-suggestion');
   await trust.click();
@@ -22,6 +30,10 @@ export async function gatewaySettings(page, provider, url, shot, settingsDir) {
   await saved.waitFor();
   await icon.waitFor();
   await shot('ui-gateway-trusted');
+  assert.equal(await button('Remove trust for ' + url).count(), 0);
+  await icon.hover();
+  await page.getByText('Trusted gateway', { exact: true }).first().waitFor();
+  await actions(url).click();
   await button('Remove trust for ' + url).click();
   await empty.waitFor();
   await trust.waitFor();
@@ -30,7 +42,7 @@ export async function gatewaySettings(page, provider, url, shot, settingsDir) {
   // Correct a suggestion without changing the provider's own configuration.
   const manual = 'https://manual.example/v1';
   const changed = 'https://manual.example/v2';
-  const input = page.getByLabel('Trusted gateway base URL for ' + provider, { exact: true });
+  await actions(url).click();
   await button('Edit ' + url).click();
   assert.equal(await input.inputValue(), url);
   await input.fill(manual + '/');
@@ -44,12 +56,15 @@ export async function gatewaySettings(page, provider, url, shot, settingsDir) {
   await button('Confirm trust for ' + manual).click();
   await saved.waitFor();
   await trust.waitFor();
+  await page.getByText('Other gateways', { exact: true }).waitFor();
   await shot('ui-gateway-manual');
 
+  await actions(manual).click();
   await button('Edit ' + manual).click();
   await input.fill(changed);
   await button('Trust ' + changed).click();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await actions(manual).click();
   await button('Edit ' + manual).click();
   await input.fill(changed);
   await button('Trust ' + changed).click();
@@ -67,9 +82,9 @@ export async function gatewaySettings(page, provider, url, shot, settingsDir) {
     }
   }
   await replace.click();
-  await button('Remove trust for ' + changed).waitFor();
+  await actions(changed).click();
   await saved.waitFor();
-  assert.equal(await button('Remove trust for ' + manual).count(), 0);
+  assert.equal(await actions(manual).count(), 0);
   await button('Remove trust for ' + changed).click();
   await empty.waitFor();
   assert.equal(await page.getByText(changed, { exact: true }).count(), 0);
