@@ -56,8 +56,8 @@ export interface Observation {
   route(provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined): SessionRoute;
   /**
    * Notes at once that a stop happened on `source`, and returns how to assess the stop's route, as
-   * `settledRoute` does, once a conflict it revealed is saved. While the session's opening has not
-   * said which CLI it runs, one that differs from what a refresh or another stop saw is a conflict.
+   * `settledRoute` does, once a conflict it revealed is saved. A CLI other than the session's opening,
+   * a refresh or another stop saw on this provider is a conflict, in whichever order they are known.
    */
   stopped(provider: string, source: UsageSource): (saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined) => Promise<SessionRoute>;
   /**
@@ -147,7 +147,10 @@ interface Life {
 interface ObservedCli {
   provider: string;
   cli: UsageSource;
+  /** One of them differed from another, or from the session's opening. */
   conflict: boolean;
+  /** Its conflict was handed on to be saved. */
+  saved?: true;
 }
 const newLife = (provider: string, opened: boolean, opening: LaunchContext): Life =>
   ({ provider, opened, opening, conflict: false, openingRead: Promise.resolve(), reading: Promise.resolve() });
@@ -212,20 +215,29 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
   /** Each agent's CLI as refreshes and stops saw it; a real opening or a forget starts it over. */
   const observed = new Map<string, ObservedCli>();
   /**
-   * Notes the CLI a refresh or a stop saw, and returns whether it agrees with those before it. A stop
-   * on another provider means an opening was missed, so only a refresh disagrees by its provider.
+   * Compares what refreshes and stops saw with the CLI the session opened under on the same
+   * provider, whichever of them became known last. A new conflict counts at once; the returned save
+   * is dropped if a real opening or a forget starts over first.
    */
-  const observe = (agentId: string, provider: string, cli: UsageSource, refresh: boolean): boolean => {
+  const compare = (agentId: string): Promise<void> | undefined => {
+    const seen = observed.get(agentId);
+    const life = launches.get(agentId)?.life;
+    if (!seen) return undefined;
+    if (life?.opening.cli && life.provider === seen.provider && life.opening.cli !== seen.cli) seen.conflict = true;
+    if (!seen.conflict || seen.saved) return undefined;
+    seen.saved = true;
+    return save(agentId, (saved) => saved.mark(agentId, seen.provider, () => observed.get(agentId) === seen));
+  };
+  /**
+   * Notes the CLI a refresh or a stop saw and compares it with those before it and the opening's. A
+   * stop on another provider means an opening was missed, so only a refresh disagrees by its provider.
+   */
+  const observe = (agentId: string, provider: string, cli: UsageSource, refresh: boolean): Promise<void> | undefined => {
     const last = observed.get(agentId);
     if (!last) observed.set(agentId, { provider, cli, conflict: false });
     else if (last.provider === provider ? last.cli !== cli : refresh) last.conflict = true;
     else Object.assign(last, { provider, cli });
-    return !observed.get(agentId)!.conflict;
-  };
-  /** Saves the conflict just observed, unless a real opening or a forget starts over first. */
-  const saveObserved = (agentId: string, provider: string): Promise<void> => {
-    const conflict = observed.get(agentId);
-    return save(agentId, (saved) => saved.mark(agentId, provider, () => observed.get(agentId) === conflict));
+    return compare(agentId);
   };
   const supersede = (agentId: string): Promise<void> => {
     superseded.add(agentId);
@@ -259,22 +271,29 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
         const marked = known ? mark() : undefined;
         if (!route) return cleared ?? marked;
         const read = Promise.all([route, cli]).then(([route, cli]) => ({ route, cli }), () => null);
+        let revealed: Promise<void> | undefined;
         const own = (async () => {
           await life.openingRead;
           const result = await read;
           if (refresh) {
             if (!result || !agrees(life.opening, launch, result)) life.conflict = true;
             // A later opening or a forget has started over, so this refresh says nothing about it.
-            if (result?.cli && !life.opening.cli && same() && !observe(agentId, provider, result.cli, true)) life.conflict = true;
+            if (result?.cli && !life.opening.cli && same()) {
+              void observe(agentId, provider, result.cli, true);
+              if (observed.get(agentId)?.conflict) life.conflict = true;
+            }
           } else if (result) {
             if (result.route) life.opening = routed(life.opening, result.route);
             if (result.cli) life.opening = { ...life.opening, cli: result.cli };
+            // A stop can be seen before its session's opening was read.
+            if (same()) revealed = compare(agentId);
           }
         })();
         if (!refresh) life.openingRead = own;
         life.reading = Promise.all([life.reading, own]).then(() => {});
         await own;
         await (cleared ?? marked);
+        await revealed;
         if (!same()) return;
         if (!refresh) await routeOpened?.(agentId, provider, life.opening, same).catch((error) => report("could not save a session's route", error));
         else if (life.conflict && !known) await mark();
@@ -285,7 +304,7 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
       if (superseded.has(agentId)) return;
       const newer = observed.get(agentId);
       // A stop can be seen before the rows could be read; one on another provider replaces the row's.
-      if (cli && !launch?.cli && (!newer || newer.provider === provider) && !observe(agentId, provider, cli, false)) void saveObserved(agentId, provider);
+      if (cli && !launch?.cli && (!newer || newer.provider === provider)) void observe(agentId, provider, cli, false);
       if (!launch || !(gatewayRoute(launch.route) || launch.cli)) return;
       const session = launches.get(agentId);
       if (!session) launches.set(agentId, { provider, launch, tokens: undefined, life: newLife(provider, false, launch) });
@@ -294,6 +313,7 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
         if (life.provider !== provider) life.conflict = true;
         Object.assign(life, { provider, opening: launch });
       }
+      void compare(agentId);
     },
     closed(agentId) {
       bumpSession(agentId);
@@ -360,12 +380,7 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
         },
         route,
         stopped(provider, source) {
-          const session = launches.get(agentId);
-          // The opening's own CLI decides, and each check compares with it.
-          const proven = session?.provider === provider && session.life.provider === provider && session.life.opening.cli;
-          const known = observed.get(agentId)?.conflict;
-          const noted = current() && !proven && !observe(agentId, provider, source, false) && !known
-            ? saveObserved(agentId, provider) : undefined;
+          const noted = current() ? observe(agentId, provider, source, false) : undefined;
           return async (saved) => {
             await noted;
             return settledRoute(provider, saved, source);
