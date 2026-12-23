@@ -6696,3 +6696,47 @@ for (const mode of ["auto", "manual"] as const) {
     }
   }
 }
+
+for (const mode of ["auto", "manual"] as const) {
+  for (const sample of ["overload", "schedule", "inspection"] as const) {
+    for (const { opening, reason, changed, restart, expected } of [
+      { opening: true, reason: "refresh", changed: true, restart: false, expected: 0 },
+      { opening: false, reason: "refresh", changed: true, restart: true, expected: 0 },
+      { opening: true, reason: "refresh", changed: false, restart: false, expected: 1 },
+      { opening: true, reason: "resume", changed: true, restart: false, expected: 1 },
+    ] as const) {
+      test(`late CLI sample at ${sample} across ${reason} (open ${opening}, changed ${changed}, ${mode})`, { timeout: 10000 }, async () => {
+        const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
+        const options = { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS, readResumeSettings: async () => labs };
+        const world = await codexRoutes(() => "native", options);
+        let phase = "normal";
+        const config = { get: async () => {
+          const source = phase === "sample" && changed ? "claude" : "codex";
+          const snapshot = { config: { providers: { team: { extends: source, env } } } };
+          if (phase === "sample") {
+            phase = "returned";
+            await world.open(reason);
+          } else if (phase === "schedule") phase = "sample";
+          return snapshot;
+        } };
+        Object.assign(world.api, { config });
+        if (opening) await world.open();
+        await world.stop();
+        const [original] = await store.list();
+        assert.ok(original?.identity);
+        phase = sample === "inspection" ? "schedule" : "sample";
+        if (sample === "overload") {
+          const outcome = failed(changed ? "API Error: 529 Overloaded" : CAPACITY);
+          await world.resumer.onTurnEnded(turnEnded("a1", "team", outcome), world.api);
+        } else await world.stop();
+        assert.equal(phase, "returned");
+        assert.equal((await store.list())[0]?.id, original.id, "a stale stop cannot replace the reservation");
+        const delivery = restart ? await codexRoutes(() => "native", options) : world;
+        Object.assign(delivery.api, { config });
+        await deliver(delivery, mode);
+        assert.equal(delivery.sent.length, expected);
+        if (!expected) assert.equal((await store.list())[0]?.state, "pending");
+      });
+    }
+  }
+}
