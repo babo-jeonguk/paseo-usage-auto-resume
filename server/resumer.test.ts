@@ -6489,3 +6489,24 @@ for (const newer of [false, true]) {
     assert.equal(restarted.sent.length, newer ? 1 : 0);
   });
 }
+
+for (const mode of ["auto", "manual"] as const) {
+  test(`a missed opening does not hide a later CLI change after restart (${mode})`, async () => {
+    let source = "codex";
+    const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
+    const config = { get: async () => ({ config: { providers: { team: { extends: source, env } } } }) };
+    const options = { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS };
+    const first = await codexRoutes(() => "native", options);
+    Object.assign(first.api, { config });
+    await first.stop();
+    assert.ok((await store.list())[0]?.identity);
+    source = "claude";
+    await first.open();
+    source = "codex";
+    const restarted = await codexRoutes(() => "native", options);
+    Object.assign(restarted.api, { config });
+    await deliver(restarted, mode);
+    assert.equal(restarted.sent.length, 0);
+    assert.equal((await store.list())[0]?.state, "pending");
+  });
+}
