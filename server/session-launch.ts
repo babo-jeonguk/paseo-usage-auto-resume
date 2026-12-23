@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { normalizeGatewayUrl, USAGE_SOURCES, type UsageSource } from "../shared/settings";
@@ -121,10 +122,13 @@ export function withRoute(launch: LaunchContext, opening: LaunchContext): Launch
   };
 }
 
-/** Whether two launches say the same about a session's route. One without a CLI says nothing about it. */
+/** All that `withRoute` takes from an opening. */
+const routeEvidence = (launch: LaunchContext | undefined) =>
+  [launch?.route, launch?.cli, ...OWN_URLS.flatMap((key) => [launch?.authEnv[key], launch?.fingerprints?.[key]])];
+
+/** Whether two launches hold the same evidence of a session's route; one that lacks some of it differs. */
 export const sameRoute = (left: LaunchContext | undefined, right: LaunchContext): boolean =>
-  gatewayRoute(left?.route) === gatewayRoute(right.route) && (!left?.cli || left.cli === right.cli) &&
-  left?.fingerprints?.ANTHROPIC_BASE_URL === right.fingerprints?.ANTHROPIC_BASE_URL;
+  isDeepStrictEqual(routeEvidence(left), routeEvidence(right));
 
 /**
  * Credential flags become placeholders that cannot authenticate. An automation token is restored
