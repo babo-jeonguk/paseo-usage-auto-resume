@@ -6510,3 +6510,36 @@ for (const mode of ["auto", "manual"] as const) {
     assert.equal((await store.list())[0]?.state, "pending");
   });
 }
+
+for (const mode of ["auto", "manual"] as const) {
+  for (const scenario of ["same CLI", "round trip", "restart between", "restart after", "restart before", "reopen", "before stop"] as const) {
+    test(`refresh CLI evidence after a missed open: ${scenario} (${mode})`, async () => {
+      let source = "codex";
+      const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
+      const config = { get: async () => ({ config: { providers: { team: { extends: source, env } } } }) };
+      const start = async () => {
+        const world = await codexRoutes(() => "native", { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS });
+        Object.assign(world.api, { config });
+        return world;
+      };
+      let world = await start();
+      if (scenario !== "before stop") {
+        await world.stop();
+        assert.ok((await store.list())[0]?.identity);
+      }
+      if (scenario === "restart before") world = await start();
+      if (scenario !== "same CLI") source = "claude";
+      await world.open("refresh");
+      if (scenario === "restart between") world = await start();
+      source = "codex";
+      await world.open("refresh");
+      if (scenario === "before stop") await world.stop();
+      if (scenario === "restart after") world = await start();
+      if (scenario === "reopen") await world.open();
+      await deliver(world, mode);
+      const allowed = scenario === "same CLI" || scenario === "reopen";
+      assert.equal(world.sent.length, allowed ? 1 : 0);
+      if (!allowed) assert.equal((await store.list())[0]?.state, "pending");
+    });
+  }
+}
