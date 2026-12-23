@@ -3,11 +3,13 @@ import type { AtWrite } from "./session-freshness";
 import { routeFingerprint } from "./session-launch";
 import type { ResumeJob } from "./store";
 
+type BoundGateway = Pick<ResumeJob, "provider" | "cli" | "gatewayUrl">;
+
 /**
  * Whether these settings no longer trust the gateway a reservation is bound to. Its other URLs do
  * not matter, and a row saved without its URL never counts.
  */
-export const trustRemoved = ({ provider, cli, gatewayUrl }: ResumeJob, settings: ProviderSettings): boolean =>
+export const trustRemoved = ({ provider, cli, gatewayUrl }: BoundGateway, settings: Pick<ProviderSettings, "trustedGateways">): boolean =>
   !!cli && !!gatewayUrl && !trustedUrls(settings.trustedGateways, provider, cli).some((url) => routeFingerprint(url) === gatewayUrl);
 
 /** Notices any change to a provider's trusted gateways, including one that was undone since. */
@@ -16,6 +18,8 @@ export interface TrustRevisions {
   observe(settings: ProviderSettings | null): void;
   /** Whether the provider's trust is still exactly as it was when this was called. */
   pin(provider: string): AtWrite;
+  /** `trustRemoved` by the settings last observed, without a read; false while they cannot be read. */
+  removed(bound: BoundGateway): boolean;
 }
 
 export function createTrustRevisions(): TrustRevisions {
@@ -39,5 +43,6 @@ export function createTrustRevisions(): TrustRevisions {
       const pinned = revision(provider);
       return () => revision(provider) === pinned;
     },
+    removed: (bound) => !!last && trustRemoved(bound, { trustedGateways: last }),
   };
 }

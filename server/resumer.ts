@@ -20,7 +20,7 @@ import { readCodexConfig } from "./codex-usage";
 import type { GatewayContext } from "./native-check";
 import { openedClaudeRoute, openedCodexRoute, type CodexConfigReader } from "./trusted-gateway";
 import { routeUrl, UNREAD_ROUTE } from "./session-launch";
-import { planFor, unknownCheck } from "./quota";
+import { planFor, unknownCheck, type SubscriptionCheck } from "./quota";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
@@ -237,7 +237,8 @@ export function createResumer(options: {
     if (!settings) return;
     const trustKept = trust.pin(seen.provider);
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
-    const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage", settings.trustedGateways, { for: "planning", observed });
+    const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage", settings.trustedGateways,
+      { for: "planning", observed, holds: () => trustKept() && session.holds() });
     // The stop belongs to the CLI it happened on, which the provider no longer runs, so nothing is
     // planned; a live stop read under two CLIs leaves in doubt which one its session runs.
     if (check.cliChanged) {
@@ -268,20 +269,25 @@ export function createResumer(options: {
     const bound = !check.gateway || observed;
     // Its opening may have been read since the check, and a restart needs what it said.
     const { launch } = observation.route(seen.provider, previous);
-    const plan: Plan = resetAt ? { kind: "reset", resetAt } : planFor(check, at);
+    // A verified gateway is the one the session opened on.
+    const gatewayUrl = bound && check.gateway && check.identity ? routeUrl(launch?.route) : undefined;
+    // Trust that changed since the check leaves only a stop on a gateway known to be still trusted,
+    // without the usage read before the change; its delivery reads that again.
+    const trusted = () => !check.gateway || trustKept() ||
+      (!!gatewayUrl && !trust.removed({ provider: seen.provider, cli: source, gatewayUrl }));
+    const usage: SubscriptionCheck = check.gateway && !trustKept() ? { auth: check.auth, status: "unknown" } : check;
+    const plan: Plan = resetAt ? { kind: "reset", resetAt } : planFor(usage, at);
     const stop = {
       id: randomUUID(),
       agentId: agent.id, provider: seen.provider, plan, at: overload ? observedAt : at, baseline: admitted.baseline,
       stoppedAt: observedAt.toISOString(), cli: source, identity: bound ? check.identity : undefined, gateway: !!check.gateway,
-      // A verified gateway is the one the session opened on.
-      gatewayUrl: bound && check.gateway && check.identity ? routeUrl(launch?.route) : undefined,
-      model: subscriptionModel(agent), launch, background,
+      gatewayUrl, model: subscriptionModel(agent), launch, background,
     };
     const written = await rows.plan(
       stop,
       overload ? "overload" : "limit",
       admitted.seen ? { kind: "turn", seen: admitted.seen } : { kind: "scan" },
-      admitted.guard,
+      () => admitted.guard() && trusted(),
       titleOf(agent),
     );
     if (written) await settingsRetirement.afterPlan(written);

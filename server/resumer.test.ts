@@ -6817,10 +6817,15 @@ async function pooledCodex(limits: unknown[] = []) {
   const env = { OPENAI_BASE_URL: "", POOL_KEY: "fixture" };
   Object.assign(world.api, { config: { get: async () => ({ config: { providers: { codex: { env } } } }) } });
   const open = () => world.resumer.rememberSession({ ...codexOpen, cwd: dir, reason: "resume", env: { OPENAI_BASE_URL: "" } }, world.api);
-  const revokeAtSnapshot = () => {
+  const revokeAtSnapshot = (restore = false) => {
     duringSnapshot = async () => {
+      const previous = settings;
       settings = DEFAULT_PROVIDER_SETTINGS;
       await world.resumer.reconcileProviders();
+      if (restore) {
+        settings = previous;
+        await world.resumer.reconcileProviders();
+      }
     };
   };
   return { world, agent, requests, open, revokeAtSnapshot, select: (pool: "a" | "b") => { url = pool === "a" ? a : b; } };
@@ -6913,5 +6918,22 @@ for (const phase of ["planning", "auto", "manual"] as const) {
     assert.equal(world.sent.length, 0);
     assert.deepEqual(await store.list(), []);
     if (phase !== "planning") assert.equal((await history.list())[0]?.reason, "api_route");
+  });
+}
+
+for (const mode of ["auto", "manual"] as const) {
+  test(`a restored trust list defers the pooled request until a fresh check (${mode})`, async () => {
+    const { world, requests, open, revokeAtSnapshot } = await pooledCodex();
+    await open();
+    await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
+    const before = await store.list();
+    revokeAtSnapshot(true);
+    await deliver(world, mode);
+    assert.deepEqual(requests, []);
+    assert.equal(world.sent.length, 0);
+    assert.deepEqual(await store.list(), before);
+    await deliver(world, mode);
+    assert.deepEqual(requests, ["https://a.example/v1/usage"]);
+    assert.equal(world.sent.length, 1);
   });
 }

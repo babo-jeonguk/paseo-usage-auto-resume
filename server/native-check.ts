@@ -5,11 +5,15 @@ import { record, timedRead } from "./usage-read";
 
 export type CheckMode = "identity" | "usage";
 /** What a check is for, which decides how far it may go with a trusted gateway. A check without one stands alone. */
-export type GatewayContext =
+export type GatewayContext = {
+  /** Whether the trust and the session the check began with still hold, asked right before a gateway's usage is. */
+  holds: () => boolean;
+} & (
   /** Scheduling a stop: `observed` when it was seen live in a session seen opening on its provider. */
   | { for: "planning"; observed: boolean }
   /** Delivering a reservation bound to `identity`, undefined when its stop verified no account or route. */
-  | { for: "delivery"; identity: string | undefined };
+  | { for: "delivery"; identity: string | undefined }
+);
 export type NativeRequest = {
   binary: string;
   options: { cwd: string; env: NodeJS.ProcessEnv };
