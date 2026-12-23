@@ -85,6 +85,8 @@ test("expanding one provider suggests only a usable Claude environment URL and n
     ["https://user:secret@pool.example", null],
     ["https://pool.example/?token=secret", null],
     ["https://pool.example/#secret", null],
+    ["https://pool.example/?", null],
+    ["https://pool.example/#", null],
   ] as const) {
     const api = {
       config: { get: async () => ({ config: { providers: {

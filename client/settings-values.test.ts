@@ -60,3 +60,9 @@ test("gateway edits distinguish an unchanged address from a duplicate and enforc
   assert.equal(gatewayDraft(longest, []).url, longest);
   assert.equal(gatewayDraft(longest + "a", []).url, null);
 });
+
+test("a full provider can replace a trusted address with the configured suggestion", () => {
+  const saved = Array.from({ length: 32 }, (_, i) => `https://manual${i}.example`);
+  const suggestion = "https://pool.example/v1";
+  assert.deepEqual(gatewayDraft(suggestion + "/", saved, suggestion, saved[0]), { url: suggestion, problem: null });
+});
