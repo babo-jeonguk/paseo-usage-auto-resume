@@ -4,14 +4,14 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ComponentProps, type ComponentType } from "react";
 import { ActivityIndicator, Pressable, Text, useWindowDimensions, View } from "react-native";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
-import { listProvidersRpc, listScheduledRpc } from "../shared/rpc";
-import { isProviderOn, normalizeGatewayUrl, PROMPT_MAX_CHARS, providerSettings, ProviderSettingsSchema, resumeSettings, ResumeSettingsSchema, USAGE_SOURCES, type TrustedGatewayCli } from "../shared/settings";
+import { listProvidersRpc, listScheduledRpc, type DiscoveredProvider } from "../shared/rpc";
+import { isProviderOn, PROMPT_MAX_CHARS, providerSettings, ProviderSettingsSchema, resumeSettings, ResumeSettingsSchema, trustedUrls, USAGE_SOURCES, type TrustedGatewayCli } from "../shared/settings";
 import { filled, outlined } from "./button-styles";
 import { charactersLeft } from "./characters-left";
 import { jobsQueryKey } from "./query-keys";
 import type { SaveFailure } from "./save-failure";
-import { OVERLOAD_RETRY_LABEL, type ProviderEdits, type ResumeEdits } from "./settings-edits";
-import { promptToSave, providerHint, sortProviders } from "./settings-values";
+import { gatewaysKey, OVERLOAD_RETRY_LABEL, type ProviderEdits, type ResumeEdits } from "./settings-edits";
+import { gatewayDraft, promptToSave, providerHint, sortProviders, trustedGatewaysLabel } from "./settings-values";
 import { accentText, bodyText, dangerText, headingText, inputText, mutedText } from "./text-styles";
 import { Toggle } from "./toggle";
 import { useProviderEdits, useResumeEdits } from "./use-settings-edits";
@@ -46,83 +46,95 @@ function SaveFailureNote({ failure, onReload, saving, colors }: { failure: SaveF
   );
 }
 
-function TrustedGatewaysCard({ cli, settings, edits, theme }: { cli: TrustedGatewayCli; settings: ReadySettings; edits: ReadyProviderEdits; theme: Theme }) {
+/** One provider's trusted gateways, under its switch: collapsed until opened, and the draft survives closing. */
+function TrustedGateways({ provider, settings, edits, theme }: {
+  provider: DiscoveredProvider & { cli: TrustedGatewayCli };
+  settings: ReadySettings;
+  edits: ReadyProviderEdits;
+  theme: Theme;
+}) {
   const { colors } = theme;
+  const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
-  const gateways = settings.values.trustedGateways[cli];
-  const normalized = normalizeGatewayUrl(draft);
-  const duplicate = normalized !== null && gateways.includes(normalized);
-  const invalid = draft.trim().length > 0 && normalized === null;
-  const save = (next: string[], message: string) => edits.trustedGateway(cli, next, message);
+  const urls = trustedUrls(settings.values.trustedGateways, provider.id, provider.cli);
+  const { url: next, problem } = gatewayDraft(draft, urls);
+  const canAdd = next !== null && !settings.saving;
   const add = async () => {
-    if (!normalized || duplicate || settings.saving) return;
-    if (await save([...gateways, normalized], `${CLI_NAMES[cli]} trusted gateway added`)) setDraft("");
+    if (next === null || settings.saving) return;
+    if (await edits.trustedGateways(provider, [...urls, next], `Trusted gateway added for ${provider.label}`)) setDraft("");
   };
-  const remove = (url: string) => void save(gateways.filter((entry) => entry !== url), `${CLI_NAMES[cli]} trusted gateway removed`);
-  const canAdd = normalized !== null && !duplicate && !settings.saving;
+  const remove = (url: string) =>
+    void edits.trustedGateways(provider, urls.filter((entry) => entry !== url), `Trusted gateway removed for ${provider.label}`);
+  const label = trustedGatewaysLabel(urls.length);
   return (
-    <SettingsCard>
-      <View style={{ gap: 10, paddingVertical: 16, paddingHorizontal: 16 }}>
-        <View style={{ gap: 4 }}>
-          <Text style={bodyText(colors)}>Trusted gateways</Text>
+    <View style={{ gap: 10, paddingHorizontal: 16, paddingBottom: 12 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${label} for ${provider.label}`}
+        accessibilityState={{ expanded: open }}
+        aria-expanded={open}
+        onPress={() => setOpen(!open)}
+        hitSlop={6}
+        style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 6, minHeight: 28, opacity: pressed ? 0.7 : 1 })}
+      >
+        <Icon name={open ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
+        <Text style={mutedText(colors)}>{label}</Text>
+      </Pressable>
+      {open ? (
+        <>
           <Text style={mutedText(colors)}>
-            Exact base URLs that may use subscription billing through a gateway. Add a URL only after confirming how the gateway bills; the plugin cannot verify the subscription behind it. Local addresses must be added here explicitly.
+            Only add gateways you've confirmed use subscription billing. This plugin can't verify how a gateway bills.
           </Text>
-        </View>
-        {gateways.length === 0 ? (
-          <Text style={mutedText(colors)}>No trusted gateways.</Text>
-        ) : gateways.map((url) => (
-          <View key={url} style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-            <Text selectable style={[bodyText(colors), { flexGrow: 1, flexShrink: 1, flexBasis: 180 }]}>{url}</Text>
+          {urls.map((url) => (
+            <View key={url} style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <Text selectable style={[bodyText(colors), { flexGrow: 1, flexShrink: 1, flexBasis: 180 }]}>{url}</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Remove trusted gateway ${url} for ${provider.label}`}
+                accessibilityState={{ disabled: settings.saving }}
+                disabled={settings.saving}
+                onPress={() => remove(url)}
+                style={({ pressed }) => outlined(colors, pressed, settings.saving)}
+              >
+                <Text style={bodyText(colors)}>Remove</Text>
+              </Pressable>
+            </View>
+          ))}
+          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <TextInput
+              accessibilityLabel={`Trusted gateway base URL for ${provider.label}`}
+              value={draft}
+              onChangeText={setDraft}
+              onSubmitEditing={() => void add()}
+              editable={!settings.saving}
+              placeholder="https://gateway.example"
+              placeholderTextColor={colors.foregroundMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={{
+                ...inputText(colors),
+                flexGrow: 1, flexShrink: 1, flexBasis: 220, minHeight: 40,
+                paddingVertical: 8, paddingHorizontal: 12,
+                borderWidth: 1, borderColor: colors.border, borderRadius: 6,
+                backgroundColor: colors.surface2,
+              }}
+            />
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Remove trusted ${CLI_NAMES[cli]} gateway ${url}`}
-              accessibilityState={{ disabled: settings.saving }}
-              disabled={settings.saving}
-              onPress={() => remove(url)}
-              style={({ pressed }) => outlined(colors, pressed, settings.saving)}
+              accessibilityLabel={`Add trusted gateway for ${provider.label}`}
+              accessibilityState={{ disabled: !canAdd }}
+              disabled={!canAdd}
+              onPress={() => void add()}
+              style={({ pressed }) => filled(colors, pressed, !canAdd)}
             >
-              <Text style={bodyText(colors)}>Remove</Text>
+              <Text style={accentText(colors)}>Add</Text>
             </Pressable>
           </View>
-        ))}
-        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          <TextInput
-            accessibilityLabel={`${CLI_NAMES[cli]} trusted gateway base URL`}
-            value={draft}
-            onChangeText={setDraft}
-            editable={!settings.saving}
-            placeholder="https://gateway.example"
-            placeholderTextColor={colors.foregroundMuted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={{
-              ...inputText(colors),
-              flexGrow: 1, flexShrink: 1, flexBasis: 220, minHeight: 40,
-              paddingVertical: 8, paddingHorizontal: 12,
-              borderWidth: 1, borderColor: colors.border, borderRadius: 6,
-              backgroundColor: colors.surface2,
-            }}
-          />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Add trusted ${CLI_NAMES[cli]} gateway`}
-            accessibilityState={{ disabled: !canAdd }}
-            disabled={!canAdd}
-            onPress={() => void add()}
-            style={({ pressed }) => filled(colors, pressed, !canAdd)}
-          >
-            <Text style={accentText(colors)}>Add</Text>
-          </Pressable>
-        </View>
-        {invalid ? (
-          <Text style={dangerText(colors)}>Enter an http(s) base URL without credentials, query or fragment.</Text>
-        ) : duplicate ? (
-          <Text style={dangerText(colors)}>This gateway is already trusted.</Text>
-        ) : null}
-        <SaveFailureNote failure={edits.failureFor(`gateway-${cli}`)} onReload={edits.reloadFailure} saving={settings.saving} colors={colors} />
-      </View>
-    </SettingsCard>
+          {problem ? <Text accessibilityLiveRegion="polite" style={dangerText(colors)}>{problem}</Text> : null}
+        </>
+      ) : null}
+      <SaveFailureNote failure={edits.failureFor(gatewaysKey(provider.id))} onReload={edits.reloadFailure} saving={settings.saving} colors={colors} />
+    </View>
   );
 }
 
@@ -189,7 +201,7 @@ function ProviderSwitches({ settings, edits, host, theme }: { settings: ReadySet
             <SettingsCard>
               {rows.map((provider) => {
                 const on = isProviderOn(provider.id, settings.values);
-                return (
+                const row = (
                   <SettingsSwitch
                     key={provider.id}
                     label={provider.label}
@@ -199,11 +211,15 @@ function ProviderSwitches({ settings, edits, host, theme }: { settings: ReadySet
                     disabled={settings.saving}
                   />
                 );
+                // Only these CLIs have gateways; each provider keeps its own list under its switch.
+                return cli === "claude" || cli === "codex" ? (
+                  <View key={provider.id}>
+                    {row}
+                    <TrustedGateways provider={{ ...provider, cli }} settings={settings} edits={edits} theme={theme} />
+                  </View>
+                ) : row;
               })}
             </SettingsCard>
-            {cli === "claude" || cli === "codex" ? (
-              <TrustedGatewaysCard cli={cli} settings={settings} edits={edits} theme={theme} />
-            ) : null}
             <SaveFailureNote failure={rows.map((provider) => edits.failureFor(provider.id)).find(Boolean) ?? null} onReload={edits.reloadFailure} saving={settings.saving} colors={theme.colors} />
           </SettingsSection>
         );
@@ -459,7 +475,7 @@ export function ProviderSettingsScreen({ theme, host }: PluginSurfaceProps) {
             {edits.status === "invalid" ? (
               <SettingsAction
                 label="Reset provider settings"
-                hint="Turns every Claude, Codex, Antigravity, and OpenCode provider back on."
+                hint="Turns every Claude, Codex, Antigravity, and OpenCode provider back on and removes trusted gateways."
                 actionLabel="Reset"
                 disabled={settings.saving}
                 onPress={() => void edits.resetDocument()}

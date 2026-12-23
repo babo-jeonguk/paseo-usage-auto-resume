@@ -328,47 +328,59 @@ test("an unreadable agent and a closed connection reach the caller as they are, 
   }
 });
 
-test("trusted gateway delivery rechecks its route before claiming and cancels if it changed", async (t) => {
-  const trustedGateways: TrustedGateways = { claude: [], codex: ["https://gateway.example"] };
-  const gatewayReady: SubscriptionCheck = {
-    auth: "subscription", status: "ready", identity: "route-a", trustedGateway: "https://gateway.example",
-  };
-  for (const [label, changed, reason] of [
-    ["an untrusted API route", { auth: "api" as const, status: "unknown" as const }, "api_route"],
-    ["a different trusted route", {
-      auth: "subscription" as const, status: "unknown" as const, identity: "route-b", trustedGateway: "https://gateway-b.example",
-    }, "account_changed"],
-  ] as const) {
+const trustedGateways: TrustedGateways = { codex: { cli: "codex", urls: ["https://gateway.example"] } };
+/** A gateway check whose session proves the route it would take. */
+const gateway = (route: string, fields: Partial<SubscriptionCheck> = {}) => check({ identity: route, gateway: route, ...fields });
+/** The route a continue would take now, which the session does not prove. */
+const unproven = (route: string): SubscriptionCheck => ({ auth: "unknown", status: "unknown", gateway: route });
+
+test("a trusted gateway's route is checked again just before the claim", async (t) => {
+  const cases: Array<[string, SubscriptionCheck, object, object]> = [
+    ["the same route", gateway("route-a", { status: "unknown" }), { result: "sent" }, { result: "sent" }],
+    ["trust removed, or an untrusted route", { auth: "api", status: "unknown" }, { result: "canceled", reason: "api_route" }, { result: "canceled", reason: "api_route" }],
+    ["another trusted route", gateway("route-b"), { result: "canceled", reason: "account_changed" }, { result: "canceled", reason: "account_changed" }],
+    ["another trusted route configured under an open session", unproven("route-b"), { result: "canceled", reason: "account_changed" }, { result: "canceled", reason: "account_changed" }],
+    ["a login", check({ identity: "account-a", status: "unknown" }), { result: "canceled", reason: "account_changed" }, { result: "canceled", reason: "account_changed" }],
+    ["a session that no longer proves it", unproven("route-a"), { result: "postponed" }, { result: "unverified", waiting: "auth" }],
+    ["an unreadable configuration", { auth: "unknown", status: "unknown" }, { result: "postponed" }, { result: "unverified", waiting: "auth" }],
+  ];
+  for (const [label, second, auto, manual] of cases) for (const mode of ["auto", "manual"] as const) {
     let checks = 0;
-    const w = await world(t, job({ identity: "route-a" }), {
-      provider: provider({ trustedGateways }),
-      usage: () => (++checks === 1 ? gatewayReady : changed),
-    });
-    assert.deepEqual(await w.attempt("auto"), { result: "canceled", reason }, label);
-    assert.deepEqual(w.sent, [], label);
-    assert.deepEqual(await w.results(), [`canceled/${reason}`], label);
-    assert.deepEqual(w.inspectCalls.map((call) => [call.mode, call.trustedGateways]), [
-      [undefined, trustedGateways], ["identity", trustedGateways],
-    ], label);
+    const row = job({ identity: "route-a" });
+    const w = await world(t, row, { provider: provider({ trustedGateways }), usage: () => (++checks === 1 ? gateway("route-a") : second) });
+    const outcome = await w.attempt(mode);
+    assert.deepEqual(outcome, mode === "auto" ? auto : manual, `${label} (${mode})`);
+    assert.equal(w.sent.length, outcome.result === "sent" ? 1 : 0, label);
+    assert.deepEqual(w.inspectCalls, [{ mode: undefined, trustedGateways }, { mode: "identity", trustedGateways }], label);
+    if (outcome.result === "postponed" || outcome.result === "unverified") assert.deepEqual(plain(await w.row()), plain(row), "nothing is decided");
   }
+});
 
-  let readyChecks = 0;
-  const ready = await world(t, job({ identity: "route-a" }), {
-    provider: provider({ trustedGateways }),
-    usage: () => (++readyChecks === 1 ? gatewayReady : { ...gatewayReady, status: "unknown" }),
-  });
-  assert.deepEqual(await ready.attempt("auto"), { result: "sent" });
-  assert.equal(ready.sent.length, 1);
-  assert.deepEqual(ready.inspectCalls.map((call) => [call.mode, call.trustedGateways]), [
-    [undefined, trustedGateways], ["identity", trustedGateways],
-  ]);
+test("a gateway route its stop never verified is held, and never learned from a later check", async (t) => {
+  for (const usage of [
+    gateway("route-b"), gateway("route-b", { status: "limited", windows: [{ id: "w", usedPct: 100, resetAt: LATER }] }), unproven("route-b"),
+  ]) for (const mode of ["auto", "manual"] as const) {
+    const w = await world(t, job(), { provider: provider({ trustedGateways }), usage });
+    w.sessions.opened({ agentId: "a1", provider: "codex", purpose: "interactive", env: { CODEX_HOME: "/later" } });
+    assert.deepEqual(await w.attempt(mode), mode === "auto" ? { result: "postponed" } : { result: "unverified", waiting: "auth" });
+    const row = await w.row();
+    assert.deepEqual([row?.state, row?.identity, row?.launch], ["pending", undefined, undefined], JSON.stringify(usage));
+    assert.deepEqual(w.sent, []);
+  }
+});
 
-  let manualChecks = 0;
-  const manual = await world(t, job({ identity: "route-a" }), {
-    provider: provider({ trustedGateways }),
-    usage: () => (++manualChecks === 1 ? gatewayReady : { auth: "unknown", status: "unknown" }),
-  });
-  assert.deepEqual(await manual.attempt("manual"), { result: "unverified", waiting: "auth" });
-  assert.deepEqual(manual.sent, []);
-  assert.equal((await manual.row())!.state, "pending");
+test("a reservation bound to an account or a gateway is canceled once the other would be used", async (t) => {
+  const cases: Array<[string, SubscriptionCheck]> = [
+    ["account-a", gateway("route-a")], ["account-a", unproven("route-a")], ["route-a", check({ identity: "account-a" })],
+  ];
+  for (const [identity, usage] of cases) {
+    const w = await world(t, job({ identity }), { provider: provider({ trustedGateways }), usage });
+    assert.deepEqual(await w.attempt("auto"), { result: "canceled", reason: "account_changed" }, identity);
+  }
+});
+
+test("a normal login still binds a reservation whose stop could not verify it", async (t) => {
+  const w = await world(t, job(), { usage: check({ identity: "account-a" }) });
+  assert.deepEqual(await w.attempt("auto"), { result: "sent" });
+  assert.equal((await w.row())!.identity, "account-a");
 });

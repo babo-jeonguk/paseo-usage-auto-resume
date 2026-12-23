@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyLaunch, captureLaunch, captureTokens, StoredLaunchSchema } from "./session-launch";
+import { applyLaunch, captureLaunch, captureTokens, PLACEHOLDER, routed, StoredLaunchSchema } from "./session-launch";
 
 // What a reservation keeps of the session it was made in, and the environment a check gets back from it.
 
@@ -49,4 +49,16 @@ test("the session's own environment replaces the daemon's, and without a session
   assert.equal(env.KEPT, "kept");
   assert.deepEqual(applyLaunch(base, undefined, undefined), base);
   assert.equal(base.CODEX_HOME, "/daemon", "the daemon's environment itself is not changed");
+});
+
+test("a session's own base URL is never replaced by the provider's, and never saved", () => {
+  for (const key of ["ANTHROPIC_BASE_URL", "OPENAI_BASE_URL"]) {
+    const launch = captureLaunch({ env: { [key]: "https://session.example/private" } });
+    assert.doesNotMatch(JSON.stringify(launch), /session|private/);
+    assert.equal(applyLaunch({ [key]: "https://trusted.example" }, launch, undefined)[key], PLACEHOLDER);
+  }
+  const launch = captureLaunch({ env: { CLAUDE_CODE_OAUTH_TOKEN: "private-setup-token" } });
+  const known = routed(launch, "route-fingerprint");
+  assert.deepEqual(known.fingerprints, { ...launch.fingerprints, ANTHROPIC_BASE_URL: "route-fingerprint" });
+  assert.deepEqual(StoredLaunchSchema.parse(JSON.parse(JSON.stringify(known))), known);
 });

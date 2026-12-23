@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { TrustedGateways } from "../shared/settings";
 import { isExhausted, type QuotaWindow, type SubscriptionCheck } from "./quota";
 import { throwIfConnectionClosed } from "./connection";
 import { record, timedRead } from "./usage-read";
@@ -11,7 +10,10 @@ export type NativeRequest = {
   model: string | undefined;
   at: Date;
   mode: CheckMode;
-  trustedGateways?: TrustedGateways;
+  /** Gateway base URLs the user trusts for this agent's provider. */
+  trusted: readonly string[];
+  /** Fingerprint of the base URL the agent's Claude session was opened on, when it was seen. */
+  openedRoute?: string;
 };
 export type NativeCheck = (request: NativeRequest) => Promise<SubscriptionCheck>;
 

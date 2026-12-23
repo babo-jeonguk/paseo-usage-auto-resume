@@ -56,7 +56,7 @@ export default function contribute(server: PluginServerContext) {
 
   // Hooks return at once: detection reads the agent and usage, which must not hold up the daemon.
   const stops = [
-    server.addHook("agent.open.before", async ({ request }) => resumer.rememberSession(request)),
+    server.addHook("agent.open.before", async ({ request }, { paseo }) => void resumer.rememberSession(request, paseo)),
     settings.subscribe(onProviderSettings),
     promptSettings.subscribe(() => void resumer.reconcileOverload().catch(report)),
     server.addHook("agent.turn.before", async (event, { paseo }) => {

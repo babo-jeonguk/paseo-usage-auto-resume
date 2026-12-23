@@ -8,7 +8,7 @@ import {
   type NativeCheck,
 } from "./native-check";
 import { READ_TIMEOUT_MS, finiteNumber, record } from "./usage-read";
-import { codexLbUsage, codexLbUsageUrl, trustedGatewayIdentity, trustedGatewayUrl } from "./trusted-gateway";
+import { codexLbUsage, codexLbUsageUrl, trustedGatewayIdentity, trustedMatch } from "./trusted-gateway";
 
 /** Codex auth methods that name an access token rather than a saved ChatGPT login. */
 const ACCESS_TOKEN_METHODS = ["personalAccessToken", "agentIdentity"];
@@ -118,7 +118,7 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
   const { json } = nativeHttp(deps.fetch ?? fetch);
 
   const checkCodex: NativeCheck = async (request) => {
-    const { binary, options, model, mode, trustedGateways } = request;
+    const { binary, options, model, mode, trusted } = request;
     const env = options.env;
     // Codex's app-server reports the credential it uses; only the base URL is invisible to it.
     if (env.OPENAI_BASE_URL) return apiCheck();
@@ -127,11 +127,11 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
     const resolved = record(record(snapshot.config).config);
     const providerName = string(resolved.model_provider) ?? "openai";
     const configured = record(record(resolved.model_providers)[providerName]);
-    const gateway = trustedGatewayUrl(trustedGateways, "codex", string(configured.base_url));
+    const gateway = trustedMatch(trusted, string(configured.base_url));
     if (gateway) {
       if (!model) return unknownCheck();
       const identity = trustedGatewayIdentity("codex", gateway, model);
-      if (mode === "identity") return { auth: "subscription", status: "unknown", identity, trustedGateway: gateway };
+      if (mode === "identity") return { auth: "subscription", status: "unknown", identity, gateway: identity };
       const usageUrl = codexLbUsageUrl(gateway);
       const envKey = string(configured.env_key);
       const key = envKey ? string(env[envKey]) : undefined;
@@ -139,13 +139,15 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
         try {
           const usage = await json(usageUrl, { Authorization: `Bearer ${key}`, Accept: "application/json" });
           const check = codexLbUsage(usage, identity, model);
-          if (check.windows?.length) return { ...check, trustedGateway: gateway };
+          if (check.windows?.length) return { ...check, gateway: identity };
         } catch {
           // A gateway without readable usage still follows its limit notice below.
         }
       }
-      return { auth: "subscription", status: "ready", identity, trustedGateway: gateway };
+      return { auth: "subscription", status: "ready", identity, gateway: identity };
     }
+    // A base URL Codex names decides on its own, so removing its trust ends the route whatever login is reported.
+    if (string(configured.base_url)) return apiCheck();
     const method = record(snapshot.authStatus).authMethod;
     if (method === "apikey") return apiCheck();
     if (method !== "chatgpt" && !ACCESS_TOKEN_METHODS.includes(method as string)) return unknownCheck();

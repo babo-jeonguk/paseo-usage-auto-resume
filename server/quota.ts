@@ -13,8 +13,11 @@ export interface SubscriptionCheck {
   /** Account/organization and model scope, hashed; independent of rotating access tokens. */
   identity?: string;
   windows?: QuotaWindow[];
-  /** Normalized trusted gateway base URL when the route is an opted-in gateway. */
-  trustedGateway?: string;
+  /**
+   * Set for an opted-in gateway: the identity of the route a continue would take now. `identity`
+   * equals it only when the agent's session proves it uses that route.
+   */
+  gateway?: string;
 }
 
 export const unknownCheck = (): SubscriptionCheck => ({ auth: "unknown", status: "unknown" });

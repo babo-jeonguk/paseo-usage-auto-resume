@@ -4,10 +4,10 @@ import { unknownCheck, type QuotaWindow, type SubscriptionCheck } from "./quota"
 import { fingerprint, PLACEHOLDER } from "./session-launch";
 import {
   afterBinding, apiCheck, identityOf, nativeHttp, resetIso, rolling, string,
-  type NativeCheck,
+  type NativeCheck, type NativeRequest,
 } from "./native-check";
 import { READ_TIMEOUT_MS, finiteNumber, record } from "./usage-read";
-import { claudeSwitchedOn, trustedGatewayIdentity, trustedGatewayUrl } from "./trusted-gateway";
+import { claudeBaseUrl, routeFingerprint, trustedGatewayIdentity } from "./trusted-gateway";
 
 export type ClaudeDeps = {
   run?: typeof runCli;
@@ -45,13 +45,34 @@ function claudeUsage(usage: Record<string, unknown>, identity: string, model: st
   return rolling(windows, identity);
 }
 
+/**
+ * The answer for a session on a base URL, once this provider trusts any; null leaves the ordinary
+ * checks. The route a continue would take now and the one the session was opened on must both be
+ * trusted, and only when they are the same does the check prove an identity.
+ */
+async function claudeGateway({ options, model, mode, trusted, openedRoute }: NativeRequest): Promise<SubscriptionCheck | null> {
+  const { env, cwd } = options;
+  if (!trusted.length || !(env.ANTHROPIC_BASE_URL || openedRoute)) return null;
+  const url = env.ANTHROPIC_BASE_URL ? await claudeBaseUrl(env, cwd) : undefined;
+  // The session brought its own URL, which only its fingerprint can name.
+  if (url === PLACEHOLDER && !openedRoute) return unknownCheck();
+  const route = url === PLACEHOLDER ? openedRoute : url && routeFingerprint(url);
+  if (!route && env.ANTHROPIC_BASE_URL) return null;
+  const known = (fingerprint: string | undefined) => trusted.find((entry) => routeFingerprint(entry) === fingerprint);
+  if ((route && !known(route)) || (openedRoute && !known(openedRoute))) return apiCheck();
+  if (!model) return unknownCheck();
+  const gateway = trustedGatewayIdentity("claude", known(route) ?? null, model);
+  if (route !== openedRoute) return { ...unknownCheck(), gateway };
+  return { auth: "subscription", status: mode === "identity" ? "unknown" : "ready", identity: gateway, gateway };
+}
+
 export function createClaudeCheck(deps: ClaudeDeps): NativeCheck {
   const run = deps.run ?? runCli;
   const readClaudeCredentials = deps.readClaudeCredentials ?? createClaudeCredentialReader();
   const { answer, json } = nativeHttp(deps.fetch ?? fetch);
 
   const checkClaude: NativeCheck = async (request) => {
-    const { binary, options, model, at, mode, trustedGateways } = request;
+    const { binary, options, model, at, mode } = request;
     const env = options.env;
     const headersFor = (token: string) => ({
       Authorization: `Bearer ${token}`, "anthropic-beta": "oauth-2025-04-20", Accept: "application/json",
@@ -59,14 +80,8 @@ export function createClaudeCheck(deps: ClaudeDeps): NativeCheck {
     const readUsage = (token: string, identity: string, selectedModel: string) => afterBinding(identity, mode, async () =>
       claudeUsage(await json("https://api.anthropic.com/api/oauth/usage", headersFor(token)), identity, selectedModel));
     // auth status cannot tell a gateway token from a setup token, and omits the base URL.
-    const claudeGateway = claudeSwitchedOn(env) ? null : trustedGatewayUrl(trustedGateways, "claude", string(env.ANTHROPIC_BASE_URL));
-    if (claudeGateway) {
-      if (!model) return unknownCheck();
-      const identity = trustedGatewayIdentity("claude", claudeGateway, model);
-      return mode === "identity"
-        ? { auth: "subscription", status: "unknown", identity, trustedGateway: claudeGateway }
-        : { auth: "subscription", status: "ready", identity, trustedGateway: claudeGateway };
-    }
+    const gateway = await claudeGateway(request);
+    if (gateway) return gateway;
     if (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL) return apiCheck();
     const status = record(JSON.parse(await run(binary, ["auth", "status", "--json"], { ...options, timeoutMs: READ_TIMEOUT_MS, maxBytes: 2_000_000 })));
     if (status.apiProvider === "firstParty" && status.authMethod === "oauth_token") {

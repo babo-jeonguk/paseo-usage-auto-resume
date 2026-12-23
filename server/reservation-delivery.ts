@@ -5,7 +5,7 @@ import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, NEW_MES
 import { isConnectionClosed } from "./connection";
 import { titleOf, type PaseoAgent, type ResumerApi } from "./paseo-types";
 import { cliFor } from "./provider-config";
-import { autoDelay, usageHold, type SubscriptionCheck } from "./quota";
+import { autoDelay, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
 import { agentOrThrow, paseoResumeReads } from "./resume-reads";
 import type { AtWrite, Observation, SessionFreshness } from "./session-freshness";
 import type { StoredReservations } from "./stored-reservations";
@@ -41,16 +41,32 @@ interface ReservationDelivery {
 
 // The account and usage decision, kept separate from the reads that feed it.
 
+/** API billing cancels, and so does a route or account other than the one the reservation is bound to. */
+function routeCancellation(job: ResumeJob, check: SubscriptionCheck): Cancellation | null {
+  if (check.auth === "api") return API_ROUTE;
+  const route = check.gateway ?? check.identity;
+  return job.identity && route && job.identity !== route ? ACCOUNT_CHANGED : null;
+}
+
+/**
+ * Whether a gateway check does not show the route the reservation's stop was bound to: the session
+ * does not prove it, or the stop itself never verified one. Such a check holds the reservation and
+ * is not saved on it, so a gateway seen later is never taken for the original route.
+ */
+const unprovenGateway = (job: ResumeJob, check: SubscriptionCheck): boolean =>
+  check.gateway !== undefined && (!job.identity || check.identity !== job.identity);
+
 /**
  * The account and usage check: API billing cancels ahead of a changed account, which cancels
  * ahead of any usage hold. Resume now keeps a held reservation and reports why; the tick
  * postpones it to when it renews or can be checked again.
  */
 function decideUsage(job: ResumeJob, mode: Mode, at: Date, check: SubscriptionCheck): UsageDecision {
-  if (check.auth === "api") return { kind: "cancel", outcome: API_ROUTE };
-  if (job.identity && check.identity && job.identity !== check.identity) return { kind: "cancel", outcome: ACCOUNT_CHANGED };
+  const outcome = routeCancellation(job, check);
+  if (outcome) return { kind: "cancel", outcome };
   // A pinned identity that the check cannot confirm cannot authorize a ready continue.
-  const effective: SubscriptionCheck = job.identity && check.auth === "subscription" && check.status === "ready" && !check.identity
+  const effective: SubscriptionCheck = unprovenGateway(job, check) ? unknownCheck()
+    : job.identity && check.auth === "subscription" && check.status === "ready" && !check.identity
     ? { ...check, status: "unknown" }
     : check;
   if (mode === "manual") {
@@ -80,7 +96,8 @@ export function createReservationDelivery(deps: {
    * The session a check verified the reservation's account with. A token rotated for the same
    * account is saved with it, so a restart that only has the new token still recognizes it.
    */
-  const verifiedLaunch = (check: SubscriptionCheck, launch: LaunchContext | undefined) => check.identity ? launch : undefined;
+  const verifiedFacts = (job: ResumeJob, check: SubscriptionCheck, launch: LaunchContext | undefined) =>
+    check.identity && !unprovenGateway(job, check) ? { identity: check.identity, launch } : {};
 
   /**
    * One delivery attempt: the due-time checks of the table in docs/behavior.md, then the claim
@@ -172,15 +189,14 @@ export function createReservationDelivery(deps: {
     if (usage.kind === "keep") {
       if (!(await earlySessionValid())) return stale();
       // Blocked, it keeps its time and switch, but the account and the session that verified it are still saved.
-      const held = await rows.verifyHeld(job, { identity: check.identity, launch: verifiedLaunch(check, session.launch) }, observation.current);
+      const held = await rows.verifyHeld(job, verifiedFacts(job, check, session.launch), observation.current);
       if (held === "stale") return stale();
       return usage.answer;
     }
     if (usage.kind === "postpone") {
       if (!(await earlySessionValid())) return stale();
       const held = await rows.postpone(job, {
-        renewsAt: usage.renewsAt, waiting: usage.waiting, identity: check.identity, at, usedUp: usage.usedUp,
-        launch: verifiedLaunch(check, session.launch),
+        renewsAt: usage.renewsAt, waiting: usage.waiting, at, usedUp: usage.usedUp, ...verifiedFacts(job, check, session.launch),
       }, observation.current);
       if (held === "stale") return stale();
       return { result: "postponed" };
@@ -205,20 +221,17 @@ export function createReservationDelivery(deps: {
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
-    if (check.trustedGateway) {
-      const routeCheck = await inspect(api, rechecked, source, at, session, "identity", currentSettings.trustedGateways);
+    // A gateway's trust and route can change without a session event, so both are checked against the
+    // settings just read.
+    if (check.gateway) {
+      const latest = await inspect(api, rechecked, source, at, session, "identity", currentSettings.trustedGateways);
       if (!observation.current()) return stale();
-      if (routeCheck.auth === "api") {
+      const outcome = routeCancellation(job, latest);
+      if (outcome) {
         if (!(await earlySessionValid())) return stale();
-        return cancel({ ...API_ROUTE, title: latestTitle }, observation.current);
+        return cancel({ ...outcome, title: latestTitle }, observation.current);
       }
-      if (routeCheck.auth === "subscription" && routeCheck.identity && routeCheck.identity !== check.identity) {
-        if (!(await earlySessionValid())) return stale();
-        return cancel({ ...ACCOUNT_CHANGED, title: latestTitle }, observation.current);
-      }
-      if (routeCheck.auth !== "subscription" || routeCheck.identity !== check.identity) {
-        return manual ? { result: "unverified", waiting: "auth" } : { result: "postponed" };
-      }
+      if (latest.identity !== job.identity) return manual ? { result: "unverified", waiting: "auth" } : { result: "postponed" };
     }
     // Claim before sending so a crash mid-send, or a tick and Resume now at once, never delivers
     // a second continue. The current row decides: the job may have been turned off while the
@@ -227,7 +240,7 @@ export function createReservationDelivery(deps: {
     const claim = await rows.claim(
       job,
       mode,
-      { identity: check.identity, launch: verifiedLaunch(check, session.launch) },
+      verifiedFacts(job, check, session.launch),
       () => finalValid && observation.current(),
     );
     if (claim.result !== "claimed") return { result: claim.result };

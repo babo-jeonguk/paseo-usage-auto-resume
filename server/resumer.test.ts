@@ -5537,20 +5537,128 @@ test("an archived snapshot invalidates an API result before the archive hook arr
   assert.deepEqual(await recorded(), ["a1 canceled/archived"]);
 });
 
-test("a trusted gateway stop receives the current gateway list and binds its route", async () => {
-  const trustedGateways = { claude: [], codex: ["https://gateway.example"] };
+/** A gateway check as the reader answers it: `route` is what a continue would use, proven by the session or not. */
+const onGateway = (route: string, proven = true): SubscriptionCheck =>
+  proven ? { auth: "subscription", status: "ready", identity: route, gateway: route } : { auth: "unknown", status: "unknown", gateway: route };
+const gatewaySettings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { codex: { cli: "codex", urls: ["https://gateway.example"] } } };
+
+test("a live stop in a session seen on a trusted gateway binds its route and continues on it", async () => {
   const seen: Array<{ mode: string | undefined; trusted: unknown }> = [];
-  const { api, resumer } = await setup({ g1: { provider: "codex" } }, {
-    readSettings: async () => ({ ...DEFAULT_PROVIDER_SETTINGS, trustedGateways }),
+  const { api, resumer, sent } = await setup({ a1: { provider: "codex" } }, {
+    readSettings: async () => gatewaySettings,
     readSubscription: async (_api, _agent, _source, _at, _launch, mode, _tokens, trusted) => {
       seen.push({ mode, trusted });
-      return mode === "identity"
-        ? { auth: "subscription", status: "unknown", identity: "route-a", trustedGateway: "https://gateway.example" }
-        : { auth: "subscription", status: "ready", identity: "route-a", trustedGateway: "https://gateway.example" };
+      return onGateway("route-a");
     },
   });
-  await resumer.onTurnEnded(turnEnded("g1", "codex", failed(CODEX_LIMIT)), api);
+  void resumer.rememberSession(codexOpen);
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  assert.equal((await store.list())[0]?.identity, "route-a");
+  assert.deepEqual(seen, [{ mode: "identity", trusted: gatewaySettings.trustedGateways }]);
+  clock = new Date(CODEX_DUE);
+  await resumer.tick();
+  assert.equal(sent.length, 1);
+});
+
+test("a stop whose route could not be read is never sent through a gateway seen later, however it is checked", async () => {
+  let check: SubscriptionCheck = unknownCheck();
+  const { api, resumer, sent } = await setup({ a1: { provider: "codex" } }, { readSettings: async () => gatewaySettings, readSubscription: async () => check });
+  void resumer.rememberSession(codexOpen);
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  check = onGateway("route-b");
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  assert.equal((await store.list())[0]?.identity, undefined, "planned again");
+  assert.deepEqual(await resumer.resumeNow(api, "a1", await pinOf(store, "a1")), { result: "unverified", waiting: "auth" });
+  clock = new Date(CODEX_DUE);
+  for (let i = 0; i < 3; i++) { await resumer.tick(); advance(20 * MINUTE); }
+  assert.deepEqual([sent.length, (await store.list())[0]?.identity, (await store.list())[0]?.waiting], [0, undefined, "auth"]);
+  check = ready;
+  await resumer.tick();
+  assert.equal(sent.length, 1, "a normal login recovers it as before");
+});
+
+test("a session whose configuration cannot be read still opens, and leaves its gateway unproven", async () => {
+  const { resumer } = await setup({ a1: { provider: "claude" } });
+  const open = { ...codexOpen, provider: "claude", cwd: dir };
+  for (const get of [() => { throw new Error("no config"); }, async () => { throw new Error("no config"); }]) {
+    await resumer.rememberSession(open, { config: { get } } as never);
+  }
+});
+
+test("a stop found after a restart has no session to prove its gateway, so it is listed but not sent", async () => {
+  clock = START;
+  const { resumer, sent } = await setup({
+    a1: { provider: "codex", status: "error", lastError: CODEX_LIMIT, updatedAt: "2026-10-06T02:30:00.000Z" },
+  }, { readSettings: async () => gatewaySettings, readSubscription: async () => onGateway("route-a") });
   const [job] = await store.list();
-  assert.equal(job?.identity, "route-a");
-  assert.deepEqual(seen, [{ mode: "identity", trusted: trustedGateways }]);
+  assert.ok(job);
+  assert.equal(job.identity, undefined);
+  clock = new Date(CODEX_DUE);
+  await resumer.tick();
+  assert.deepEqual(sent, []);
+});
+
+test("a bound gateway reservation continues after a restart, and trust removed meanwhile cancels it", async () => {
+  for (const [check, results] of [[onGateway("route-a"), ["a1 continued"]], [{ auth: "api", status: "unknown" }, ["a1 canceled/api_route"]]] as Array<[SubscriptionCheck, string[]]>) {
+    clock = START;
+    history = createHistoryStore({ path: join(dir, `history-${results.length}-${check.auth}.json`), now: () => clock });
+    const first = await setup({ a1: { provider: "codex" } }, { readSettings: async () => gatewaySettings, readSubscription: async () => onGateway("route-a") });
+    void first.resumer.rememberSession(codexOpen);
+    await first.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), first.api);
+    clock = new Date(CODEX_DUE);
+    const second = await setup({ a1: { provider: "codex", status: "closed" } }, { readSettings: async () => gatewaySettings, readSubscription: async () => check });
+    await second.resumer.tick();
+    assert.deepEqual(await recorded(), results);
+    await store.update("a1", () => null);
+  }
+});
+
+test("settings that cannot be read while a stop is planned leave its reservation alone", async () => {
+  let reads = 0, unreadable = false;
+  const { api, resumer } = await setup({ a1: { provider: "codex" } }, {
+    readSettings: async () => (unreadable && ++reads > 1 ? null : gatewaySettings),
+    readSubscription: async (_api, _agent, _source, _at, _launch, _mode, _tokens, trusted) => trusted ? onGateway("route-a") : { auth: "api", status: "unknown" },
+  });
+  void resumer.rememberSession(codexOpen);
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  const before = await store.list();
+  assert.equal(before.length, 1);
+  unreadable = true;
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
+  assert.deepEqual(await store.list(), before);
+});
+
+test("a Claude stop on a provider's gateway is bound by the session that opened on it, through a provider change", async () => {
+  const A = "https://a.example", B = "https://b.example";
+  const env: Record<string, string> = { CLAUDE_CONFIG_DIR: join(dir, "claude"), ANTHROPIC_BASE_URL: A };
+  const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { claude: { cli: "claude", urls: [A, B] } } };
+  const agents = { a1: { provider: "claude", cwd: dir, model: "claude-opus-4-6" } };
+  const readSubscription = createSubscriptionReader({ run: async () => { throw new Error("not probed"); } });
+  const config = { get: async () => ({ config: { providers: { claude: { env } } } }) } as never;
+  const { api, resumer, sent } = await setup(agents, { readSettings: async () => settings, readSubscription });
+  Object.assign(api, { config });
+  const open = () => resumer.rememberSession({ ...codexOpen, provider: "claude", cwd: dir, env: {} }, api);
+  const stop = () => resumer.onTurnEnded(turnEnded("a1", "claude", failed(CODEX_LIMIT)), api);
+  await open();
+  await stop();
+  const bound = (await store.list())[0];
+  assert.ok(bound?.identity);
+  assert.doesNotMatch(JSON.stringify(bound), /example/, "the URL is not saved");
+
+  // After a restart no session is open, so what the reservation saved proves the route it reopens on.
+  const saved = await store.list();
+  const restarted = await setup(agents, { readSettings: async () => settings, readSubscription });
+  Object.assign(restarted.api, { config });
+  clock = new Date(CODEX_DUE);
+  await restarted.resumer.tick();
+  assert.equal(restarted.sent.length, 1);
+  await store.update("a1", () => saved[0]!);
+
+  // The provider now names another trusted gateway while the session stays open on the first.
+  env.ANTHROPIC_BASE_URL = B;
+  clock = new Date(CODEX_DUE);
+  await resumer.tick();
+  assert.deepEqual([sent.length, (await recorded()).at(-1)], [0, "a1 canceled/account_changed"]);
+  await stop();
+  assert.equal((await store.list())[0]?.identity, undefined, "the stop was on the first gateway, not the one configured now");
 });

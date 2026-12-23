@@ -1,5 +1,5 @@
 import { subscriptionModel, type PaseoAgent, type PaseoApi } from "./paseo-types";
-import type { TrustedGateways, UsageSource } from "../shared/settings";
+import { trustedUrls, type TrustedGateways, type UsageSource } from "../shared/settings";
 import { providerLaunch } from "./provider-config";
 import { createOpenCodeUsageReader } from "./opencode-usage";
 import { unknownCheck, type SubscriptionCheck } from "./quota";
@@ -13,8 +13,6 @@ export type SubscriptionReader = (
   api: Pick<PaseoApi, "config">, agent: PaseoAgent, source: UsageSource, at: Date, launch?: LaunchContext,
   mode?: "identity" | "usage", tokens?: LaunchTokens, trustedGateways?: TrustedGateways,
 ) => Promise<SubscriptionCheck>;
-
-export { codexLbUsage } from "./trusted-gateway";
 
 /** Uses native status and read-only endpoints; never requests model turns or token refresh. */
 export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): SubscriptionReader {
@@ -54,7 +52,8 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
           // command arguments are ambiguous.
           if (command.length !== 1) return unknownCheck();
           const binary = command[0]!;
-          const request: NativeRequest = { binary, options, model, at, mode, trustedGateways };
+          const request: NativeRequest = { binary, options, model, at, mode,
+            trusted: trustedUrls(trustedGateways, agent.provider, source), openedRoute: launch?.fingerprints?.ANTHROPIC_BASE_URL };
           if (source === "codex") return await checkCodex(request);
           return await checkClaude(request);
         }

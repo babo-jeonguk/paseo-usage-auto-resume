@@ -6,7 +6,8 @@ export type UsageSource = (typeof USAGE_SOURCES)[number];
 
 export const TRUSTED_GATEWAY_CLIS = ["claude", "codex"] as const;
 export type TrustedGatewayCli = (typeof TRUSTED_GATEWAY_CLIS)[number];
-export type TrustedGateways = Record<TrustedGatewayCli, string[]>;
+/** Trust by Paseo provider ID, with the CLI it was given for: an ID later used for another CLI has none. */
+export type TrustedGateways = Record<string, { cli: TrustedGatewayCli; urls: string[] }>;
 
 /** An http(s) base URL without credentials, query or fragment, with no trailing slash. */
 export function normalizeGatewayUrl(value: string): string | null {
@@ -22,20 +23,17 @@ export function normalizeGatewayUrl(value: string): string | null {
 const TrustedGatewayUrlSchema = z.string().trim().max(2048)
   .refine((value) => normalizeGatewayUrl(value) !== null, "Enter an http(s) base URL without credentials, query or fragment")
   .transform((value) => normalizeGatewayUrl(value)!);
-const TrustedGatewaysSchema = z.object({
-  claude: z.array(TrustedGatewayUrlSchema).max(32).default([]),
-  codex: z.array(TrustedGatewayUrlSchema).max(32).default([]),
-}).refine(
-  (gateways) => TRUSTED_GATEWAY_CLIS.every((cli) => new Set(gateways[cli]).size === gateways[cli].length),
-  "Duplicate trusted gateway URL",
-).default({ claude: [], codex: [] });
+const TrustedGatewaysSchema = z.record(z.string().min(1), z.object({
+  cli: z.enum(TRUSTED_GATEWAY_CLIS),
+  urls: z.array(TrustedGatewayUrlSchema).max(32).refine((urls) => new Set(urls).size === urls.length, "Duplicate trusted gateway URL"),
+})).default({});
 
 export const ProviderSettingsSchema = z.object({
   /** Providers turned off by the user; every other Claude, Codex, Antigravity, or OpenCode provider resumes. */
   disabledProviders: z.array(z.string().min(1)).default([]),
   /** Resume agents Paseo treats as background: a background agent, or an agent in a background workspace. */
   resumeBackground: z.boolean().default(false),
-  /** Opt-in subscription gateway base URLs per CLI; empty excludes every base-URL route. */
+  /** Opt-in subscription gateway base URLs per provider; empty excludes every base-URL route. */
   trustedGateways: TrustedGatewaysSchema,
 });
 
@@ -81,6 +79,18 @@ export function switchProvider(values: ProviderSettings, provider: string, on: b
   if (isProviderOn(provider, values) === on) return values;
   const others = values.disabledProviders.filter((id) => id !== provider);
   return { ...values, disabledProviders: [...new Set(on ? others : [...others, provider])].sort() };
+}
+
+/** The base URLs trusted for exactly this provider while it runs `cli`; profiles built on it have their own. */
+export function trustedUrls(gateways: TrustedGateways | undefined, provider: string, cli: UsageSource): readonly string[] {
+  const entry = gateways && Object.hasOwn(gateways, provider) ? gateways[provider] : undefined;
+  return entry?.cli === cli ? entry.urls : [];
+}
+
+/** The full settings document after changing one provider's trusted gateways, like `switchProvider`. */
+export function trustGateways(values: ProviderSettings, provider: { id: string; cli: TrustedGatewayCli }, urls: string[]): ProviderSettings {
+  const { [provider.id]: _replaced, ...others } = values.trustedGateways;
+  return { ...values, trustedGateways: urls.length ? { ...others, [provider.id]: { cli: provider.cli, urls } } : others };
 }
 
 /** Longest custom continue prompt; the default is about 700 characters. */

@@ -1,10 +1,13 @@
 import type { SettingsState } from "@getpaseo/plugin/client";
 import type { DiscoveredProvider } from "../shared/rpc";
-import { switchProvider, type ProviderSettingsSchema, type ResumeSettingsSchema, type TrustedGatewayCli } from "../shared/settings";
+import { switchProvider, trustGateways, type ProviderSettingsSchema, type ResumeSettingsSchema, type TrustedGatewayCli } from "../shared/settings";
 import { saveFailure, type SaveFailure, type SaveTarget } from "./save-failure";
 import { promptToSave } from "./settings-values";
 
 export const OVERLOAD_RETRY_LABEL = "Retry after a provider overload";
+
+/** The failure key of a provider's trusted gateways. Paseo provider IDs cannot contain a colon. */
+export const gatewaysKey = (providerId: string): string => `gateways:${providerId}`;
 
 type Providers = SettingsState<typeof ProviderSettingsSchema>;
 type Resume = SettingsState<typeof ResumeSettingsSchema>;
@@ -27,7 +30,8 @@ type PReady = {
   status: "ready";
   provider(p: Pick<DiscoveredProvider, "id" | "label">, on: boolean): Promise<boolean>;
   background(on: boolean): Promise<boolean>;
-  trustedGateway(cli: TrustedGatewayCli, gateways: string[], message: string): Promise<boolean>;
+  /** Saves one provider's whole list; its failure is kept under `gatewaysKey`, apart from its switch's. */
+  trustedGateways(p: Pick<DiscoveredProvider, "id" | "label"> & { cli: TrustedGatewayCli }, urls: string[], message: string): Promise<boolean>;
 };
 type RReady = {
   status: "ready";
@@ -150,9 +154,9 @@ function bindProviders(state: State, settings: Providers, effects: Effects): Bou
         if (saved) effects.success(`Background agents turned ${on ? "on" : "off"}`);
         return saved;
       },
-      trustedGateway: async (cli, gateways, message) => {
-        const saved = await state.run(`gateway-${cli}`, { kind: "named", name: `${cli === "claude" ? "Claude" : "Codex"} trusted gateways` }, () =>
-          settings.save({ ...values, trustedGateways: { ...values.trustedGateways, [cli]: gateways } }, revision));
+      trustedGateways: async (provider, urls, message) => {
+        const saved = await state.run(gatewaysKey(provider.id), { kind: "named", name: `trusted gateways for ${provider.label}` }, () =>
+          settings.save(trustGateways(values, provider, urls), revision));
         if (saved) effects.success(message);
         return saved;
       },
