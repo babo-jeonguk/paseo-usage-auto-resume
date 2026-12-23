@@ -6811,8 +6811,22 @@ async function pooledCodex(limits: unknown[] = []) {
   });
   let settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { codex: { cli: "codex", urls: [a, b] } } };
   const agent = { provider: "codex", cwd: dir, model: "gpt-5" };
+  let handoff: { remaining: number; before: boolean } | undefined;
+  const revokeOnRead = (remaining: number, before: boolean) => { handoff = { remaining, before }; };
   const world = await setup({ a1: agent }, {
-    readSubscription, readSettings: async () => settings, readCodexConfig: async () => ({ config: config() }),
+    readSubscription, readSettings: async (): Promise<ProviderSettings> => {
+      const snapshot = settings;
+      if (handoff && --handoff.remaining === 0) {
+        const remove = () => {
+          settings = DEFAULT_PROVIDER_SETTINGS;
+          world.resumer.providerSettingsChanged(settings);
+        };
+        // Report the change just before or after the awaiting reader observes its snapshot.
+        if (handoff.before) queueMicrotask(remove);
+        else queueMicrotask(() => queueMicrotask(remove));
+      }
+      return snapshot;
+    }, readCodexConfig: async () => ({ config: config() }),
   });
   const env = { OPENAI_BASE_URL: "", POOL_KEY: "fixture" };
   Object.assign(world.api, { config: { get: async () => ({ config: { providers: { codex: { env } } } }) } });
@@ -6827,7 +6841,7 @@ async function pooledCodex(limits: unknown[] = []) {
     }
   };
   const revokeAtSnapshot = (restore = false) => { duringSnapshot = () => revoke(restore); };
-  return { world, agent, requests, open, revoke, revokeAtSnapshot, select: (pool: "a" | "b") => { url = pool === "a" ? a : b; } };
+  return { world, agent, requests, open, revokeOnRead, revoke, revokeAtSnapshot, select: (pool: "a" | "b") => { url = pool === "a" ? a : b; } };
 }
 
 for (const mode of ["auto", "manual"] as const) {
@@ -6965,4 +6979,55 @@ for (const change of ["none", "restored", "removed", "restored with notice"] as 
     if (change === "none") return assert.equal(job.resetAt, reset);
     assert.deepEqual([job.waiting, job.resetAt, job.dueAt], ["usage", null, new Date(START.getTime() + 15 * MINUTE).toISOString()]);
   });
+}
+
+for (const phase of ["planning", "auto", "manual"] as const) {
+  for (const before of [true, false]) {
+    test(`a settings handoff cannot pair old gateway trust with a new revision (${phase}, before observation ${before})`, async () => {
+      const { world, requests, open, revokeOnRead } = await pooledCodex();
+      await open();
+      const stop = (message: string) => world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(message)), world.api);
+      if (phase === "planning") {
+        // The first read admits the live turn. The scheduler reads settings again.
+        revokeOnRead(2, before);
+        await stop("You've hit your usage limit.");
+      } else {
+        await stop(CODEX_LIMIT);
+        revokeOnRead(1, before);
+        await deliver(world, phase);
+      }
+      assert.deepEqual(requests, []);
+      assert.equal(world.sent.length, 0);
+      assert.deepEqual(await store.list(), []);
+      if (phase !== "planning") assert.equal((await history.list())[0]?.reason, "api_route");
+    });
+  }
+}
+
+for (const provider of ["codex", "claude"] as const) {
+  for (const removed of [true, false]) {
+    test(`a recognized gateway without a model at admission (${provider}, removed ${removed})`, async () => {
+      const agent = { provider, cwd: dir };
+      let settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { [provider]: { cli: provider, urls: [GATEWAY_A] } } };
+      const config = { model_provider: "pool", model_providers: { pool: { base_url: GATEWAY_A } } };
+      const { api, resumer } = await setup({ a1: agent }, {
+        readSettings: async () => settings,
+        readSubscription: createSubscriptionReader({ codex: async () => ({ account: null, config: { config } }) }),
+        readCodexConfig: async () => ({ config }),
+      });
+      const env = { OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: GATEWAY_A, CLAUDE_CONFIG_DIR: join(dir, "claude") };
+      Object.assign(api, { config: { get: async () => ({ config: { providers: { [provider]: { env } } } }) } });
+      await resumer.rememberSession({ ...codexOpen, cwd: dir, provider, env: {} }, api);
+      const update = store.update.bind(store);
+      store.update = async (...args) => {
+        if (removed) {
+          settings = DEFAULT_PROVIDER_SETTINGS;
+          resumer.providerSettingsChanged(settings);
+        }
+        return update(...args);
+      };
+      await resumer.onTurnEnded(turnEnded("a1", provider, failed(CODEX_LIMIT)), api);
+      assert.deepEqual((await store.list()).map(row => [row.identity, row.dueAt]), removed ? [] : [[undefined, CODEX_DUE]]);
+    });
+  }
 }
