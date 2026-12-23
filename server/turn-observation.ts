@@ -116,10 +116,11 @@ interface TurnContext {
 }
 
 /**
- * Hands the session the CLI read while judging a turn that proved to be a stop, before anything else
- * is awaited: it can contradict a send in progress even when nothing is planned for the stop.
+ * Hands the session the CLI read while judging a turn that proved to be a stop, null when its
+ * provider names no supported one, before anything else is awaited: it can contradict a send in
+ * progress even when nothing is planned for the stop.
  */
-type NoteStop = (source: UsageSource) => void;
+type NoteStop = (source: UsageSource | null) => void;
 
 const activeTurnId = (agent: PaseoAgent | null): string | null => {
   const turnId = agent?.activeTurn?.turnId;
@@ -265,7 +266,7 @@ async function settlementOverloadSource(
     const source = cliFor((await api.config.get()).config, provider) ?? null;
     const judged = evidence.judge();
     const verdict = typeof judged === "function" ? judged(source) : judged;
-    if (source && evidence.present && (verdict.kind === "limit" || verdict.kind === "overload")) noteStop(source);
+    if (evidence.present && (verdict.kind === "limit" || verdict.kind === "overload")) noteStop(source);
     return source;
   } catch (error) {
     throwIfConnectionClosed(error);

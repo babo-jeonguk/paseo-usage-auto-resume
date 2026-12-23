@@ -16,7 +16,9 @@ export interface SubscriptionCheck {
   windows?: QuotaWindow[];
   /**
    * Set for an opted-in gateway: the identity of the route a continue would take now. `identity`
-   * equals it only when a Claude session opened on that route; Codex's is first read at the stop.
+   * equals it only when nothing leaves the session's route in doubt. A Claude session must have
+   * opened on that route. A Codex one must too when its opening was read, which is done only for a
+   * provider that trusts a Codex gateway; without that reading it is the route read at the stop.
    */
   gateway?: string;
   /** The provider now runs `to`, or null for no supported CLI, rather than the one asked about, so nothing else was read. */

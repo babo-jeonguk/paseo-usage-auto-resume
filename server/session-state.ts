@@ -23,8 +23,11 @@ export interface SessionState {
    * a reservation told of it, and such an opening never makes a gateway eligible.
    */
   readonly opening: { readonly provider: string; readonly launch: LaunchContext; readonly seen: boolean; readonly reading: boolean } | null;
-  /** The CLI refreshes and stops found each provider running. It reveals conflicts and proves nothing. */
-  readonly observed: ReadonlyMap<string, UsageSource>;
+  /**
+   * The CLI refreshes and stops found each provider running, null when a stop found no supported
+   * one. It reveals conflicts and proves nothing.
+   */
+  readonly observed: ReadonlyMap<string, UsageSource | null>;
   /** Refreshes read before the opening was, still to be compared with it. */
   readonly waiting: readonly Refreshed[];
   /** Readings not in yet. */
@@ -60,10 +63,10 @@ export const unknownSession: SessionState = {
   started: false, restored: false, latest: null, opening: null, observed: new Map(), waiting: [], pending: 0, conflict: false,
 };
 
-/** Notes a provider's CLI; one that differs from an earlier note is a conflict. */
+/** Notes a provider's CLI, or that it names none; one that differs from what was known is a conflict. */
 function observe(state: SessionState, provider: string, cli: UsageSource | null): SessionState {
-  const known = state.observed.get(provider) ?? (state.opening?.provider === provider ? state.opening.launch.cli : undefined);
-  if (cli === null) return known ? { ...state, conflict: true } : state;
+  const noted = state.observed.get(provider);
+  const known = noted === undefined && state.opening?.provider === provider ? state.opening.launch.cli : noted;
   return { ...state, observed: new Map(state.observed).set(provider, cli), conflict: state.conflict || (known !== undefined && known !== cli) };
 }
 
@@ -72,9 +75,9 @@ function compared(state: SessionState): SessionState {
   const { opening } = state;
   if (!opening || opening.reading) return state;
   const cli = state.observed.get(opening.provider);
-  const disagrees = (cli && opening.launch.cli && cli !== opening.launch.cli) ||
+  const disagrees = (cli !== undefined && opening.launch.cli !== undefined && cli !== opening.launch.cli) ||
     state.waiting.some(({ launch, read }) => !agrees(opening.launch, launch, read));
-  return { ...state, waiting: [], conflict: state.conflict || !!disagrees };
+  return { ...state, waiting: [], conflict: state.conflict || disagrees };
 }
 
 function next(state: SessionState, event: SessionEvent): SessionState {

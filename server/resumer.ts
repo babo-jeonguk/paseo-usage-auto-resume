@@ -172,9 +172,9 @@ export function createResumer(options: {
     return sessions.opened(request, readRoute().catch(() => UNREAD_ROUTE), reading.then((read) => read?.cli, () => undefined));
   }
 
-  /** The CLI behind a provider that is turned on, or null when its agents are not resumed. */
-  async function resumableSource(api: ResumerApi, provider: string, settings: ProviderSettings): Promise<UsageSource | null> {
-    if (!isProviderOn(provider, settings)) return null;
+  /** The CLI behind a provider, null when it names no supported one, or undefined, unread, when it is turned off. */
+  async function resumableSource(api: ResumerApi, provider: string, settings: ProviderSettings): Promise<UsageSource | null | undefined> {
+    if (!isProviderOn(provider, settings)) return undefined;
     return cliFor((await api.config.get()).config, provider);
   }
 
@@ -304,10 +304,13 @@ export function createResumer(options: {
   /** Sends a stop to the scheduler for a live turn after reading the provider settings and CLI. */
   async function considerLiveStop(api: ResumerApi, offer: LiveStopOpportunity): Promise<void> {
     const settings = await readSettings();
-    const source = settings && (await resumableSource(api, offer.agent.provider, settings));
-    if (!source) return;
-    // Noted before anything else is read, so a send in progress sees at once a stop that contradicts its route.
+    if (!settings) return;
+    const source = await resumableSource(api, offer.agent.provider, settings);
+    if (source === undefined) return;
+    // Noted before anything else is read, so a send in progress sees at once a stop that contradicts
+    // its route. A provider that names no supported CLI can contradict it too, though nothing is planned.
     if (offer.agent.provider === offer.stop.provider) void offer.session.stopped(offer.stop.provider, source);
+    if (!source) return;
     await schedule(api, offer.agent, source, offer.stop, { kind: "live", offer });
   }
 
