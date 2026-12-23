@@ -6555,3 +6555,53 @@ for (const mode of ["auto", "manual"] as const) {
     assert.equal((await store.list())[0]?.identity, undefined);
   });
 }
+
+for (const mode of ["auto", "manual"] as const) {
+  for (const phase of ["prompt", "recovery", "same", "prompt unchanged", "still unreadable"] as const) {
+    test(`native delivery respects CLI evidence during ${phase} (${mode})`, { timeout: 10000 }, async () => {
+      let source = "codex";
+      let interrupted = false;
+      const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
+      const config = { get: async () => ({ config: { providers: { team: { extends: source, env } } } }) };
+      const start = async (): Promise<Awaited<ReturnType<typeof codexRoutes>>> => {
+        const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => "native", { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS,
+          readResumeSettings: async () => {
+            if (phase.startsWith("prompt") && !interrupted && (await store.list())[0]?.state === "sending") {
+              interrupted = true;
+              if (phase === "prompt") source = "claude";
+              await world.stop();
+            }
+            return DEFAULT_RESUME_SETTINGS;
+          }
+        });
+        Object.assign(world.api, { config });
+        return world;
+      };
+      let world = await start();
+      await world.stop();
+      assert.ok((await store.list())[0]?.identity);
+      if (!phase.startsWith("prompt")) {
+        const list = store.list;
+        store.list = async () => {
+          if (interrupted && phase !== "still unreadable") return list();
+          interrupted = true;
+          throw new Error("EACCES: jobs.json");
+        };
+        try {
+          world = await start();
+          if (phase !== "same") source = "claude";
+          if (phase === "still unreadable") await world.open("refresh");
+        } finally { store.list = list; }
+        if (phase !== "still unreadable") await world.open("refresh");
+        source = "codex";
+        world = await start();
+        await world.open("refresh");
+      }
+      await deliver(world, mode);
+      assert.ok(interrupted);
+      const allowed = phase === "same" || phase === "prompt unchanged";
+      assert.equal(world.sent.length, allowed ? 1 : 0);
+      if (!allowed) assert.equal((await store.list())[0]?.state, "pending");
+    });
+  }
+}
