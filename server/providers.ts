@@ -107,6 +107,9 @@ export async function discoverProviders(api: ProvidersApi): Promise<DiscoveredPr
   );
 }
 
+/** The base paths gateways are known to serve. Any other path may carry a key, so its URL is never suggested. */
+const SUGGESTED_PATHS = ["/", "/v1", "/backend-api/codex"];
+
 /**
  * The gateway base URL one provider is configured with, to suggest in Settings: the one Claude's
  * environment names, or the one Codex reports; null without a usable one. Only configuration is
@@ -126,7 +129,7 @@ export async function discoverGateway(
       : claudeCloudSwitchedOn(env) ? undefined : env.ANTHROPIC_BASE_URL;
     // Even an empty query or fragment, which normalizing would drop, is not a base URL to suggest.
     const url = configured && !/[?#]/.test(configured) ? normalizeGatewayUrl(configured) : null;
-    return { url: url && url.length <= GATEWAY_URL_MAX_CHARS ? url : null };
+    return { url: url && url.length <= GATEWAY_URL_MAX_CHARS && SUGGESTED_PATHS.includes(new URL(url).pathname) ? url : null };
   } catch (error) {
     // A suggestion that cannot be read is left out; a closed connection is not that provider's answer.
     throwIfConnectionClosed(error);
