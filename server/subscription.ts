@@ -4,13 +4,13 @@ import { cliFor, providerLaunch } from "./provider-config";
 import { createOpenCodeUsageReader } from "./opencode-usage";
 import { unknownCheck, type SubscriptionCheck } from "./quota";
 import { throwIfConnectionClosed } from "./connection";
-import { applyLaunch, type LaunchContext, type LaunchTokens } from "./session-launch";
+import { applyLaunch, type CheckedLaunch, type LaunchTokens } from "./session-launch";
 import { createCodexCheck, type CodexDeps } from "./codex-usage";
 import { createClaudeCheck, type ClaudeDeps } from "./claude-usage";
 import { apiCheck, type NativeRequest } from "./native-check";
 
 export type SubscriptionReader = (
-  api: Pick<PaseoApi, "config">, agent: PaseoAgent, source: UsageSource, at: Date, launch?: LaunchContext,
+  api: Pick<PaseoApi, "config">, agent: PaseoAgent, source: UsageSource, at: Date, launch?: CheckedLaunch,
   mode?: "identity" | "usage", tokens?: LaunchTokens, trustedGateways?: TrustedGateways,
 ) => Promise<SubscriptionCheck>;
 

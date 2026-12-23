@@ -5672,7 +5672,8 @@ const onA: CodexConfigured = { provider: "custom", url: GATEWAY_A }, onB: CodexC
 const trustingBoth: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { codex: { cli: "codex", urls: [GATEWAY_A, GATEWAY_B] } } };
 
 /** A resumer whose Codex reads `current()`, as it is at each read, for a provider that trusts both gateways. */
-async function codexRoutes(current: () => CodexConfigured, options: { duringRead?: () => Promise<void>; settings?: () => ProviderSettings | null; readResumeSettings?: FakeOptions["readResumeSettings"] } = {}) {
+async function codexRoutes(current: () => CodexConfigured, options: { provider?: string; duringAgentRefresh?: FakeOptions["duringAgentRefresh"]; duringRead?: () => Promise<void>; settings?: () => ProviderSettings | null; readResumeSettings?: FakeOptions["readResumeSettings"] } = {}) {
+  const provider = options.provider ?? "codex";
   await signIn(join(dir, "codex"), "auth.json", { auth_mode: "chatgpt", tokens: { access_token: "opaque", account_id: "account" } });
   const config = () => {
     const now = current();
@@ -5687,13 +5688,14 @@ async function codexRoutes(current: () => CodexConfigured, options: { duringRead
     },
     fetch: async () => new Response(JSON.stringify({ account_id: "account", rate_limit: { primary_window: { used_percent: 1 } } })),
   });
-  const world = await setup({ a1: { provider: "codex", cwd: dir, model: "gpt-5" } }, {
+  const world = await setup({ a1: { provider, cwd: dir, model: "gpt-5" } }, {
+    duringAgentRefresh: options.duringAgentRefresh,
     readSettings: async () => (options.settings ? options.settings() : trustingBoth), readSubscription,
     readCodexConfig: async () => ({ config: config() }), readResumeSettings: options.readResumeSettings,
   });
   // Empty, so a base URL in the shell running the tests does not decide the route.
-  const open = (reason: "resume" | "refresh" = "resume") => world.resumer.rememberSession({ ...codexOpen, reason, env: { OPENAI_BASE_URL: "" }, cwd: dir }, world.api);
-  const stop = () => world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
+  const open = (reason: "resume" | "refresh" = "resume") => world.resumer.rememberSession({ ...codexOpen, provider, reason, env: { OPENAI_BASE_URL: "" }, cwd: dir }, world.api);
+  const stop = () => world.resumer.onTurnEnded(turnEnded("a1", provider, failed(CODEX_LIMIT)), world.api);
   return { ...world, open, stop };
 }
 
@@ -6211,4 +6213,226 @@ test("a transient conflict file read error holds a missed login only until evide
   clock = new Date((await store.list())[0]!.dueAt);
   await world.resumer.tick();
   assert.equal(world.sent.length, 1);
+});
+
+test("an overlapping refresh cannot defer saving an already observed conflict", async () => {
+  const world = await claudeRoutes();
+  await world.open("create");
+  world.env.ANTHROPIC_BASE_URL = GATEWAY_B;
+  const get = world.config.get;
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  let first = true;
+  world.config.get = async () => {
+    if (first) first = false;
+    else await hold;
+    return get();
+  };
+  const changed = world.open("refresh");
+  const slow = world.open("refresh");
+  try {
+    await changed;
+    const restarted = await claudeRoutes();
+    restarted.env.ANTHROPIC_BASE_URL = "";
+    await restarted.stop();
+    await deliver(restarted, "auto");
+    assert.equal(restarted.sent.length, 0);
+  } finally {
+    release();
+    await slow;
+  }
+});
+
+test("a refresh cannot forget the session URL masked by a Claude settings file", async () => {
+  const world = await claudeRoutes();
+  const project = join(dir, ".claude", "settings.json");
+  await mkdir(join(dir, ".claude"), { recursive: true });
+  await writeFile(project, JSON.stringify({ env: { ANTHROPIC_BASE_URL: GATEWAY_A } }));
+  await world.resumer.rememberSession({ ...codexOpen, provider: "claude", cwd: dir, env: { ANTHROPIC_BASE_URL: GATEWAY_B }, reason: "create" }, world.api);
+  await world.stop();
+  assert.ok((await store.list())[0]?.identity);
+  await world.open("refresh");
+  await writeFile(project, "{}");
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 0);
+});
+
+for (const mode of ["auto", "manual"] as const) {
+  test(`unreadable trust at a Codex refresh is distinct from opting out (${mode})`, async () => {
+    for (const unavailable of [false, true]) {
+      clock = START;
+      await store.update("a1", () => null);
+      let settings: ProviderSettings | null = DEFAULT_PROVIDER_SETTINGS;
+      const world = await codexRoutes(() => "native", { settings: () => settings });
+      await world.open();
+      if (unavailable) settings = null;
+      await world.open("refresh");
+      settings = DEFAULT_PROVIDER_SETTINGS;
+      await world.open("refresh");
+      await world.stop();
+      await deliver(world, mode);
+      assert.equal(world.sent.length, unavailable ? 0 : 1);
+    }
+  });
+
+  test(`opening Claude cannot prove a Codex gateway on the same provider ID (${mode})`, async () => {
+    const world = await codexRoutes(() => onA, {
+      provider: "team",
+      settings: () => ({ ...trustingBoth, trustedGateways: { team: { cli: "codex", urls: [GATEWAY_A] } } }),
+    });
+    let source = "claude";
+    const config = { get: async () => ({ config: { providers: { team: { extends: source } } } }) };
+    Object.assign(world.api, { config });
+    await world.open();
+    source = "codex";
+    await world.stop();
+    assert.equal((await store.list())[0]?.identity, undefined);
+    if ((await store.list()).length) await deliver(world, mode);
+    assert.equal(world.sent.length, 0);
+    await store.update("a1", () => null);
+    clock = START;
+    await world.open();
+    await world.stop();
+    await deliver(world, mode);
+    assert.equal(world.sent.length, 1);
+  });
+}
+
+test("a real reopen clears the conflict even if a restart precedes the next reservation update", async () => {
+  const first = await claudeRoutes();
+  await first.open("create");
+  first.env.ANTHROPIC_BASE_URL = "";
+  await first.open("refresh");
+  await first.stop();
+  await first.open("resume");
+  const restarted = await claudeRoutes();
+  restarted.env.ANTHROPIC_BASE_URL = "";
+  await deliver(restarted, "auto");
+  assert.equal(restarted.sent.length, 1);
+});
+
+test("a delayed opening login does not become a permanent conflict after restart", { timeout: 10000 }, async () => {
+  const first = await claudeRoutes();
+  first.env.ANTHROPIC_BASE_URL = "";
+  const get = first.config.get;
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  first.config.get = async () => { await hold; return get(); };
+  const opening = first.open("create");
+  first.config.get = get;
+  await first.stop();
+  release();
+  await opening;
+  const restarted = await claudeRoutes();
+  restarted.env.ANTHROPIC_BASE_URL = "";
+  await deliver(restarted, "auto");
+  assert.equal(restarted.sent.length, 1);
+});
+
+for (const mode of ["auto", "manual"] as const) {
+  test(`a trust outage during the last session check prevents a stale cancellation (${mode})`, async () => {
+    let current = onA;
+    let settings: ProviderSettings | null = trustingBoth;
+    let delivering = false, finalRead = false, changed = false;
+    const world = await codexRoutes(() => current, {
+      settings: () => settings,
+      duringRead: async () => {
+        if (!delivering) return;
+        if (current === onB) finalRead = true;
+        current = onB;
+      },
+      duringAgentRefresh: async () => {
+        if (!finalRead || changed) return;
+        changed = true;
+        settings = null;
+        await world.resumer.reconcileProviders();
+      },
+    });
+    Object.assign(world.agents.get("a1")!, { runtimeInfo: { provider: "codex", sessionId: "same", model: "gpt-5" } });
+    await world.open();
+    await world.stop();
+    const before = await store.list();
+    delivering = true;
+    await deliver(world, mode);
+    assert.equal(changed, true);
+    assert.equal(world.sent.length, 0);
+    assert.deepEqual(await store.list(), before);
+  });
+}
+
+test("a late mismatched refresh cannot mark the next real session after a restart", async () => {
+  const world = await claudeRoutes();
+  await world.open("create");
+  const get = world.config.get;
+  let release!: () => void, started!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  const reading = new Promise<void>((resolve) => { started = resolve; });
+  world.env.ANTHROPIC_BASE_URL = GATEWAY_B;
+  world.config.get = async () => {
+    const old = await get();
+    started();
+    await hold;
+    return old;
+  };
+  const stale = world.open("refresh");
+  await reading;
+  world.config.get = get;
+  world.env.ANTHROPIC_BASE_URL = "";
+  await world.open("resume");
+  release();
+  await stale;
+  const restarted = await claudeRoutes();
+  restarted.env.ANTHROPIC_BASE_URL = "";
+  await restarted.stop();
+  await deliver(restarted, "auto");
+  assert.equal(restarted.sent.length, 1);
+});
+
+test("a malformed conflict row keeps the file intact across an unrelated opening", async () => {
+  const path = join(dir, "route-conflicts.json");
+  const damaged = JSON.stringify({ version: 1, conflicts: [{ agentId: "a1" }, { agentId: "a2", provider: "claude" }] });
+  await writeFile(path, damaged);
+  const world = await claudeRoutes();
+  await world.resumer.rememberSession({ ...codexOpen, agentId: "a2", provider: "claude", cwd: dir, reason: "create" }, world.api);
+  assert.equal(await readFile(path, "utf8"), damaged);
+  world.env.ANTHROPIC_BASE_URL = "";
+  await world.stop();
+  await deliver(world, "manual");
+  assert.equal(world.sent.length, 0);
+});
+
+test("restoring a claim keeps the route of a session reopened while reading the prompt", async () => {
+  let current = onA;
+  const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => current, {
+    readResumeSettings: async () => {
+      if ((await store.list())[0]?.state === "sending") {
+        current = onB;
+        await world.open();
+      }
+      return DEFAULT_RESUME_SETTINGS;
+    },
+  });
+  await world.open();
+  await world.stop();
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 0);
+  assert.equal((await store.list())[0]?.state, "pending");
+  const restarted = await codexRoutes(() => onA);
+  await deliver(restarted, "manual");
+  assert.equal(restarted.sent.length, 0, "the reopened session was on B even though settings now show A");
+});
+
+test("a provider unresolved at opening cannot supply a Codex gateway binding at the first stop", async () => {
+  const world = await codexRoutes(() => onA, {
+    provider: "team",
+    settings: () => ({ ...trustingBoth, trustedGateways: { team: { cli: "codex", urls: [GATEWAY_A] } } }),
+  });
+  let providers = {};
+  Object.assign(world.api, { config: { get: async () => ({ config: { providers } }) } });
+  await world.open();
+  providers = { team: { extends: "codex" } };
+  await world.stop();
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 0);
+  assert.equal((await store.list())[0]?.identity, undefined);
 });

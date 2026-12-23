@@ -4,11 +4,12 @@ import { RETRY_DELAYS_MS, rescheduleWindow } from "../shared/schedule";
 import type { Outcome } from "./decisions";
 import type { HistoryStore } from "./history";
 import {
-  claimEligible, claimed, finishClaim, isSameJob, noted, pinned, postponed, replan, replanOverload, rescheduled,
+  claimEligible, claimed, finishClaim, isSameJob, noted, pinned, postponed, replan, replanOverload, rerouted, rescheduled,
   retirement, scanWaits, switched, turnOwns, verified,
   type ClaimTicket, type Pin, type Retire, type Stop, type TurnSeen,
 } from "./reservation";
 import type { AtWrite } from "./session-freshness";
+import type { LaunchContext } from "./session-launch";
 import type { JobStore, ResumeJob } from "./store";
 
 type FullPin = Required<Pin>;
@@ -33,6 +34,7 @@ export interface StoredReservations {
   plan(stop: Stop, kind: "limit" | "overload", origin: Origin, guard: AtWrite, title: string | null): Promise<ResumeJob | null>;
   retire(agentId: string, request: Exclude<Retire, { kind: "turnSent" }>, outcome: Outcome, guard?: AtWrite): Promise<boolean>;
   clearFinished(agentId: string, seen: ResumeJob | null): Promise<void>;
+  reroute(agentId: string, provider: string, opening: LaunchContext, current: AtWrite): Promise<void>;
   verifyHeld(checked: ResumeJob, facts: Remember, current: AtWrite): Promise<"kept" | "stale">;
   postpone(checked: ResumeJob, hold: Hold, current: AtWrite): Promise<"postponed" | "stale">;
   claim(checked: ResumeJob, mode: "auto" | "manual", facts: Remember, guard: AtWrite): Promise<Claim>;
@@ -137,6 +139,11 @@ export function createStoredReservations(deps: {
     }));
   }
 
+  /** Saves the route of an agent's newly opened session with its reservation, in any state, while that session is current. */
+  async function reroute(agentId: string, provider: string, opening: LaunchContext, current: AtWrite): Promise<void> {
+    await transact(agentId, (row) => ({ next: row && current() ? rerouted(row, provider, opening) : undefined, result: undefined }));
+  }
+
   /**
    * Saves what a held check newly verified while the row is unchanged, keeping its time and
    * switch. Stale when the session was invalidated while the write was queued.
@@ -185,16 +192,14 @@ export function createStoredReservations(deps: {
     return transact<Claim>(checked.agentId, (current) => {
       const lost: Claim = { result: current?.state === "sending" ? "sending" : "changed" };
       if (!claimEligible(current, checked, mode) || !guard()) return { next: undefined, result: lost };
-      return {
-        next: claimed(current, facts.identity, facts.launch, claimId),
-        result: { result: "claimed", ticket: { prior: current, checked, claimId } },
-      };
+      const next = claimed(current, facts.identity, facts.launch, claimId);
+      return { next, result: { result: "claimed", ticket: { prior: current, checked, claimId, launch: next.launch } } };
     });
   }
 
   /**
    * Finishes a claim only while the stored row is still its send: `restore` returns the exact
-   * prior row, `failed` removes it, and `sent` marks it sent; any other row is left alone. The
+   * prior row but for the route of a session really opened since, `failed` removes it, and `sent` marks it sent; any other row is left alone. The
    * sent record stays until the agent's next turn ends, which clears it without a report, and the
    * note went with the continue. A sent or failed attempt still logs and records its own result.
    */
@@ -285,6 +290,7 @@ export function createStoredReservations(deps: {
     plan,
     retire,
     clearFinished,
+    reroute,
     verifyHeld,
     postpone,
     claim,

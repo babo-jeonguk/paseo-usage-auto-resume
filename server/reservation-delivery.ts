@@ -101,10 +101,9 @@ export function createReservationDelivery(deps: {
   /**
    * The session a check verified the reservation's account with. A token rotated for the same
    * account is saved with it, so a restart that only has the new token still recognizes it.
-   * A session whose route became uncertain is saved too, without an account, so a restart keeps that.
    */
   const verifiedFacts = (job: ResumeJob, check: SubscriptionCheck, launch: LaunchContext | undefined) =>
-    check.identity && !unprovenGateway(job, check) ? { identity: check.identity, launch } : launch?.uncertain ? { launch } : {};
+    check.identity && !unprovenGateway(job, check) ? { identity: check.identity, launch } : {};
 
   /**
    * One delivery attempt: the due-time checks of the table in docs/behavior.md, then the claim
@@ -173,6 +172,7 @@ export function createReservationDelivery(deps: {
     if (labs) return labs;
     const settings = await providerGate(null);
     if ("result" in settings) return settings;
+    const trustAtFirst = trust.pin(job.provider);
     // The CLI behind the job's provider: a provider whose CLI no longer resumes its agents cancels.
     const source = cliFor((await api.config.get()).config, job.provider);
     if (!source) return cancel(canceled("unsupported_cli", `${job.provider} no longer runs Claude, Codex, Antigravity, or OpenCode`));
@@ -193,7 +193,7 @@ export function createReservationDelivery(deps: {
     const usage = decideUsage(job, mode, at, check, settings);
     if (usage.kind === "cancel") {
       if (!(await earlySessionValid())) return stale();
-      return cancel({ ...usage.outcome, title }, observation.current);
+      return cancel({ ...usage.outcome, title }, () => observation.current() && trustAtFirst());
     }
     if (usage.kind === "keep") {
       if (!(await earlySessionValid())) return stale();
@@ -231,6 +231,14 @@ export function createReservationDelivery(deps: {
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
+    // An attempt that may no longer send: its unchanged pending row is canceled when its gateway's
+    // trust is gone, and otherwise, or while the settings cannot be read, left as it is.
+    const withdraw = async (): Promise<AutoResult> => {
+      const now = check.gateway && job.gatewayUrl ? await readSettings().catch(() => null) : null;
+      const decided = trust.pin(job.provider);
+      return now && trustRemoved(job, now)
+        ? cancel({ ...API_ROUTE, title: latestTitle }, () => observation.current() && decided()) : stale();
+    };
     // A gateway's trust and route can change without a session event, so both are checked against the
     // settings just read.
     if (check.gateway) {
@@ -242,19 +250,16 @@ export function createReservationDelivery(deps: {
       const confirmed = await providerGate(latestTitle);
       if ("result" in confirmed) return confirmed;
       if (!trustKept() && !trustRemoved(job, confirmed)) return stale();
+      const decided = trust.pin(job.provider);
       const outcome = routeCancellation(job, latest, confirmed);
       if (outcome) {
         if (!(await earlySessionValid())) return stale();
-        return cancel({ ...outcome, title: latestTitle }, observation.current);
+        // The agent read takes time as well: an outcome decided with older trust is not applied.
+        if (!decided()) return withdraw();
+        return cancel({ ...outcome, title: latestTitle }, () => observation.current() && decided());
       }
       if (latest.identity !== job.identity) return manual ? { result: "unverified", waiting: "auth" } : { result: "postponed" };
     }
-    // An attempt that may no longer send: its unchanged pending row is canceled when its gateway's
-    // trust is gone, and otherwise, or while the settings cannot be read, left as it is.
-    const withdraw = async (): Promise<AutoResult> => {
-      const now = check.gateway && job.gatewayUrl ? await readSettings().catch(() => null) : null;
-      return now && trustRemoved(job, now) ? cancel({ ...API_ROUTE, title: latestTitle }, observation.current) : stale();
-    };
     const authorized = () => observation.current() && (!check.gateway || trustKept());
     // Claim before sending so a crash mid-send, or a tick and Resume now at once, never delivers
     // a second continue. The current row decides: the job may have been turned off while the

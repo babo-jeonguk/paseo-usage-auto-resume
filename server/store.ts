@@ -115,7 +115,7 @@ export function createJobStore(path = defaultStorePath(), onChange?: () => void)
 const ConflictSchema = z.object({ agentId: z.string(), provider: z.string() });
 
 /**
- * Agents whose session's route became uncertain, kept beside the jobs so a restart before any stop
+ * Agents whose session had a route conflict, kept beside the jobs so a restart before any stop
  * still knows. Only the agent and its provider are saved, never a route. A file that cannot be
  * read fails every call: it may name any agent.
  */

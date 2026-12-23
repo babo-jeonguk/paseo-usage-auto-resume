@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
-import { normalizeGatewayUrl } from "../shared/settings";
+import { normalizeGatewayUrl, USAGE_SOURCES, type UsageSource } from "../shared/settings";
 
 /** Subscription credentials for unattended runs; probes use their values, which are never saved. */
 const AUTOMATION_TOKENS = ["CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"] as const;
@@ -33,13 +33,12 @@ export const StoredLaunchSchema = z.object({
    * For Codex, that of its base URL and, after a colon, of its model provider. Otherwise one of the names below.
    */
   route: z.string().optional().catch(undefined),
-  /**
-   * A refresh of the session read another route than it opened on, or none, or its reading was not
-   * in yet: which route it runs on is unknown until a new session opens.
-   */
-  uncertain: z.literal(true).optional().catch(undefined),
+  /** The CLI the session opened under, when it was read. Its provider can name another one since. */
+  cli: z.enum(USAGE_SOURCES).optional().catch(undefined),
 });
 export type LaunchContext = z.infer<typeof StoredLaunchSchema>;
+/** A launch as one check takes it. `uncertain`: which route the session runs on is unknown to that check; it is never saved. */
+export type CheckedLaunch = LaunchContext & { uncertain?: true };
 /** Automation token values a session opened with, kept in memory only. */
 export type LaunchTokens = Readonly<Record<string, string>>;
 
@@ -83,24 +82,46 @@ export const gatewayRoute = (route: string | undefined): string | undefined =>
 /** The base URL's own fingerprint, as `routeFingerprint` gives it, within a gateway route of either CLI. */
 export const routeUrl = (route: string | undefined): string | undefined => gatewayRoute(route)?.split(":")[0];
 
-/** Whether what a refresh read agrees with what is known of the session. A login agrees with anything but a gateway. */
-export const agrees = (known: string | undefined, read: string | undefined): boolean => {
-  const gateway = gatewayRoute(known);
-  return gateway ? read === gateway : read === undefined || read === NATIVE_ROUTE || read === UNCHECKED_ROUTE;
-};
+/** What a session's opening or a refresh of it read: its route, and the CLI its provider ran. */
+export interface RouteReading { route: string | undefined; cli: UsageSource | undefined }
+
+/**
+ * Whether what a refresh brought and read agrees with what is known of its session. A login agrees
+ * with anything but a gateway; what the refresh leaves out says nothing.
+ */
+export function agrees(opening: LaunchContext, refresh: LaunchContext, read: RouteReading): boolean {
+  const own = refresh.fingerprints?.ANTHROPIC_BASE_URL;
+  if (own && own !== opening.fingerprints?.ANTHROPIC_BASE_URL) return false;
+  if (opening.cli && read.cli && opening.cli !== read.cli) return false;
+  const gateway = gatewayRoute(opening.route);
+  return gateway ? read.route === gateway
+    : read.route === undefined || read.route === NATIVE_ROUTE || read.route === UNCHECKED_ROUTE;
+}
 
 /** The launch of a session known to have opened on this route. */
 export const routed = (launch: LaunchContext, route: string): LaunchContext => ({ ...launch, route });
 
-/** The launch of a session whose route is no longer known. */
-export const uncertain = (launch: LaunchContext = { env: {}, authEnv: {} }): LaunchContext => ({ ...launch, uncertain: true });
+const OWN_URLS = ["ANTHROPIC_BASE_URL", "OPENAI_BASE_URL"];
+const withOwnUrls = <T>(into: Record<string, T>, from: Record<string, T>): Record<string, T> => Object.fromEntries([
+  ...Object.entries(into).filter(([key]) => !OWN_URLS.includes(key)),
+  ...Object.entries(from).filter(([key]) => OWN_URLS.includes(key)),
+]);
 
-/** A refreshed launch with the route evidence of the session it refreshes, which it never replaces. */
-export const carried = (launch: LaunchContext, session: LaunchContext): LaunchContext => ({
-  ...launch,
-  ...(session.route ? { route: session.route } : {}),
-  ...(session.uncertain ? { uncertain: true } : {}),
-});
+/** `launch` with all that says which route a session runs on taken from its `opening`: the route, the CLI and the base URLs it brought. */
+export function withRoute(launch: LaunchContext, opening: LaunchContext): LaunchContext {
+  const { route: _route, cli: _cli, fingerprints, ...rest } = launch;
+  const kept = withOwnUrls(fingerprints ?? {}, opening.fingerprints ?? {});
+  return {
+    ...rest, authEnv: withOwnUrls(launch.authEnv, opening.authEnv),
+    ...(Object.keys(kept).length ? { fingerprints: kept } : {}),
+    ...(opening.route ? { route: opening.route } : {}), ...(opening.cli ? { cli: opening.cli } : {}),
+  };
+}
+
+/** Whether two launches say the same about a session's route. One without a CLI says nothing about it. */
+export const sameRoute = (left: LaunchContext | undefined, right: LaunchContext): boolean =>
+  gatewayRoute(left?.route) === gatewayRoute(right.route) && (!left?.cli || left.cli === right.cli) &&
+  left?.fingerprints?.ANTHROPIC_BASE_URL === right.fingerprints?.ANTHROPIC_BASE_URL;
 
 /**
  * Credential flags become placeholders that cannot authenticate. An automation token is restored

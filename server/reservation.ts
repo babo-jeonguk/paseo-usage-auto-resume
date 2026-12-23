@@ -1,6 +1,7 @@
 import type { Waiting } from "../shared/rpc";
 import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS, overloadDue, type OverloadStep } from "../shared/schedule";
 import { ACCOUNT_CHANGED, canceled, CLI_CHANGED, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
+import { sameRoute, withRoute, type LaunchContext } from "./session-launch";
 import type { ResumeJob } from "./store";
 import { isProviderOn, type ProviderSettings } from "../shared/settings";
 
@@ -197,6 +198,15 @@ export function verified(current: ResumeJob, update: { identity?: string; launch
   return { ...current, identity, launch };
 }
 
+/**
+ * The agent's session was really opened again: what the row saved of the old session's route gives
+ * way to the new one's, so a restart never judges the new session by it. The account and the rest
+ * of the launch stay as they were verified.
+ */
+export const rerouted = (current: ResumeJob, provider: string, opening: LaunchContext): ResumeJob | undefined =>
+  current.provider !== provider || sameRoute(current.launch, opening) ? undefined
+    : { ...current, launch: withRoute(current.launch ?? { env: {}, authEnv: {} }, opening) };
+
 /** The user's own time, which turns the reservation on and survives a new plan while it is later. */
 export const rescheduled = (current: ResumeJob, dueAt: string): ResumeJob => ({ ...current, dueAt, enabled: true, userChosenTime: true });
 
@@ -334,20 +344,27 @@ export function claimEligible(current: ResumeJob | null, checked: ResumeJob, mod
   return current !== null && isSameJob(current, checked) && (mode === "manual" || current.enabled);
 }
 
-/** The row a winning claim started from, the row it checked, and the claim id it wrote, held to finish that claim. */
+/** The row a winning claim started from, the row it checked, and the claim id and launch it wrote, held to finish that claim. */
 export interface ClaimTicket {
   prior: ResumeJob;
   checked: ResumeJob;
   claimId: string;
+  launch?: LaunchContext;
 }
 
 /**
  * Finishes a claim only while the stored row is still its send: `restore` returns the exact prior
  * row, `failed` removes it, and `sent` marks the current row sent. Any other row is left alone.
+ * A route that is no longer the one the claim wrote is from a session really opened since, which
+ * undoing the claim does not undo, so the restored row keeps it.
  */
-export function finishClaim(current: ResumeJob | null, ticket: Pick<ClaimTicket, "prior" | "claimId">, action: "restore" | "failed" | "sent"): ResumeJob | null | undefined {
+export function finishClaim(current: ResumeJob | null, ticket: Pick<ClaimTicket, "prior" | "claimId" | "launch">, action: "restore" | "failed" | "sent"): ResumeJob | null | undefined {
   if (!current || current.state !== "sending" || current.id !== ticket.prior.id || current.claimId !== ticket.claimId) return undefined;
-  if (action === "restore") return ticket.prior;
+  if (action === "restore") {
+    const { launch } = current;
+    if (!launch || sameRoute(ticket.launch, launch)) return ticket.prior;
+    return rerouted(ticket.prior, current.provider, launch) ?? ticket.prior;
+  }
   return action === "failed" ? null : sent(current);
 }
 

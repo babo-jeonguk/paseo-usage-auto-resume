@@ -18,7 +18,7 @@ import { cliFor } from "./provider-config";
 import { createTrustRevisions } from "./gateway-trust";
 import { readCodexConfig } from "./codex-usage";
 import { openedClaudeRoute, openedCodexRoute, type CodexConfigReader } from "./trusted-gateway";
-import { routeUrl, uncertain, UNREAD_ROUTE } from "./session-launch";
+import { routeUrl, UNREAD_ROUTE } from "./session-launch";
 import { planFor, unknownCheck } from "./quota";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
@@ -102,10 +102,10 @@ export function createResumer(options: {
   let paseo: ResumerApi | null = null;
   const settingsRetirement = createSettingsRetirement({ rows, readSettings, overloadRetry, currentApi: () => paseo });
   let ticking = false;
-  const sessions = createSessionFreshness(options.store.conflicts);
+  const sessions = createSessionFreshness(options.store.conflicts, rows.reroute);
   const readSubscription = options.readSubscription ?? createSubscriptionReader();
-  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens, unread }: SessionRoute, mode?: "identity" | "usage", trustedGateways?: TrustedGateways) => {
-    try { return await readSubscription(api, agent, source, at, unread ? uncertain(launch) : launch, mode, tokens, trustedGateways); }
+  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens, uncertain }: SessionRoute, mode?: "identity" | "usage", trustedGateways?: TrustedGateways) => {
+    try { return await readSubscription(api, agent, source, at, uncertain ? { ...(launch ?? { env: {}, authEnv: {} }), uncertain } : launch, mode, tokens, trustedGateways); }
     catch (error) {
       // An unreadable account is that check's fallback; a closed connection says nothing about it.
       throwIfConnectionClosed(error);
@@ -145,19 +145,29 @@ export function createResumer(options: {
     request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; cwd?: string; labels?: PluginSessionOpenRequest["labels"] | null },
     api?: Pick<ResumerApi, "config">,
   ): Promise<void> {
-    const readRoute = async () => {
+    const readConfig = async () => {
       const { cwd } = request;
       if (request.purpose !== "interactive" || isSubagent(request)) return undefined;
       // A refresh is judged against what a reservation saved of its session, recalled first.
       if (request.reason === "refresh") await recover();
       if (!api || cwd === undefined) return undefined;
       const { config } = await api.config.get();
-      const opening = { ...request, cwd };
-      if (cliFor(config, request.provider) !== "codex") return openedClaudeRoute(config, opening);
-      return openedCodexRoute(config, opening, (await readSettings())?.trustedGateways, options.readCodexConfig ?? readCodexConfig);
+      return { config, cli: cliFor(config, request.provider) ?? undefined, opening: { ...request, cwd } };
+    };
+    const reading = readConfig();
+    const readRoute = async () => {
+      const read = await reading;
+      if (!read) return undefined;
+      const { config, cli, opening } = read;
+      // A provider that names no CLI yet can name one by the stop, so its route was not read.
+      if (!cli) return UNREAD_ROUTE;
+      if (cli !== "codex") return openedClaudeRoute(config, opening);
+      const settings = await readSettings();
+      // Unreadable trust is not a provider that trusts no gateway.
+      return settings ? openedCodexRoute(config, opening, settings.trustedGateways, options.readCodexConfig ?? readCodexConfig) : UNREAD_ROUTE;
     };
     // An unread route leaves the session unproven, so a gateway stop in it is not bound.
-    return sessions.opened(request, readRoute().catch(() => UNREAD_ROUTE));
+    return sessions.opened(request, readRoute().catch(() => UNREAD_ROUTE), reading.then((read) => read?.cli, () => undefined));
   }
 
   /** The CLI behind a provider that is turned on, or null when its agents are not resumed. */
@@ -213,11 +223,11 @@ export function createResumer(options: {
     await recovering;
     const session = await observation.settledRoute(seen.provider, previous, source);
     if (!observation.against(agent)()) return;
-    const { launch } = session;
     const at = now();
     const settings = await readSettings();
     // Without the settings a trusted gateway looks like API billing, which would cancel its reservation.
     if (!settings) return;
+    const trustKept = trust.pin(seen.provider);
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
     const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage", settings.trustedGateways);
     // The stop belongs to the CLI it happened on, which the provider no longer runs.
@@ -231,7 +241,7 @@ export function createResumer(options: {
       const request: Exclude<Retire, { kind: "turnSent" }> = admitted.seen
         ? { kind: "api", provider: seen.provider, seen: admitted.seen }
         : { kind: "api", provider: seen.provider };
-      await rows.retire(agent.id, request, { ...API_ROUTE, title: titleOf(agent) }, admitted.guard);
+      await rows.retire(agent.id, request, { ...API_ROUTE, title: titleOf(agent) }, () => admitted.guard() && trustKept());
       return;
     }
     if (!isProviderOn(agent.provider, settings)) return;
@@ -245,6 +255,8 @@ export function createResumer(options: {
     if (stated && !resetAt) return;
     // A gateway's route is known only for a stop seen in the session it happened in, not one a scan finds.
     const bound = !check.gateway || (origin.kind === "live" && observation.saw(seen.provider));
+    // Its opening may have been read since the check, and a restart needs what it said.
+    const { launch } = observation.route(seen.provider, previous);
     const plan: Plan = resetAt ? { kind: "reset", resetAt } : planFor(check, at);
     const stop = {
       id: randomUUID(),
