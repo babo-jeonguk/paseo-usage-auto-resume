@@ -6811,15 +6811,20 @@ async function pooledCodex(limits: unknown[] = []) {
   });
   let settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { codex: { cli: "codex", urls: [a, b] } } };
   const agent = { provider: "codex", cwd: dir, model: "gpt-5" };
-  let handoff: { remaining: number; before: boolean } | undefined;
-  const revokeOnRead = (remaining: number, before: boolean) => { handoff = { remaining, before }; };
+  let handoff: { remaining: number; before: boolean; restore: boolean } | undefined;
+  const revokeOnRead = (remaining: number, before: boolean, restore = false) => { handoff = { remaining, before, restore }; };
   const world = await setup({ a1: agent }, {
     readSubscription, readSettings: async (): Promise<ProviderSettings> => {
       const snapshot = settings;
       if (handoff && --handoff.remaining === 0) {
+        const restore = handoff.restore;
         const remove = () => {
           settings = DEFAULT_PROVIDER_SETTINGS;
           world.resumer.providerSettingsChanged(settings);
+          if (restore) {
+            settings = snapshot;
+            world.resumer.providerSettingsChanged(settings);
+          }
         };
         // Report the change just before or after the awaiting reader observes its snapshot.
         if (handoff.before) queueMicrotask(remove);
@@ -7030,4 +7035,20 @@ for (const provider of ["codex", "claude"] as const) {
       assert.deepEqual((await store.list()).map(row => [row.identity, row.dueAt]), removed ? [] : [[undefined, CODEX_DUE]]);
     });
   }
+}
+
+for (const mode of ["manual", "auto"] as const) {
+  test(`a settings handoff remembers a trust change undone before observation (${mode})`, async () => {
+    const { world, requests, open, revokeOnRead } = await pooledCodex();
+    await open();
+    await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
+    const before = await store.list();
+    revokeOnRead(1, true, true);
+    await deliver(world, mode);
+    assert.deepEqual(requests, []);
+    assert.equal(world.sent.length, 0);
+    assert.deepEqual(await store.list(), before);
+    await deliver(world, mode);
+    assert.equal(world.sent.length, 1);
+  });
 }
