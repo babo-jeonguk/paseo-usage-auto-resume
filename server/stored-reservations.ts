@@ -35,6 +35,7 @@ export interface StoredReservations {
   retire(agentId: string, request: Exclude<Retire, { kind: "turnSent" }>, outcome: Outcome, guard?: AtWrite): Promise<boolean>;
   clearFinished(agentId: string, seen: ResumeJob | null): Promise<void>;
   reroute(agentId: string, provider: string, opening: LaunchContext, current: AtWrite): Promise<void>;
+  rerouteAgain(): Promise<void>;
   verifyHeld(checked: ResumeJob, facts: Remember, current: AtWrite): Promise<"kept" | "stale">;
   postpone(checked: ResumeJob, hold: Hold, current: AtWrite): Promise<"postponed" | "stale">;
   claim(checked: ResumeJob, mode: "auto" | "manual", facts: Remember, guard: AtWrite): Promise<Claim>;
@@ -139,9 +140,34 @@ export function createStoredReservations(deps: {
     }));
   }
 
-  /** Saves the route of an agent's newly opened session with its reservation, in any state, while that session is current. */
+  /** Each agent's latest opened route until its save succeeds. A route whose session is no longer current changes nothing. */
+  const unsavedRoutes = new Map<string, (row: ResumeJob) => ResumeJob | undefined>();
+  async function saveRoute(agentId: string, route: (row: ResumeJob) => ResumeJob | undefined): Promise<void> {
+    await transact(agentId, (row) => ({ next: row ? route(row) : undefined, result: undefined }));
+    if (unsavedRoutes.get(agentId) === route) unsavedRoutes.delete(agentId);
+  }
+
+  /**
+   * Saves the route of an agent's newly opened session with its reservation, in any state, while
+   * that session is current. One that could not be saved is kept for `rerouteAgain` and for a claim
+   * given back before it.
+   */
   async function reroute(agentId: string, provider: string, opening: LaunchContext, current: AtWrite): Promise<void> {
-    await transact(agentId, (row) => ({ next: row && current() ? rerouted(row, provider, opening) : undefined, result: undefined }));
+    const route = (row: ResumeJob) => current() ? rerouted(row, provider, opening) : undefined;
+    unsavedRoutes.set(agentId, route);
+    await saveRoute(agentId, route);
+  }
+
+  let reroutingAgain = false;
+  /** Tries once more, never rejecting, to save the routes that failed to be; the first failure was reported. */
+  async function rerouteAgain(): Promise<void> {
+    if (reroutingAgain) return;
+    reroutingAgain = true;
+    try {
+      for (const [agentId, route] of [...unsavedRoutes]) await saveRoute(agentId, route);
+    } catch {
+      // They share one file, so the rest would fail too; the next call tries them all.
+    } finally { reroutingAgain = false; }
   }
 
   /**
@@ -199,17 +225,19 @@ export function createStoredReservations(deps: {
 
   /**
    * Finishes a claim only while the stored row is still its send: `restore` returns the exact
-   * prior row but for the route of a session really opened since, `failed` removes it, and `sent` marks it sent; any other row is left alone. The
-   * sent record stays until the agent's next turn ends, which clears it without a report, and the
-   * note went with the continue. A sent or failed attempt still logs and records its own result.
+   * prior row but for the route of a session really opened since, saved or not, `failed` removes
+   * it, and `sent` marks it sent; any other row is left alone. The sent record stays until the
+   * agent's next turn ends, which clears it without a report, and the note went with the continue.
+   * A sent or failed attempt still logs and records its own result.
    */
   async function finish(ticket: ClaimTicket, end: SendEnd): Promise<void> {
     const action: "restore" | "failed" | "sent" =
       end.kind === "restore" ? "restore" : end.kind === "failed" ? "failed" : "sent";
-    await transact(ticket.prior.agentId, (current) => ({
-      next: finishClaim(current, ticket, action),
-      result: undefined,
-    }));
+    await transact(ticket.prior.agentId, (current) => {
+      const next = finishClaim(current, ticket, action);
+      const reopened = next && action === "restore" ? unsavedRoutes.get(next.agentId)?.(next) : undefined;
+      return { next: reopened ?? next, result: undefined };
+    });
     const row = ticket.checked;
     if (end.kind === "sent") {
       log(`continued ${row.agentId}${end.trigger === "manual" ? " on request" : ""}`);
@@ -291,6 +319,7 @@ export function createStoredReservations(deps: {
     retire,
     clearFinished,
     reroute,
+    rerouteAgain,
     verifyHeld,
     postpone,
     claim,

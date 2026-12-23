@@ -6469,3 +6469,23 @@ for (const mode of ["auto", "manual"] as const) {
     });
   }
 }
+
+for (const newer of [false, true]) {
+  test(`a tick retries only the current session's failed route save (newer opening: ${newer})`, async () => {
+    let current = onA;
+    const world = await codexRoutes(() => current);
+    await world.open();
+    await world.stop();
+    current = onB;
+    const update = store.update;
+    store.update = async () => { throw new Error("EBUSY: jobs.json"); };
+    try { await world.open(); } finally { store.update = update; }
+    current = onA;
+    if (newer) await world.open();
+    await world.resumer.tick();
+    assert.equal(world.sent.length, 0, "not due yet");
+    const restarted = await codexRoutes(() => onA);
+    await deliver(restarted, "manual");
+    assert.equal(restarted.sent.length, newer ? 1 : 0);
+  });
+}

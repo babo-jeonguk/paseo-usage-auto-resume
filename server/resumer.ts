@@ -376,6 +376,7 @@ export function createResumer(options: {
     if (!api || ticking) return;
     ticking = true;
     void sessions.saveAgain();
+    void rows.rerouteAgain();
     try {
       const at = now();
       for (const job of await rows.list()) {
