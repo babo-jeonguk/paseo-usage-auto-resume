@@ -9,6 +9,7 @@ const LIMIT_PATTERNS = [
   /(?:usage|session|5-hour|five-hour|weekly|rate) limit (?:has been )?(?:reached|exceeded|hit)/i,
   /usage_limit_(?:reached|exceeded)/i,
   /rate_limit_(?:exceeded|error)/i,
+  /exceed (?:your|the) account(?:'s|’s)? rate limit/i,
   /quota (?:has been )?(?:reached|exceeded|exhausted)/i,
   /resource[_ ]exhausted/i,
   /too many requests/i,

@@ -17,7 +17,7 @@ Actual Paseo web interface with sample reservations. Each row shows what is sche
 ## Requirements
 
 - **Paseo daemon and app 0.16.0 or later**, with plugins enabled in **Settings → Plugins**.
-- The provider CLI already signed in on the daemon host, and the host kept awake.
+- The provider CLI already signed in on the daemon host, or set up to use a [trusted gateway](#settings) whose billing you've confirmed. The host must be kept awake.
 - **OpenCode 2.2.2 or later** for OpenCode agents.
 - On Paseo 0.17+, a custom Antigravity command must include `acp`, as Paseo requires. Codex agents started under Paseo 0.16 need Codex CLI 0.121.0 or later to be reopened by Paseo 0.17+.
 
@@ -28,7 +28,9 @@ Actual Paseo web interface with sample reservations. Each row shows what is sche
 | Antigravity | Follows the limit message (no quota check). |
 | OpenCode | Go: checks the Go usage windows. Free models: waits for the reset time OpenCode recorded with the free-usage limit. |
 
-Agents billed through an API key or another billing route, and subagents created by another agent, are not resumed (their parent agent manages them).
+Through a [trusted gateway](#settings), Claude and Codex agents follow the limit message, because the plugin can't check the subscription behind the gateway. For a codex-lb gateway, it also checks the usage codex-lb reports when it can read it.
+
+Agents billed through an API key or another billing route are not resumed. Neither are subagents created by another agent; their parent agent manages them.
 
 ## Install
 
@@ -66,6 +68,7 @@ Open **Settings → Plugins → Usage Auto Resume**; its settings are on the plu
 ![Settings with the background agents switch, and a switch and account for each provider](assets/settings.png)
 
 - **Providers:** turn resumes on or off for each provider, including profiles such as `claude-main` or `codex-sub`. Turning one off cancels its pending resumes.
+- **Trusted gateways:** if a Claude or Codex provider reaches its subscription through a gateway, add the gateway's base URL under that provider. None are trusted by default, including local addresses, and each provider has its own list. Only add gateways you've confirmed use subscription billing; the plugin can't verify how a gateway bills. Removing one cancels the resumes that use it at their next check.
 - **Resume background agents:** off by default. Turn it on to include agents Paseo hides from its lists and agents in background workspaces; turning it off cancels their pending resumes.
 - **Continue prompt:** see the message sent to the agent and replace it. **Reset to default** brings back the built-in one, which also asks the agent to resume its unfinished subagents.
 
@@ -86,7 +89,7 @@ This also deletes the plugin's settings. Reservations and recent activity stay i
 ## Your data
 
 - The plugin reads your agents' state, their recent limit messages and when recent prompts were sent, your provider CLI sign-ins and OpenCode's local database and auth file on the daemon host.
-- Codex, Claude and OpenCode Go usage checks contact the provider's account service and don't use any model turns. Sign-in tokens and OpenCode's Console or Go keys are never saved or logged.
+- Codex, Claude and OpenCode Go usage checks contact the provider's account service and don't use any model turns. For a trusted codex-lb gateway, the check asks that gateway for its usage with the key configured for it; the key is never saved or logged. Sign-in tokens and OpenCode's Console or Go keys are never saved or logged.
 - Free OpenCode models use the limit time OpenCode recorded in its local database.
 - Reservations, extra instructions and a changed continue prompt are stored on the daemon host. Extra instructions are deleted once sent.
 - The continue message goes through Paseo to your existing agent, like a message you send yourself.

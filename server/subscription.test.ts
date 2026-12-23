@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { PaseoAgent, PaseoApi } from "./paseo-types";
 import { stalledBody } from "./test-responses";
-import { captureLaunch, captureTokens } from "./session-launch";
+import { captureLaunch, captureTokens, routed, routeFingerprint } from "./session-launch";
+import type { TrustedGateways } from "../shared/settings";
 import { createSubscriptionReader } from "./subscription";
 
 const at = new Date("2026-10-16T10:24:00Z");
@@ -682,4 +683,223 @@ test("an inherited command with arguments cannot be probed, except by the CLIs t
   for (const cli of ["codex", "claude"] as const) assert.deepEqual(await read(wrapped(cli), agent("child"), cli, at, gateway), UNBOUND);
   assert.deepEqual(await read(wrapped("antigravity"), agent("child"), "antigravity", at, gateway), { auth: "subscription", status: "ready" });
   assert.equal(probes, 0);
+});
+
+const GATEWAY = "https://gateway.example";
+const OPUS = "claude-opus-4-6";
+/** A home without Claude settings files, so the machine running the tests does not decide the route. */
+async function claudeHome(t: TestContext) {
+  const home = await mkdtemp(join(tmpdir(), "resume-gateway-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  return home;
+}
+const trust = (provider: string, cli: "claude" | "codex", ...urls: string[]): TrustedGateways => ({ [provider]: { cli, urls } });
+/** The launch of a session whose requests were seen to go to `url`; `env` holds only its own values. */
+const openedOn = (url: string | null, env: Record<string, string> = {}) =>
+  url === null ? captureLaunch({ env }) : routed(captureLaunch({ env }), routeFingerprint(url));
+
+async function claudeGateway(t: TestContext) {
+  const home = await claudeHome(t);
+  let probes = 0;
+  const read = createSubscriptionReader({
+    run: async () => { probes++; throw new Error("a trusted gateway is not probed as a saved login"); },
+    fetch: async () => { probes++; throw new Error("a Claude gateway has no usage endpoint"); },
+  });
+  const claude = { ...agent("claude", OPUS), cwd: home };
+  return {
+    home, probes: () => probes,
+    /** The check for a provider configured with `url`, in a session opened as `launch`. */
+    check: (url: string | undefined, launch: ReturnType<typeof captureLaunch> | undefined, trusted: TrustedGateways | undefined, mode: "identity" | "usage" = "usage", env: Record<string, string> = {}, who: PaseoAgent = claude) =>
+      read(api({ claude: { env: { CLAUDE_CONFIG_DIR: home, ANTHROPIC_AUTH_TOKEN: "fixture-gateway-key", ...(url === undefined ? { ANTHROPIC_BASE_URL: "" } : { ANTHROPIC_BASE_URL: url }), ...env } } }),
+        { ...who, cwd: home }, "claude", at, launch, mode, undefined, trusted),
+  };
+}
+
+test("an opted-in Claude gateway follows its notice, bound to its exact URL and model", async (t) => {
+  const g = await claudeGateway(t);
+  const trusted = trust("claude", "claude", GATEWAY);
+  const check = await g.check(`${GATEWAY}/`, openedOn(GATEWAY), trusted);
+  assert.ok(check.identity);
+  assert.deepEqual(check, { auth: "subscription", status: "ready", identity: check.identity, gateway: check.identity });
+  assert.deepEqual(await g.check(GATEWAY, openedOn(GATEWAY), trusted, "identity"), { ...check, status: "unknown" });
+  assert.notEqual((await g.check(GATEWAY, openedOn(GATEWAY), trusted, "usage", {}, agent("claude", "claude-sonnet-4-6"))).identity, check.identity);
+  const local = "http://127.0.0.1:8080";
+  assert.equal((await g.check(`${local}/`, openedOn(local), trust("claude", "claude", local))).auth, "subscription");
+  assert.equal(g.probes(), 0);
+});
+
+test("without trust for this provider and URL a base URL stays API billing", async (t) => {
+  const g = await claudeGateway(t);
+  for (const trusted of [
+    undefined, {}, trust("claude", "claude"), trust("claude", "claude", "https://other.example"), trust("claude", "claude", `${GATEWAY}/v1`),
+    trust("claude-sub", "claude", GATEWAY), trust("claude", "codex", GATEWAY),
+  ]) {
+    assert.deepEqual(await g.check(GATEWAY, openedOn(GATEWAY), trusted), { auth: "api", status: "unknown" }, JSON.stringify(trusted));
+  }
+  const bedrock = createSubscriptionReader({ run: async () => JSON.stringify({ loggedIn: true, authMethod: "third_party", apiProvider: "bedrock" }) });
+  assert.equal((await bedrock(api({ claude: { env: { CLAUDE_CONFIG_DIR: g.home, ANTHROPIC_BASE_URL: GATEWAY, CLAUDE_CODE_USE_BEDROCK: "1" } } }), { ...agent("claude", OPUS), cwd: g.home },
+    "claude", at, openedOn(null), "usage", undefined, trust("claude", "claude", GATEWAY))).auth, "api");
+});
+
+test("a profile built on a trusted Claude provider does not inherit its trust", async (t) => {
+  const home = await claudeHome(t);
+  const read = createSubscriptionReader();
+  const config = api({ claude: { env: { CLAUDE_CONFIG_DIR: home, ANTHROPIC_BASE_URL: GATEWAY } }, "claude-sub": { extends: "claude" } });
+  const check = (provider: string) => read(config, { ...agent(provider, OPUS), cwd: home }, "claude", at, openedOn(GATEWAY), "usage", undefined, trust("claude", "claude", GATEWAY));
+  assert.equal((await check("claude")).status, "ready");
+  assert.equal((await check("claude-sub")).auth, "api");
+});
+
+test("a Claude session's own base URL decides, never the provider's trusted one", async (t) => {
+  const g = await claudeGateway(t);
+  const other = "https://session.example";
+  const own = (url: string) => openedOn(url, { ANTHROPIC_BASE_URL: url });
+  assert.equal((await g.check(GATEWAY, own(other), trust("claude", "claude", GATEWAY))).auth, "api", "the session goes to an untrusted URL");
+  const expected = await g.check(other, openedOn(other), trust("claude", "claude", other));
+  assert.deepEqual(await g.check(GATEWAY, own(other), trust("claude", "claude", GATEWAY, other)), expected, "both trusted, only the session's is bound");
+  assert.deepEqual(await g.check(undefined, own(other), trust("claude", "claude", other)), expected, "a URL only the session has can be trusted");
+  const { fingerprints: _own, ...presence } = openedOn(null, { ANTHROPIC_BASE_URL: other });
+  assert.deepEqual(await g.check(GATEWAY, presence, trust("claude", "claude", GATEWAY)), UNBOUND,
+    "a saved session that only recorded having a URL proves nothing");
+});
+
+test("a Claude gateway is proven only while the session and the current route agree", async (t) => {
+  const g = await claudeGateway(t);
+  const next = "https://next.example";
+  const trusted = trust("claude", "claude", GATEWAY, next);
+  const now = (await g.check(GATEWAY, openedOn(GATEWAY), trusted)).identity;
+  assert.deepEqual(await g.check(GATEWAY, openedOn(next), trusted), { ...UNBOUND, gateway: now }, "the provider changed under an open session");
+  assert.deepEqual(await g.check(GATEWAY, openedOn(null), trusted), { ...UNBOUND, gateway: now }, "the session was not seen to use it");
+  assert.deepEqual(await g.check(GATEWAY, undefined, trusted), { ...UNBOUND, gateway: now }, "no session was seen");
+  assert.equal((await g.check(GATEWAY, openedOn("https://untrusted.example"), trusted)).auth, "api");
+  const gone = await g.check(undefined, openedOn(GATEWAY), trusted, "usage", { ANTHROPIC_AUTH_TOKEN: "" });
+  assert.equal(gone.identity, undefined, "the open session still uses the gateway its provider no longer names");
+  assert.ok(gone.gateway && gone.gateway !== now);
+  assert.equal(g.probes(), 0);
+});
+
+test("a Claude settings file that sends requests elsewhere overrides a trusted environment URL", async (t) => {
+  const g = await claudeGateway(t);
+  const settings = (value: string) => writeFile(join(g.home, "settings.json"), value);
+  const trusted = trust("claude", "claude", GATEWAY);
+  await settings(JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://elsewhere.example" } }));
+  assert.equal((await g.check(GATEWAY, openedOn(GATEWAY), trusted)).auth, "api");
+  await settings("{");
+  assert.deepEqual(await g.check(GATEWAY, openedOn(GATEWAY), trusted), UNBOUND, "an unreadable file is not a removed trust");
+  await settings(JSON.stringify({ env: { ANTHROPIC_BASE_URL: GATEWAY } }));
+  assert.equal((await g.check(GATEWAY, openedOn(GATEWAY), trusted)).status, "ready");
+});
+
+/** What Codex's app-server reports for a custom model provider at `base_url`. */
+const codexGateway = (baseUrl: string, options: { envKey?: string; authMethod?: string | null } = {}) => async () => ({
+  account: { account: { type: "chatgpt" } },
+  config: { config: { model_provider: "custom", model_providers: { custom: { base_url: baseUrl, ...(options.envKey ? { env_key: options.envKey } : {}) } } } },
+  authStatus: { authMethod: options.authMethod === undefined ? "chatgpt" : options.authMethod },
+});
+const CODEX_LB = "http://codex-lb:2455/backend-api/codex";
+
+test("a trusted Codex gateway reads codex-lb pooled usage with its configured key", async () => {
+  const requests: Array<{ url: string; headers: Record<string, string>; redirect?: string }> = [];
+  const credits = (limit_window: string, max_value: number, current_value: number, reset_at: string) => ({
+    limit_type: "credits", limit_window, max_value, current_value, remaining_value: max_value - current_value, reset_at, model_filter: null, source: "aggregate",
+  });
+  let limits = [credits("5h", 450, 56, "2026-12-21T18:40:08Z"), credits("7d", 15120, 1739, "2026-12-27T13:55:38Z")];
+  const read = createSubscriptionReader({
+    codex: codexGateway(`${CODEX_LB}/`, { envKey: "CODEX_LB_API_KEY" }),
+    fetch: async (url, options) => {
+      requests.push({ url: String(url), headers: options?.headers as Record<string, string>, redirect: options?.redirect });
+      return response({ limits, upstream_limits: limits });
+    },
+  });
+  const config = api({ codex: { env: { CODEX_LB_API_KEY: "fixture-gateway-key" } } });
+  const check = (mode: "identity" | "usage", who = agent("codex"), trusted: TrustedGateways | undefined = trust("codex", "codex", CODEX_LB)) =>
+    read(config, who, "codex", at, captureLaunch({ env: {} }), mode, undefined, trusted);
+  const identity = await check("identity");
+  assert.ok(identity.identity);
+  assert.deepEqual(identity, { auth: "subscription", status: "unknown", identity: identity.identity, gateway: identity.identity });
+  assert.equal(requests.length, 0, "identity binding must not read gateway usage");
+  const ready = await check("usage");
+  assert.deepEqual([ready.auth, ready.status, ready.identity, ready.gateway], ["subscription", "ready", identity.identity, identity.identity]);
+  assert.deepEqual(requests, [{
+    url: "http://codex-lb:2455/v1/usage", headers: { Authorization: "Bearer fixture-gateway-key", Accept: "application/json" }, redirect: "error",
+  }]);
+  assert.deepEqual(ready.windows?.map(({ usedPct, resetAt }) => [usedPct, resetAt]), [
+    [56 / 450 * 100, "2026-12-21T18:40:08.000Z"], [1739 / 15120 * 100, "2026-12-27T13:55:38.000Z"],
+  ]);
+  limits = [credits("5h", 450, 450, "2026-12-21T18:40:08Z")];
+  assert.equal((await check("usage")).status, "limited");
+  assert.notEqual((await check("usage", agent("codex", "another-model"))).identity, identity.identity);
+  assert.equal((await check("usage", agent("codex-sub"))).auth, "api", "a profile built on it starts without trust");
+});
+
+test("removing trust is API billing whatever login Codex reports, while an unreadable configuration waits", async () => {
+  const check = (codex: () => Promise<never> | ReturnType<ReturnType<typeof codexGateway>>, trusted?: TrustedGateways) =>
+    createSubscriptionReader({ codex })(api(), agent("codex"), "codex", at, captureLaunch({ env: {} }), "usage", undefined, trusted);
+  for (const authMethod of ["chatgpt", "personalAccessToken", null, "something-new"]) {
+    const codex = codexGateway("https://gateway.example/api", { authMethod });
+    assert.equal((await check(codex, trust("codex", "codex", "https://gateway.example/api"))).status, "ready", String(authMethod));
+    for (const trusted of [undefined, {}, trust("codex", "claude", "https://gateway.example/api")]) {
+      assert.deepEqual(await check(codex, trusted), { auth: "api", status: "unknown" }, String(authMethod));
+    }
+  }
+  assert.deepEqual(await check(async () => { throw new Error("no status"); }, {}), UNBOUND);
+  assert.deepEqual(await check(async () => ({ account: {}, config: {}, authStatus: undefined }) as never, {}), UNBOUND);
+});
+
+test("a trusted gateway without readable usage or key still follows the notice", async () => {
+  let fetches = 0;
+  const check = (base: string, envKey: string | undefined, env: Record<string, string>) => createSubscriptionReader({
+    codex: codexGateway(base, { envKey }),
+    fetch: async () => { fetches++; return new Response("unavailable", { status: 503 }); },
+  })(api({ codex: { env } }), agent("codex"), "codex", at, captureLaunch({ env: {} }), "usage", undefined, trust("codex", "codex", base));
+  for (const [base, envKey, env, expected] of [
+    ["https://gateway.example/api", "GATEWAY_KEY", { GATEWAY_KEY: "fixture-key" }, 0],
+    [CODEX_LB, undefined, {}, 0], [CODEX_LB, "CODEX_LB_API_KEY", {}, 0],
+    [CODEX_LB, "CODEX_LB_API_KEY", { CODEX_LB_API_KEY: "fixture-key" }, 1],
+  ] as const) {
+    fetches = 0;
+    const result = await check(base, envKey, env);
+    assert.ok(result.identity);
+    assert.deepEqual(result, { auth: "subscription", status: "ready", identity: result.identity, gateway: result.identity });
+    assert.equal(fetches, expected, base);
+  }
+});
+
+test("a Codex gateway is one base URL under one model provider name", async () => {
+  const trusted = trust("codex", "codex", GATEWAY);
+  const check = async (provider: string) => (await createSubscriptionReader({
+    codex: async () => ({ account: {}, config: { config: { model_provider: provider, model_providers: { [provider]: { base_url: GATEWAY } } } } }),
+  })(api(), agent("codex"), "codex", at, captureLaunch({ env: { OPENAI_BASE_URL: "" } }), "usage", undefined, trusted)).identity;
+  assert.ok(await check("one"));
+  assert.equal(await check("one"), await check("one"));
+  assert.notEqual(await check("one"), await check("two"));
+});
+
+test("a Claude session seen opening on a base URL is not a login after its trust and configuration are gone", async () => {
+  const read = createSubscriptionReader({ run: async () => { throw new Error("not probed"); } });
+  const launch = routed(captureLaunch({ env: { ANTHROPIC_BASE_URL: "", ANTHROPIC_AUTH_TOKEN: "" } }), routeFingerprint(GATEWAY));
+  assert.equal((await read(api(), agent("claude", OPUS), "claude", at, launch)).auth, "api");
+});
+
+test("a gateway only Claude's settings files name is not taken for a login by a provider that trusts one", async (t) => {
+  const g = await claudeGateway(t);
+  await writeFile(join(g.home, "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: GATEWAY } }));
+  const check = await g.check(undefined, openedOn(null), trust("claude", "claude", GATEWAY), "usage", { ANTHROPIC_AUTH_TOKEN: "" });
+  assert.deepEqual([check.auth, check.identity], ["unknown", undefined]);
+  assert.equal((await g.check(undefined, openedOn(null), trust("claude", "claude", "https://other.example"), "usage", { ANTHROPIC_AUTH_TOKEN: "" })).auth, "api");
+  assert.equal(g.probes(), 0);
+});
+
+test("a base URL set for Codex's built-in provider is never a native login, nor a gateway", async () => {
+  const check = (config: Record<string, unknown>, trusted?: TrustedGateways) => createSubscriptionReader({
+    codex: async () => ({ account: { account: { type: "chatgpt" } }, config: { config }, authStatus: { authMethod: "chatgpt" } }),
+  })(api(), agent("codex"), "codex", at, captureLaunch({ env: { OPENAI_BASE_URL: "" } }), "usage", undefined, trusted);
+  // Codex 0.179.0 reports `openai_base_url` beside the provider, sends requests there, and ignores
+  // a `base_url` under `model_providers.openai`.
+  const topLevel = { model_provider: "openai", openai_base_url: GATEWAY };
+  for (const config of [topLevel, { openai_base_url: GATEWAY }, { model_provider: "openai", model_providers: { openai: { base_url: GATEWAY } } }]) {
+    for (const trusted of [undefined, trust("codex", "codex", GATEWAY)]) {
+      assert.deepEqual(await check(config, trusted), { auth: "api", status: "unknown" }, JSON.stringify(config));
+    }
+  }
 });

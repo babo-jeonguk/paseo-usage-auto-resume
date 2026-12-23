@@ -2,7 +2,7 @@ import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { agentOrNull, type AgentRead } from "./resume-reads";
 import type { ResumeJob } from "./store";
 import { isSubagent } from "./subagent";
-import { captureLaunch, captureTokens, type LaunchContext, type LaunchTokens } from "./session-launch";
+import { captureLaunch, captureTokens, routed, type LaunchContext, type LaunchTokens } from "./session-launch";
 import type { PaseoAgent } from "./paseo-types";
 
 /** A synchronous guard evaluated at the point of use, safe to pass into a serialized mutation. */
@@ -19,6 +19,8 @@ export interface Observation {
    * their accounts in different places.
    */
   route(provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined): { launch: LaunchContext | undefined; tokens: LaunchTokens | undefined };
+  /** Whether this plugin saw the session the agent opened on `provider`, rather than one a reservation saved. */
+  saw(provider: string): boolean;
   /** Whether the agent's session has not been opened, closed or forgotten since the observation began. */
   current: AtWrite;
   /** Whether the observation is still current and `agent` has the observed runtime session ID. */
@@ -38,8 +40,11 @@ export interface Observation {
 
 /** Each agent's session epochs and captured launches, and the operations that observe them. */
 export interface SessionFreshness {
-  /** An interactive, non-subagent open invalidates in-flight observations and captures its launch. */
-  opened(request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { labels?: PluginSessionOpenRequest["labels"] | null }): void;
+  /**
+   * An interactive, non-subagent open invalidates in-flight observations and captures its launch.
+   * `route` names the base URL the session uses once it is known; a failure leaves it unknown.
+   */
+  opened(request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { labels?: PluginSessionOpenRequest["labels"] | null }, route?: Promise<string | undefined>): void;
   /** A closed agent invalidates in-flight session observations; its captured launch stays for a reopen. */
   closed(agentId: string): void;
   /** Invalidates in-flight session observations and drops the captured launch for a fresh start. */
@@ -69,11 +74,13 @@ export function createSessionFreshness(): SessionFreshness {
   };
 
   return {
-    opened(request) {
+    opened(request, route) {
       // A subagent's session belongs to its parent; nothing here is resumed on its own.
       if (request.purpose === "interactive" && !isSubagent(request)) {
         bumpSession(request.agentId);
-        launches.set(request.agentId, { provider: request.provider, context: captureLaunch(request), tokens: captureTokens(request) });
+        const opened = { provider: request.provider, context: captureLaunch(request), tokens: captureTokens(request) };
+        launches.set(request.agentId, opened);
+        route?.then((name) => { if (name) opened.context = routed(opened.context, name); }, () => {});
       }
     },
     closed(agentId) {
@@ -103,6 +110,7 @@ export function createSessionFreshness(): SessionFreshness {
           if (sessionId === undefined) sessionId = runtimeSessionId(agent);
         },
         route,
+        saw: (provider) => remembered?.provider === provider,
         current,
         against,
         admit(provider, read, unreadable) {

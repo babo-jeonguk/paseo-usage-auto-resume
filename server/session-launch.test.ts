@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyLaunch, captureLaunch, captureTokens, StoredLaunchSchema } from "./session-launch";
+import { applyLaunch, captureLaunch, captureTokens, PLACEHOLDER, routed, routeFingerprint, StoredLaunchSchema } from "./session-launch";
 
 // What a reservation keeps of the session it was made in, and the environment a check gets back from it.
 
@@ -49,4 +49,29 @@ test("the session's own environment replaces the daemon's, and without a session
   assert.equal(env.KEPT, "kept");
   assert.deepEqual(applyLaunch(base, undefined, undefined), base);
   assert.equal(base.CODEX_HOME, "/daemon", "the daemon's environment itself is not changed");
+});
+
+test("a session's own base URL is never replaced by the provider's, and never saved", () => {
+  for (const key of ["ANTHROPIC_BASE_URL", "OPENAI_BASE_URL"]) {
+    const launch = captureLaunch({ env: { [key]: "https://session.example/private" } });
+    assert.doesNotMatch(JSON.stringify(launch), /session|private/);
+    assert.equal(applyLaunch({ [key]: "https://trusted.example" }, launch, undefined)[key], PLACEHOLDER);
+  }
+  const launch = captureLaunch({ env: { CLAUDE_CODE_OAUTH_TOKEN: "private-setup-token" } });
+  const known = routed(launch, "route-fingerprint");
+  assert.deepEqual(known, { ...launch, route: "route-fingerprint" });
+  assert.deepEqual(StoredLaunchSchema.parse(JSON.parse(JSON.stringify(known))), known);
+  assert.deepEqual(StoredLaunchSchema.parse({ ...launch, route: 1 }), { ...launch, route: undefined }, "a damaged route costs only itself");
+});
+
+test("a session's own Claude base URL is absent, known by its fingerprint, or only known to be set", () => {
+  const own = (env: Record<string, string>) => {
+    const { authEnv, fingerprints } = captureLaunch({ env });
+    return [authEnv.ANTHROPIC_BASE_URL, fingerprints?.ANTHROPIC_BASE_URL];
+  };
+  assert.deepEqual(own({}), [undefined, undefined]);
+  assert.deepEqual(own({ ANTHROPIC_BASE_URL: "" }), [false, undefined]);
+  assert.deepEqual(own({ ANTHROPIC_BASE_URL: "https://a.example/" }), [true, routeFingerprint("https://a.example")]);
+  assert.deepEqual(own({ ANTHROPIC_BASE_URL: "https://user:private@a.example" }), own({ ANTHROPIC_BASE_URL: "https://b.example/?key=private" }),
+    "nothing is kept of a URL that can never be trusted");
 });

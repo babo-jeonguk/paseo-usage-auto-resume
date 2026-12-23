@@ -62,6 +62,8 @@ export interface Stop {
   /** When the stop was seen; a reservation planned again keeps the time of the one it keeps. */
   stoppedAt: string;
   identity?: string;
+  /** The identity is a trusted gateway's route rather than an account. */
+  gateway?: boolean;
   model?: string;
   launch?: ResumeJob["launch"];
   /** Paseo treats the agent as background; written when the reservation is created. */
@@ -85,7 +87,8 @@ export type Replan = { write?: ResumeJob; end?: Outcome } | null;
  * - Otherwise a pending reservation is planned again. It keeps its switch, its extra instructions, its
  *   account and model, and a time the user chose that is later than the new plan. A stop under
  *   another account cancels it. Nothing is counted, since no continue was sent: a retry plan stays
- *   on its step of the retry sequence, and any other plan leaves the sequence.
+ *   on its step of the retry sequence, and any other plan leaves the sequence. One whose own stop
+ *   verified no route never takes a gateway's from a later stop.
  * - After a sent continue, or one being sent, the stop counts toward giving up.
  */
 export function replan(current: ResumeJob | null, stop: Stop): Replan {
@@ -120,7 +123,7 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     state: "pending",
     enabled: kept?.enabled ?? true,
     waiting: plan.kind === "check" ? plan.waiting : undefined,
-    identity: kept?.identity ?? stop.identity,
+    identity: kept ? kept.identity ?? (stop.gateway ? undefined : stop.identity) : stop.identity,
     model: kept ? kept.model ?? stop.model : stop.model,
     launch: stop.launch,
     note: kept?.note,

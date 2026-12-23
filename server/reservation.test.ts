@@ -66,6 +66,15 @@ test("a pending reservation is checked against its account even when the plan is
   assert.equal(written(replan(unbound, { ...reset, identity: "account-a" })).identity, "account-a", "an unbound one is bound");
 });
 
+test("a pending reservation whose stop had no verified route never takes a gateway's, but still takes a login's", () => {
+  for (const plan of [reset, retry]) {
+    assert.equal(written(replan(job({ dueAt: LATER }), { ...plan, identity: "gateway-b", gateway: true })).identity, undefined);
+    assert.equal(written(replan(job({ dueAt: LATER }), { ...plan, identity: "account-a" })).identity, "account-a");
+  }
+  assert.equal(written(replan(null, { ...reset, identity: "gateway-b", gateway: true })).identity, "gateway-b", "a new reservation has its own stop's");
+  assert.equal(ended(replan(job({ identity: "gateway-a" }), { ...reset, identity: "gateway-b", gateway: true })), "account_changed");
+});
+
 test("a pending reservation older than the stop's message, written after the event read it, is replaced", () => {
   const pending = job({ attempts: 3, retries: 2, note: "for the old request", enabled: false, userChosenTime: true, dueAt: "2026-10-06T09:00:00.000Z" });
   const result = replan(pending, { ...reset, baseline: LATER });

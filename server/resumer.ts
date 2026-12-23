@@ -13,8 +13,10 @@ import type { ResumeNowResult } from "../shared/rpc";
 import type { HistoryStore } from "./history";
 import type { JobStore, ResumeJob } from "./store";
 import { createSubscriptionReader, type SubscriptionReader } from "./subscription";
-import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
+import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways, type UsageSource } from "../shared/settings";
 import { cliFor } from "./provider-config";
+import { createTrustRevisions } from "./gateway-trust";
+import { openedClaudeRoute } from "./trusted-gateway";
 import { planFor, unknownCheck } from "./quota";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
@@ -79,7 +81,12 @@ export function createResumer(options: {
 }) {
   const history: HistoryStore = options.history ?? { list: async () => [], append: async () => {} };
   const now = options.now ?? (() => new Date());
-  const readSettings = options.readSettings ?? (async () => DEFAULT_PROVIDER_SETTINGS);
+  const trust = createTrustRevisions();
+  const readSettings = async (): Promise<ProviderSettings | null> => {
+    const settings = await (options.readSettings?.() ?? DEFAULT_PROVIDER_SETTINGS);
+    trust.observe(settings);
+    return settings;
+  };
   const readResumeSettings = async (): Promise<ResumeSettings | null> => {
     try { return await (options.readResumeSettings?.() ?? DEFAULT_RESUME_SETTINGS); }
     catch { return null; }
@@ -93,14 +100,19 @@ export function createResumer(options: {
   let ticking = false;
   const sessions = createSessionFreshness();
   const readSubscription = options.readSubscription ?? createSubscriptionReader();
-  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens }: ReturnType<Observation["route"]>, mode?: "identity" | "usage") => {
-    try { return await readSubscription(api, agent, source, at, launch, mode, tokens); }
+  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens }: ReturnType<Observation["route"]>, mode?: "identity" | "usage", trustedGateways?: TrustedGateways) => {
+    try { return await readSubscription(api, agent, source, at, launch, mode, tokens, trustedGateways); }
     catch (error) {
       // An unreadable account is that check's fallback; a closed connection says nothing about it.
       throwIfConnectionClosed(error);
       return unknownCheck();
     }
   };
+
+  /** Takes the provider settings as Paseo reports a change, at once, so a send in progress sees it. */
+  function providerSettingsChanged(settings: ProviderSettings | null): void {
+    trust.observe(settings);
+  }
 
   /** Whether Paseo treats the agent as background; a workspace read failure is logged once. */
   const unreadableWorkspaces = new Set<string>();
@@ -112,7 +124,7 @@ export function createResumer(options: {
     });
   }
 
-  const delivery = createReservationDelivery({ rows, sessions, readSettings, readResumeSettings, inspect, isBackground });
+  const delivery = createReservationDelivery({ rows, sessions, trust, readSettings, readResumeSettings, inspect, isBackground });
   const liveTurns = createLiveTurns({ rows, sessions, now, overloadRetry, consider: considerLiveStop });
   const lists = createReservationLists({ rows, history, isBackground });
 
@@ -120,9 +132,23 @@ export function createResumer(options: {
     sessions.closed(agentId);
   }
 
-  // Only the fields read here, so the request type can grow across Paseo versions.
-  function rememberSession(request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { labels?: PluginSessionOpenRequest["labels"] | null }): void {
-    sessions.opened(request);
+  /**
+   * Only the fields read here, so the request type can grow across Paseo versions. The request has
+   * only the session's own variables, so the base URL a Claude session gets from its provider is
+   * read as it opens. The session counts as opened at once; the promise settles when that read has.
+   */
+  function rememberSession(
+    request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { cwd?: string; labels?: PluginSessionOpenRequest["labels"] | null },
+    api?: Pick<ResumerApi, "config">,
+  ): Promise<void> {
+    const readRoute = async () => {
+      const { cwd } = request;
+      return api && cwd !== undefined ? openedClaudeRoute((await api.config.get()).config, { ...request, cwd }) : undefined;
+    };
+    const route = readRoute();
+    sessions.opened(request, route);
+    // An unread route leaves the session unproven, so a gateway stop in it is not bound.
+    return route.then(() => {}, () => {});
   }
 
   /** The CLI behind a provider that is turned on, or null when its agents are not resumed. */
@@ -177,8 +203,11 @@ export function createResumer(options: {
     const session = observation.route(seen.provider, previous);
     const { launch } = session;
     const at = now();
+    const settings = await readSettings();
+    // Without the settings a trusted gateway looks like API billing, which would cancel its reservation.
+    if (!settings) return;
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
-    const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage");
+    const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage", settings.trustedGateways);
     if (check.auth === "api") {
       // Only this provider's reservation still waiting is canceled; a continue already sent was
       // reported. The session stays open, so its capture stays too: its next stop must find the
@@ -191,8 +220,7 @@ export function createResumer(options: {
       await rows.retire(agent.id, request, { ...API_ROUTE, title: titleOf(agent) }, admitted.guard);
       return;
     }
-    const settings = await readSettings();
-    if (!settings || !isProviderOn(agent.provider, settings)) return;
+    if (!isProviderOn(agent.provider, settings)) return;
     // A background agent is resumed only when the user turns that on.
     const background = await isBackground(api, agent);
     if (background && !settings.resumeBackground) return;
@@ -201,11 +229,14 @@ export function createResumer(options: {
     if (!admitted) return;
     const resetAt = admitted.confirmed ? admitted.confirmed.resetAt : stated;
     if (stated && !resetAt) return;
+    // A gateway's route is known only for a stop seen in the session it happened in, not one a scan finds.
+    const bound = !check.gateway || (origin.kind === "live" && observation.saw(seen.provider));
     const plan: Plan = resetAt ? { kind: "reset", resetAt } : planFor(check, at);
     const stop = {
       id: randomUUID(),
       agentId: agent.id, provider: seen.provider, plan, at: overload ? observedAt : at, baseline: admitted.baseline,
-      stoppedAt: observedAt.toISOString(), identity: check.identity, model: subscriptionModel(agent), launch, background,
+      stoppedAt: observedAt.toISOString(), identity: bound ? check.identity : undefined, gateway: !!check.gateway,
+      model: subscriptionModel(agent), launch, background,
     };
     const written = await rows.plan(
       stop,
@@ -396,6 +427,7 @@ export function createResumer(options: {
     reschedule: rows.reschedule,
     setNote: rows.setNote,
     resumeNow,
+    providerSettingsChanged,
     reconcileProviders: settingsRetirement.reconcileProviders,
     reconcileOverload: settingsRetirement.reconcileOverload,
   };

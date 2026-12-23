@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { continuePrompt } from "../shared/prompt";
-import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings } from "../shared/settings";
+import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings, type TrustedGateways } from "../shared/settings";
+import { createTrustRevisions } from "./gateway-trust";
 import { createHistoryStore } from "./history";
 import type { PaseoAgent, ResumerApi } from "./paseo-types";
 import type { SubscriptionCheck } from "./quota";
@@ -55,6 +56,7 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
   t.mock.method(console, "log", () => {});
   t.mock.method(console, "error", () => {});
   const trace: string[] = [];
+  const inspectCalls: Array<{ mode?: "identity" | "usage"; trustedGateways?: TrustedGateways }> = [];
   const sent: Array<{ text: string; options: unknown }> = [];
   const store = createJobStore(join(dir, "jobs.json"), () => { trace.push("jobs"); });
   const history = createHistoryStore({ path: join(dir, "history.json"), now: () => AT, onChange: () => { trace.push("history"); } });
@@ -82,15 +84,38 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
   } as unknown as ResumerApi;
   const sessions = createSessionFreshness();
   const rows = createStoredReservations({ store, history, now: () => AT, random: () => 0 });
+  /** Runs once, inside the queue the claim waits in, right before the claim is decided. */
+  let claiming: (() => void) | undefined;
+  const queued: typeof rows = { ...rows, claim: async (...args) => {
+    const run = claiming;
+    claiming = undefined;
+    if (!run) return rows.claim(...args);
+    const ahead = store.update("a1", () => { run(); return undefined; });
+    const claim = rows.claim(...args);
+    await ahead;
+    return claim;
+  } };
+  const trust = createTrustRevisions();
   const delivery = createReservationDelivery({
-    rows, sessions,
-    readSettings: async () => { trace.push("provider"); return take(script.provider === undefined ? provider() : script.provider); },
+    rows: queued, sessions, trust,
+    readSettings: async () => {
+      trace.push("provider");
+      const settings = await take(script.provider === undefined ? provider() : script.provider);
+      trust.observe(settings);
+      return settings;
+    },
     readResumeSettings: async () => { trace.push("resume"); return take(script.resume === undefined ? labs() : script.resume); },
     isBackground: async () => { trace.push("background"); return take(script.background ?? false); },
-    inspect: async () => { trace.push("usage"); return take(script.usage ?? check()); },
+    inspect: async (_api, _agent, _source, _at, _route, mode, trustedGateways) => {
+      trace.push("usage");
+      inspectCalls.push({ mode, trustedGateways });
+      return take(script.usage ?? check());
+    },
   });
   return {
-    trace, sent, store, sessions, rows,
+    trace, sent, store, sessions, rows, inspectCalls,
+    settingsChanged: (settings: ProviderSettings | null) => trust.observe(settings),
+    beforeClaim: (run: () => void) => { claiming = run; },
     attempt: (mode: "auto" | "manual") => mode === "auto" ? delivery.attempt(row, api, AT, "auto") : delivery.attempt(row, api, AT, "manual"),
     row: async () => (await store.list())[0] ?? null,
     results: async () => (await history.list()).map((entry) => `${entry.outcome}${entry.reason ? `/${entry.reason}` : ""}${entry.trigger ? ` (${entry.trigger})` : ""}`),
@@ -321,4 +346,98 @@ test("an unreadable agent and a closed connection reach the caller as they are, 
     await assert.rejects(w.attempt("auto"), error instanceof RegExp ? error : (thrown) => thrown === error);
     assert.deepEqual(plain(await w.row()), plain(job()));
   }
+});
+
+const trustedGateways: TrustedGateways = { codex: { cli: "codex", urls: ["https://gateway.example"] } };
+/** A gateway check whose session proves the route it would take. */
+const gateway = (route: string, fields: Partial<SubscriptionCheck> = {}) => check({ identity: route, gateway: route, ...fields });
+/** The route a continue would take now, which the session does not prove. */
+const unproven = (route: string): SubscriptionCheck => ({ auth: "unknown", status: "unknown", gateway: route });
+
+test("a trusted gateway's route is checked again just before the claim", async (t) => {
+  const cases: Array<[string, SubscriptionCheck, object, object]> = [
+    ["the same route", gateway("route-a", { status: "unknown" }), { result: "sent" }, { result: "sent" }],
+    ["trust removed, or an untrusted route", { auth: "api", status: "unknown" }, { result: "canceled", reason: "api_route" }, { result: "canceled", reason: "api_route" }],
+    ["another trusted route", gateway("route-b"), { result: "canceled", reason: "account_changed" }, { result: "canceled", reason: "account_changed" }],
+    ["another trusted route configured under an open session", unproven("route-b"), { result: "canceled", reason: "account_changed" }, { result: "canceled", reason: "account_changed" }],
+    ["a login", check({ identity: "account-a", status: "unknown" }), { result: "canceled", reason: "account_changed" }, { result: "canceled", reason: "account_changed" }],
+    ["a session that no longer proves it", unproven("route-a"), { result: "postponed" }, { result: "unverified", waiting: "auth" }],
+    ["an unreadable configuration", { auth: "unknown", status: "unknown" }, { result: "postponed" }, { result: "unverified", waiting: "auth" }],
+  ];
+  for (const [label, second, auto, manual] of cases) for (const mode of ["auto", "manual"] as const) {
+    let checks = 0;
+    const row = job({ identity: "route-a" });
+    const w = await world(t, row, { provider: provider({ trustedGateways }), usage: () => (++checks === 1 ? gateway("route-a") : second) });
+    const outcome = await w.attempt(mode);
+    assert.deepEqual(outcome, mode === "auto" ? auto : manual, `${label} (${mode})`);
+    assert.equal(w.sent.length, outcome.result === "sent" ? 1 : 0, label);
+    assert.deepEqual(w.inspectCalls, [{ mode: undefined, trustedGateways }, { mode: "identity", trustedGateways }], label);
+    if (outcome.result === "postponed" || outcome.result === "unverified") assert.deepEqual(plain(await w.row()), plain(row), "nothing is decided");
+  }
+});
+
+test("a gateway route its stop never verified is held, and never learned from a later check", async (t) => {
+  for (const usage of [
+    gateway("route-b"), gateway("route-b", { status: "limited", windows: [{ id: "w", usedPct: 100, resetAt: LATER }] }), unproven("route-b"),
+  ]) for (const mode of ["auto", "manual"] as const) {
+    const w = await world(t, job(), { provider: provider({ trustedGateways }), usage });
+    w.sessions.opened({ agentId: "a1", provider: "codex", purpose: "interactive", env: { CODEX_HOME: "/later" } });
+    assert.deepEqual(await w.attempt(mode), mode === "auto" ? { result: "postponed" } : { result: "unverified", waiting: "auth" });
+    const row = await w.row();
+    assert.deepEqual([row?.state, row?.identity, row?.launch], ["pending", undefined, undefined], JSON.stringify(usage));
+    assert.deepEqual(w.sent, []);
+  }
+});
+
+test("a reservation bound to an account or a gateway is canceled once the other would be used", async (t) => {
+  const cases: Array<[string, SubscriptionCheck]> = [
+    ["account-a", gateway("route-a")], ["account-a", unproven("route-a")], ["route-a", check({ identity: "account-a" })],
+  ];
+  for (const [identity, usage] of cases) {
+    const w = await world(t, job({ identity }), { provider: provider({ trustedGateways }), usage });
+    assert.deepEqual(await w.attempt("auto"), { result: "canceled", reason: "account_changed" }, identity);
+  }
+});
+
+test("a normal login still binds a reservation whose stop could not verify it", async (t) => {
+  const w = await world(t, job(), { usage: check({ identity: "account-a" }) });
+  assert.deepEqual(await w.attempt("auto"), { result: "sent" });
+  assert.equal((await w.row())!.identity, "account-a");
+});
+
+test("trust removed after the last route check stops the claim and the send, and gives the row back", async (t) => {
+  const trusting = provider({ trustedGateways });
+  for (const change of ["removed", "removed and given again", "unreadable"] as const) for (const mode of ["auto", "manual"] as const) for (const at of ["claim", "prompt"] as const) {
+    let settings: ProviderSettings | null = trusting, prompts = 0;
+    const row = job({ identity: "route-a", note: "go on" });
+    const revoke = () => {
+      settings = change === "unreadable" ? null : provider();
+      w.settingsChanged(settings);
+      if (change === "removed and given again") w.settingsChanged(settings = trusting);
+    };
+    const w: Awaited<ReturnType<typeof world>> = await world(t, row, {
+      provider: () => settings, usage: gateway("route-a"),
+      resume: () => { prompts += 1; if (at === "prompt") revoke(); return labs(); },
+    });
+    // Another change to the same row is being written, so the claim waits its turn behind it.
+    if (at === "claim") w.beforeClaim(revoke);
+    const { result } = await w.attempt(mode);
+    const label = `${change} at the ${at} (${mode})`;
+    assert.ok(result === "changed" || result === "unavailable", `${label}: ${result}`);
+    assert.deepEqual(w.sent, [], label);
+    assert.equal(prompts, at === "prompt" ? 1 : 0, label);
+    assert.deepEqual(plain(await w.row()), plain(row), label);
+    assert.deepEqual(await w.results(), [], label);
+  }
+});
+
+test("settings that fail to read after a gateway claim stop the send and give the row back", async (t) => {
+  let claimed = false;
+  const row = job({ identity: "route-a" });
+  const w = await world(t, row, {
+    provider: () => { if (claimed) throw new Error("settings are busy"); return provider({ trustedGateways }); },
+    usage: gateway("route-a"), resume: () => { claimed = true; return labs(); },
+  });
+  assert.deepEqual(await w.attempt("auto"), { result: "changed" });
+  assert.deepEqual([w.sent, plain(await w.row())], [[], plain(row)]);
 });

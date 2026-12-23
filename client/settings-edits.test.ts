@@ -70,14 +70,14 @@ test("a switch saves the whole document it was shown with, at that revision", as
   const p = providers(t, { disabledProviders: ["zeta"], resumeBackground: true });
   const held = p.doc.render().values, before = structuredClone(held);
   const shown = p.ready();
-  p.doc.publish({ values: { disabledProviders: [], resumeBackground: false }, revision: "r2" });
+  p.doc.publish({ values: { disabledProviders: [], resumeBackground: false, trustedGateways: {} }, revision: "r2" });
   const off = shown.provider(mine, false);
-  assert.deepEqual(p.doc.writes, [{ op: "save", values: { disabledProviders: ["mine", "zeta"], resumeBackground: true }, revision: "r1" }]);
+  assert.deepEqual(p.doc.writes, [{ op: "save", values: { disabledProviders: ["mine", "zeta"], resumeBackground: true, trustedGateways: {} }, revision: "r1" }]);
   assert.deepEqual(held, before, "the values the switch was shown with are not edited in place");
   await p.doc.answer(true);
   assert.equal(await off, true);
   void p.ready().background(true);
-  assert.deepEqual(p.doc.writes[1], { op: "save", values: { disabledProviders: [], resumeBackground: true }, revision: "r2" });
+  assert.deepEqual(p.doc.writes[1], { op: "save", values: { disabledProviders: [], resumeBackground: true, trustedGateways: {} }, revision: "r2" });
   await p.doc.answer(true);
   assert.deepEqual(p.said, ["success: My Codex turned off", "success: Background agents turned on"]);
 
@@ -240,7 +240,7 @@ test("only a damaged document can be reset, quietly, and only a readable one edi
       d.doc.publish({ status });
       const shown = d.render();
       assert.equal(shown.status, status);
-      for (const intent of ["resetDocument", "provider", "background", "labs", "prompt", "resetPrompt"]) assert.ok(!(intent in shown), intent);
+      for (const intent of ["resetDocument", "provider", "background", "labs", "prompt", "resetPrompt", "trustedGateways"]) assert.ok(!(intent in shown), intent);
     }
     d.doc.publish({ status: "invalid" });
     const reset = async (ok: boolean) => {
@@ -266,4 +266,27 @@ test("the Labs failure names the switch as the screen does", async (t) => {
   await r.doc.answer(false);
   r.doc.publish({ saveError: "no" });
   assert.equal(r.render().failureFor("labs")!.message, `Couldn’t turn on ${OVERLOAD_RETRY_LABEL}. Try again.`);
+});
+
+test("a trusted gateway save changes only that provider, and its failure shows beside it", async (t) => {
+  const sub = { cli: "codex" as const, urls: ["http://127.0.0.1:8080"] };
+  const p = providers(t, { disabledProviders: ["zeta"], resumeBackground: true, trustedGateways: { "codex-sub": sub } });
+  const work = { id: "claude-work", label: "Claude Work", cli: "claude" as const };
+  const saving = p.ready().trustedGateways(work, ["https://gateway.example"], "Trusted gateway added for Claude Work");
+  assert.deepEqual(p.doc.writes, [{
+    op: "save",
+    values: { disabledProviders: ["zeta"], resumeBackground: true, trustedGateways: { "codex-sub": sub, "claude-work": { cli: "claude", urls: ["https://gateway.example"] } } },
+    revision: "r1",
+  }]);
+  await p.doc.answer(true);
+  assert.equal(await saving, true);
+  assert.deepEqual(p.said, ["success: Trusted gateway added for Claude Work"]);
+
+  void p.ready().trustedGateways(work, [], "Trusted gateway removed for Claude Work");
+  await p.doc.answer(false);
+  p.doc.publish({ saveError: CONFLICT });
+  const shown = p.render();
+  assert.equal(shown.failureFor("gateways:claude-work")?.reload, true);
+  assert.equal(shown.failureFor("claude-work"), null, "the provider's own switch did not fail");
+  assert.equal(shown.failureFor("gateways:codex-sub"), null);
 });

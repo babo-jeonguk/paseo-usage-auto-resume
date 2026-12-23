@@ -1,0 +1,115 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
+import { normalizeGatewayUrl, type TrustedGatewayCli } from "../shared/settings";
+import { cliHome } from "./cli-launch";
+import { identityOf, resetIso, rolling, string } from "./native-check";
+import { cliFor, providerLaunch, type DaemonConfig } from "./provider-config";
+import type { QuotaWindow, SubscriptionCheck } from "./quota";
+import { routeFingerprint } from "./session-launch";
+import { finiteNumber, record } from "./usage-read";
+
+/**
+ * The route identity excludes rotating tokens but changes with the CLI, gateway base URL and
+ * model, and with the model provider Codex selects, since two of them can share a base URL.
+ */
+export const trustedGatewayIdentity = (cli: TrustedGatewayCli, url: string | null, model: string, provider?: string) =>
+  identityOf("trusted-gateway", cli, url, model, provider ?? null);
+
+/** The trusted URL a configured base URL exactly matches once normalized. */
+export function trustedMatch(trusted: readonly string[], raw: string | undefined): string | undefined {
+  const url = raw ? normalizeGatewayUrl(raw) : null;
+  return url === null ? undefined : trusted.find((entry) => entry === url);
+}
+
+const CLOUD_SWITCHES = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+const MANAGED_SETTINGS: Partial<Record<NodeJS.Platform, string>> = {
+  linux: "/etc/claude-code/managed-settings.json",
+  darwin: "/Library/Application Support/ClaudeCode/managed-settings.json",
+  win32: "C:\\Program Files\\ClaudeCode\\managed-settings.json",
+};
+
+/** The `env` of one Claude settings file; a missing file sets nothing, and one that cannot be read throws. */
+async function settingsEnv(path: string): Promise<Record<string, unknown>> {
+  let text: string;
+  try { text = await readFile(path, "utf8"); } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return {};
+    throw error;
+  }
+  return record(record(JSON.parse(text)).env);
+}
+
+/**
+ * The base URL Claude sends requests to when started with `env` in `cwd`; undefined without one or
+ * while a cloud provider is switched on. The `env` of Claude's settings files replaces the process
+ * environment, the closest file last, and `claude auth status` reports neither.
+ */
+export async function claudeBaseUrl(env: NodeJS.ProcessEnv, cwd: string): Promise<string | undefined> {
+  const managed = MANAGED_SETTINGS[process.platform];
+  const layers = await Promise.all([
+    join(env.CLAUDE_CONFIG_DIR || join(cliHome(env), ".claude"), "settings.json"),
+    join(cwd, ".claude", "settings.json"),
+    join(cwd, ".claude", "settings.local.json"),
+    ...(managed ? [managed] : []),
+  ].map(settingsEnv));
+  const effective: Record<string, unknown> = Object.assign({}, env, ...layers);
+  const switchedOn = CLOUD_SWITCHES.some((key) => {
+    const value = String(effective[key] ?? "").toLowerCase();
+    return value !== "" && value !== "0" && value !== "false";
+  });
+  return switchedOn ? undefined : string(effective.ANTHROPIC_BASE_URL);
+}
+
+/**
+ * The fingerprint of the base URL a Claude session is being opened on: the session's own value,
+ * else its provider's or the daemon's as configured now. Later checks compare the current route
+ * with it, so a configuration changed under an open session is never taken for the session's.
+ */
+export async function openedClaudeRoute(
+  config: DaemonConfig,
+  request: Pick<PluginSessionOpenRequest, "provider" | "cwd" | "env">,
+): Promise<string | undefined> {
+  if (cliFor(config, request.provider) !== "claude") return undefined;
+  const env = { ...process.env, ...providerLaunch(config, request.provider).env, ...request.env };
+  const url = env.ANTHROPIC_BASE_URL ? await claudeBaseUrl(env, request.cwd) : undefined;
+  return url && routeFingerprint(url);
+}
+
+/** codex-lb's OpenAI-compatible base exposes aggregated credit windows at /v1/usage. */
+export function codexLbUsageUrl(baseUrl: string): string | null {
+  const url = new URL(baseUrl);
+  if (!/\/backend-api\/codex$/.test(url.pathname)) return null;
+  url.pathname = url.pathname.replace(/\/backend-api\/codex$/, "/v1/usage");
+  return url.toString();
+}
+
+/**
+ * The limits codex-lb's /v1/usage applies to `model`: the key's own in `limits`, and its account
+ * pool's in `upstream_limits`, which `limits` only mirrors for a key without its own. Each one
+ * applies on its own, so limits that share a window never replace each other.
+ */
+export function codexLbUsage(usage: Record<string, unknown>, identity: string, model: string): SubscriptionCheck {
+  const entries = (value: unknown) => (Array.isArray(value) ? value.map(record) : []);
+  const fromPool = (limit: Record<string, unknown>) => limit.source === "aggregate";
+  const limits = entries(usage.limits), upstream = entries(usage.upstream_limits);
+  const pool = upstream.length ? upstream : limits.filter(fromPool);
+  // The pool's monthly window covers only its accounts on monthly plans; the others still have capacity.
+  const others = pool.some((limit) => limit.limit_window !== "monthly");
+  const applicable = [
+    ...limits.filter((limit) => !fromPool(limit)),
+    ...pool.filter((limit) => !others || limit.limit_window !== "monthly"),
+  ];
+  const windows = applicable.flatMap((limit): QuotaWindow[] => {
+    const filter = string(limit.model_filter);
+    if (filter && filter.toLowerCase() !== model.toLowerCase()) return [];
+    const max = finiteNumber(limit.max_value), current = finiteNumber(limit.current_value);
+    const type = string(limit.limit_type), span = string(limit.limit_window);
+    if (max === undefined || max <= 0 || current === undefined || !(type ?? span)) return [];
+    return [{
+      id: ["codex_lb", fromPool(limit) ? "pool" : "key", type, span, filter].filter(Boolean).join(":"),
+      usedPct: Math.max(0, Math.min(100, (current / max) * 100)),
+      resetAt: resetIso(limit.reset_at),
+    }];
+  });
+  return rolling(windows, identity);
+}

@@ -17,18 +17,20 @@
 ## 필요한 것
 
 - **Paseo 데몬과 앱 0.16.0 이상**, **Settings → Plugins**에서 플러그인 활성화
-- 데몬 호스트에 로그인된 provider CLI, 그리고 절전 상태에 들어가지 않는 데몬 호스트
+- 데몬 호스트에 로그인되어 있거나, 과금 방식을 직접 확인한 [신뢰하는 게이트웨이](#설정)를 쓰도록 설정된 provider CLI. 데몬 호스트는 절전 상태에 들어가지 않아야 합니다.
 - OpenCode 에이전트는 **OpenCode 2.2.2 이상**이 필요합니다.
 - Paseo 0.17 이상에서는 Paseo가 요구하는 대로 Antigravity 사용자 지정 명령에 `acp`가 있어야 합니다. Paseo 0.16에서 시작한 Codex 에이전트를 Paseo 0.17 이상이 다시 열려면 Codex CLI 0.121.0 이상이 필요합니다.
 
 | Provider | 보내기 전에 |
 | --- | --- |
 | Codex | ChatGPT 구독 사용량이 남았는지 확인합니다. 워크스페이스 액세스 토큰(`CODEX_ACCESS_TOKEN`)도 마찬가지입니다. |
-| Claude | claude.ai 구독 사용량이 남았는지 확인합니다. 사용량을 읽을 수 없는 setup token(`CLAUDE_CODE_OAUTH_TOKEN`)이면 한도 안내를 따릅니다. |
+| Claude | claude.ai 구독 사용량이 남았는지 확인합니다. 사용량을 읽을 수 없는 setup token(`CLAUDE_CODE_OAUTH_TOKEN`)은 한도 안내를 따릅니다. |
 | Antigravity | 쿼터 조회 없이 한도 안내를 따릅니다. |
 | OpenCode | Go: Go 사용량 창을 확인합니다. 무료 모델: OpenCode가 무료 사용 한도와 함께 기록한 리셋 시각까지 기다립니다. |
 
-API 키나 다른 과금 경로로 쓰는 에이전트와 다른 에이전트가 생성한 서브에이전트는 재개하지 않습니다(서브에이전트는 상위 에이전트가 관리합니다).
+[신뢰하는 게이트웨이](#설정)를 거치는 Claude·Codex 에이전트는 한도 안내를 따릅니다. 게이트웨이 뒤의 구독은 플러그인이 확인할 수 없기 때문입니다. codex-lb 게이트웨이는 codex-lb가 알려 주는 사용량을 읽을 수 있으면 함께 확인합니다.
+
+API 키나 다른 과금 경로로 쓰는 에이전트는 재개하지 않습니다. 다른 에이전트가 생성한 서브에이전트도 재개하지 않으며, 상위 에이전트가 관리합니다.
 
 ## 설치
 
@@ -66,6 +68,7 @@ paseo plugin install github:babo-jeonguk/paseo-usage-auto-resume
 ![background agent 스위치와 provider별 스위치·계정이 있는 설정 화면](assets/settings.png)
 
 - **Providers:** provider별로 자동 재개를 켜거나 끕니다. `claude-main`, `codex-sub` 같은 프로필도 포함됩니다. 끄면 그 provider의 대기 중인 예약이 취소됩니다.
+- **Trusted gateways:** Claude나 Codex provider가 게이트웨이를 거쳐 구독을 쓴다면, 그 provider 아래에 게이트웨이의 베이스 URL을 추가하세요. 로컬 주소를 포함해 기본으로 신뢰하는 게이트웨이는 없으며, 목록은 provider마다 따로 관리합니다. 구독으로 과금되는 것을 직접 확인한 게이트웨이만 추가하세요. 플러그인은 게이트웨이의 과금 방식을 확인할 수 없습니다. 목록에서 지우면 그 게이트웨이를 쓰는 예약은 다음 확인 때 취소됩니다.
 - **Resume background agents:** 기본값은 꺼짐입니다. 켜면 Paseo가 목록에서 숨기는 에이전트와 백그라운드 워크스페이스의 에이전트도 재개합니다. 끄면 그 에이전트들의 대기 중인 예약이 취소됩니다.
 - **Continue prompt:** 에이전트에게 보내는 메시지를 확인하고 바꿀 수 있습니다. **Reset to default**를 누르면 하위 에이전트까지 이어서 진행하도록 요청하는 기본 메시지로 돌아갑니다.
 
@@ -86,7 +89,7 @@ paseo plugin remove usage-auto-resume
 ## 내 데이터
 
 - 데몬 호스트에서 에이전트 상태, 최근 한도 안내와 최근 프롬프트를 보낸 시각, provider CLI 로그인 정보, OpenCode의 로컬 데이터베이스와 인증 파일을 읽습니다.
-- Codex·Claude·OpenCode Go 사용량 확인은 provider의 계정 서비스에 요청하며, 모델을 실행하지 않습니다. 로그인 토큰과 OpenCode의 Console·Go 키는 저장하거나 로그에 남기지 않습니다.
+- Codex·Claude·OpenCode Go 사용량 확인은 provider의 계정 서비스에 요청하며, 모델을 실행하지 않습니다. 신뢰하는 codex-lb 게이트웨이는 그 게이트웨이용으로 설정된 키로 해당 게이트웨이에 사용량을 요청하며, 키는 저장하거나 로그에 남기지 않습니다. 로그인 토큰과 OpenCode의 Console·Go 키는 저장하거나 로그에 남기지 않습니다.
 - OpenCode 무료 모델은 OpenCode가 로컬 데이터베이스에 기록한 한도 시각을 사용합니다.
 - 예약, 추가 지시, 바꾼 Continue prompt는 데몬 호스트에 저장합니다. 추가 지시는 전송한 뒤 지웁니다.
 - 재개 메시지는 직접 보내는 메시지처럼 Paseo를 거쳐 기존 에이전트에게 전달됩니다.

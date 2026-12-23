@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import type { DiscoveredProvider } from "../shared/rpc";
-import { promptToSave, providerHint, sortProviders } from "./settings-values";
+import { gatewayDraft, promptToSave, providerHint, sortProviders, trustedGatewaysLabel } from "./settings-values";
 
 const provider = (overrides: Partial<DiscoveredProvider>): DiscoveredProvider => ({
   id: "codex",
@@ -34,4 +34,17 @@ test("an empty prompt or the built-in one is saved as the default", () => {
   }
   assert.equal(promptToSave("  Keep going.\n"), "Keep going.");
   assert.equal(promptToSave(`${DEFAULT_CONTINUE_PROMPT} Run the tests.`), `${DEFAULT_CONTINUE_PROMPT} Run the tests.`);
+});
+
+test("the trusted gateways row counts what is added and says nothing when there is none", () => {
+  assert.equal(trustedGatewaysLabel(0), "Trusted gateways");
+  assert.equal(trustedGatewaysLabel(2), "Trusted gateways (2)");
+});
+
+test("a typed gateway can be added only as a new exact base URL", () => {
+  const trusted = ["https://gateway.example"];
+  assert.deepEqual(gatewayDraft("  ", trusted), { url: null, problem: null });
+  assert.deepEqual(gatewayDraft(" http://LOCALHOST:8317/ ", trusted), { url: "http://localhost:8317", problem: null });
+  assert.deepEqual(gatewayDraft("https://gateway.example/", trusted), { url: null, problem: "This gateway is already trusted." });
+  assert.deepEqual(gatewayDraft("https://user:pass@gateway.example", trusted), { url: null, problem: "Enter an http(s) base URL without credentials, query or fragment." });
 });

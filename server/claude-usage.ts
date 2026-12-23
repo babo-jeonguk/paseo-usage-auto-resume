@@ -1,12 +1,13 @@
 import { createClaudeCredentialReader, type ClaudeCredentialReader } from "./claude-credentials";
 import { runCli } from "./cli-launch";
 import { unknownCheck, type QuotaWindow, type SubscriptionCheck } from "./quota";
-import { fingerprint, PLACEHOLDER } from "./session-launch";
+import { fingerprint, PLACEHOLDER, routeFingerprint } from "./session-launch";
 import {
   afterBinding, apiCheck, identityOf, nativeHttp, resetIso, rolling, string,
-  type NativeCheck,
+  type NativeCheck, type NativeRequest,
 } from "./native-check";
 import { READ_TIMEOUT_MS, finiteNumber, record } from "./usage-read";
+import { claudeBaseUrl, trustedGatewayIdentity } from "./trusted-gateway";
 
 export type ClaudeDeps = {
   run?: typeof runCli;
@@ -44,6 +45,31 @@ function claudeUsage(usage: Record<string, unknown>, identity: string, model: st
   return rolling(windows, identity);
 }
 
+/**
+ * The answer for a session on a base URL; null leaves the ordinary checks. The route a continue
+ * would take now and the one the session was opened on must both be trusted, and only when they are
+ * the same does the check prove an identity. The current one is resolved from the session's own
+ * value and the settings files as they are now, never from the one the session opened on. A check
+ * reads those files only for a provider that trusts a gateway.
+ */
+async function claudeGateway({ options, model, mode, trusted, openedRoute, ownUrl }: NativeRequest): Promise<SubscriptionCheck | null> {
+  const { env, cwd } = options;
+  if (!trusted.length) return openedRoute ? apiCheck() : null;
+  const url = await claudeBaseUrl(env, cwd);
+  // A cloud provider is switched on over the base URL.
+  if (!url && env.ANTHROPIC_BASE_URL) return null;
+  // The session brought its own URL, which only its fingerprint can name.
+  if (url === PLACEHOLDER && !ownUrl) return unknownCheck();
+  const route = url === PLACEHOLDER ? ownUrl : url && routeFingerprint(url);
+  if (!route && !openedRoute) return null;
+  const known = (fingerprint: string | undefined) => trusted.find((entry) => routeFingerprint(entry) === fingerprint);
+  if ((route && !known(route)) || (openedRoute && !known(openedRoute))) return apiCheck();
+  if (!model) return unknownCheck();
+  const gateway = trustedGatewayIdentity("claude", known(route) ?? null, model);
+  if (route !== openedRoute) return { ...unknownCheck(), gateway };
+  return { auth: "subscription", status: mode === "identity" ? "unknown" : "ready", identity: gateway, gateway };
+}
+
 export function createClaudeCheck(deps: ClaudeDeps): NativeCheck {
   const run = deps.run ?? runCli;
   const readClaudeCredentials = deps.readClaudeCredentials ?? createClaudeCredentialReader();
@@ -58,6 +84,8 @@ export function createClaudeCheck(deps: ClaudeDeps): NativeCheck {
     const readUsage = (token: string, identity: string, selectedModel: string) => afterBinding(identity, mode, async () =>
       claudeUsage(await json("https://api.anthropic.com/api/oauth/usage", headersFor(token)), identity, selectedModel));
     // auth status cannot tell a gateway token from a setup token, and omits the base URL.
+    const gateway = await claudeGateway(request);
+    if (gateway) return gateway;
     if (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL) return apiCheck();
     const status = record(JSON.parse(await run(binary, ["auth", "status", "--json"], { ...options, timeoutMs: READ_TIMEOUT_MS, maxBytes: 2_000_000 })));
     if (status.apiProvider === "firstParty" && status.authMethod === "oauth_token") {

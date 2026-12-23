@@ -10,6 +10,12 @@ export type NativeRequest = {
   model: string | undefined;
   at: Date;
   mode: CheckMode;
+  /** Gateway base URLs the user trusts for this agent's provider. */
+  trusted: readonly string[];
+  /** Fingerprint of the base URL in effect when the agent's Claude session opened, when that was seen. */
+  openedRoute?: string;
+  /** Fingerprint of the base URL a Claude session brought itself, which `env` may only mark as present. */
+  ownUrl?: string;
 };
 export type NativeCheck = (request: NativeRequest) => Promise<SubscriptionCheck>;
 

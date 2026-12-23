@@ -13,6 +13,11 @@ export interface SubscriptionCheck {
   /** Account/organization and model scope, hashed; independent of rotating access tokens. */
   identity?: string;
   windows?: QuotaWindow[];
+  /**
+   * Set for an opted-in gateway: the identity of the route a continue would take now. `identity`
+   * equals it only when a Claude session opened on that route; Codex's is first read at the stop.
+   */
+  gateway?: string;
 }
 
 export const unknownCheck = (): SubscriptionCheck => ({ auth: "unknown", status: "unknown" });
