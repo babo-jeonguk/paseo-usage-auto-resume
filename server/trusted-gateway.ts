@@ -107,8 +107,9 @@ const codexConfigEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fro
   Object.entries(env).filter(([key]) => CODEX_CONFIG_ENV.has(process.platform === "win32" ? key.toUpperCase() : key)));
 
 /**
- * The route a Codex session is being opened on. Codex is started to read it only for a provider
- * that trusts a Codex gateway; without the reading a gateway is never taken for the session's.
+ * The route a Codex session is being opened on. A base URL in the environment is known without
+ * asking Codex, which is started to read its configuration only for a provider that trusts a Codex
+ * gateway; without the reading a gateway is never taken for the session's.
  */
 export async function openedCodexRoute(
   config: DaemonConfig,
@@ -116,11 +117,11 @@ export async function openedCodexRoute(
   trusted: TrustedGateways | undefined,
   read: CodexConfigReader,
 ): Promise<string> {
-  if (!trustedUrls(trusted, request.provider, "codex").length) return UNCHECKED_ROUTE;
   const launch = providerLaunch(config, request.provider);
   const env = { ...process.env, ...launch.env, ...request.env };
   // Codex does not report this one, which outranks its configuration.
   if (env.OPENAI_BASE_URL) return codexRouteFingerprint("OPENAI_BASE_URL", env.OPENAI_BASE_URL);
+  if (!trustedUrls(trusted, request.provider, "codex").length) return UNCHECKED_ROUTE;
   const [command, ...rest] = launch.command ?? ["codex"];
   // As for a check, arbitrary command arguments are ambiguous.
   if (!command || rest.length) return UNREAD_ROUTE;
