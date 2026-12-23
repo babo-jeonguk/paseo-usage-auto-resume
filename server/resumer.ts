@@ -17,7 +17,7 @@ import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type 
 import { cliFor } from "./provider-config";
 import { createTrustRevisions } from "./gateway-trust";
 import { readCodexConfig } from "./codex-usage";
-import type { StopBinding } from "./native-check";
+import type { GatewayContext } from "./native-check";
 import { openedClaudeRoute, openedCodexRoute, type CodexConfigReader } from "./trusted-gateway";
 import { routeUrl, UNREAD_ROUTE } from "./session-launch";
 import { planFor, unknownCheck } from "./quota";
@@ -105,8 +105,8 @@ export function createResumer(options: {
   let ticking = false;
   const sessions = createSessionFreshness(options.store.conflicts, rows.reroute);
   const readSubscription = options.readSubscription ?? createSubscriptionReader();
-  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens, uncertain }: SessionRoute, mode?: "identity" | "usage", trustedGateways?: TrustedGateways, binding?: StopBinding) => {
-    try { return await readSubscription(api, agent, source, at, uncertain ? { ...(launch ?? { env: {}, authEnv: {} }), uncertain } : launch, mode, tokens, trustedGateways, binding); }
+  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens, uncertain }: SessionRoute, mode?: "identity" | "usage", trustedGateways?: TrustedGateways, gatewayContext?: GatewayContext) => {
+    try { return await readSubscription(api, agent, source, at, uncertain ? { ...(launch ?? { env: {}, authEnv: {} }), uncertain } : launch, mode, tokens, trustedGateways, gatewayContext); }
     catch (error) {
       // An unreadable account is that check's fallback; a closed connection says nothing about it.
       throwIfConnectionClosed(error);
@@ -229,13 +229,15 @@ export function createResumer(options: {
     if (origin.kind === "scan") await observation.stopped(seen.provider, source);
     const session = await observation.settledRoute(seen.provider, previous, source);
     if (!observation.against(agent)()) return;
+    // A gateway's route is known only for a stop seen in the session it happened in, not one a scan finds.
+    const observed = origin.kind === "live" && observation.saw(seen.provider);
     const at = now();
     const settings = await readSettings();
     // Without the settings a trusted gateway looks like API billing, which would cancel its reservation.
     if (!settings) return;
     const trustKept = trust.pin(seen.provider);
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
-    const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage", settings.trustedGateways);
+    const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage", settings.trustedGateways, { for: "planning", observed });
     // The stop belongs to the CLI it happened on, which the provider no longer runs, so nothing is
     // planned; a live stop read under two CLIs leaves in doubt which one its session runs.
     if (check.cliChanged) {
@@ -263,8 +265,7 @@ export function createResumer(options: {
     if (!admitted) return;
     const resetAt = admitted.confirmed ? admitted.confirmed.resetAt : stated;
     if (stated && !resetAt) return;
-    // A gateway's route is known only for a stop seen in the session it happened in, not one a scan finds.
-    const bound = !check.gateway || (origin.kind === "live" && observation.saw(seen.provider));
+    const bound = !check.gateway || observed;
     // Its opening may have been read since the check, and a restart needs what it said.
     const { launch } = observation.route(seen.provider, previous);
     const plan: Plan = resetAt ? { kind: "reset", resetAt } : planFor(check, at);

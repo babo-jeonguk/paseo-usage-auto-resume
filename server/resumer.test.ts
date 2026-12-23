@@ -6861,3 +6861,28 @@ for (const origin of ["missed opening", "scan", "witnessed", "scan after open"] 
     assert.equal(world.sent.length, 0);
   });
 }
+
+for (const scan of [true, false]) {
+  test(`an untimed Claude gateway stop needs a live observation even after open (scan ${scan})`, async () => {
+    const env = { CLAUDE_CONFIG_DIR: join(dir, "claude"), ANTHROPIC_BASE_URL: GATEWAY_A };
+    const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { claude: { cli: "claude", urls: [GATEWAY_A] } } };
+    const agent = { provider: "claude", cwd: dir, model: "claude-opus-4-6" };
+    const { api, resumer } = await setup({ a1: agent }, {
+      readSettings: async () => settings,
+      readSubscription: createSubscriptionReader({ run: async () => { throw new Error("unexpected CLI probe"); } }),
+    });
+    Object.assign(api, { config: { get: async () => ({ config: { providers: { claude: { env } } } }) } });
+    await resumer.rememberSession({ ...codexOpen, provider: "claude", cwd: dir, env: {} }, api);
+    const message = "Claude usage limit reached";
+    if (scan) {
+      Object.assign(agent, { status: "error", lastError: message });
+      await resumer.scan(api);
+    } else {
+      await resumer.onTurnEnded(turnEnded("a1", "claude", failed(message)), api);
+    }
+    const [job] = await store.list();
+    assert.ok(job);
+    assert.equal(Boolean(job.identity), !scan);
+    assert.equal(job.waiting, scan ? "auth" : undefined);
+  });
+}

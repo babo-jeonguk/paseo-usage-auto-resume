@@ -9,7 +9,7 @@ import {
 } from "./native-check";
 import { READ_TIMEOUT_MS, finiteNumber, record } from "./usage-read";
 import {
-  codexLbUsage, codexLbUsageUrl, codexRoute, selectedCodexProvider, trustedGatewayIdentity, trustedMatch, type CodexConfigReader,
+  codexLbUsage, codexLbUsageUrl, codexRoute, gatewayCheck, selectedCodexProvider, trustedGatewayIdentity, trustedMatch, type CodexConfigReader,
 } from "./trusted-gateway";
 
 /** Codex auth methods that name an access token rather than a saved ChatGPT login. */
@@ -138,7 +138,7 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
   const { json } = nativeHttp(deps.fetch ?? fetch);
 
   const checkCodex: NativeCheck = async (request) => {
-    const { binary, options, model, mode, trusted, openedRoute, uncertain, binding } = request;
+    const { binary, options, model, mode, trusted, openedRoute, uncertain } = request;
     const env = options.env;
     // Codex's app-server reports the credential it uses; only the base URL is invisible to it.
     if (env.OPENAI_BASE_URL) return apiCheck();
@@ -154,23 +154,20 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
       if (!model) return unknownCheck();
       const identity = trustedGatewayIdentity("codex", gateway, model, providerName);
       // A launch without a route, such as one saved before it was read, leaves the stop's own reading to decide.
-      if (uncertain || (openedRoute && openedRoute !== codexRoute(resolved))) return { ...unknownCheck(), gateway: identity };
-      // Usage is asked with the gateway's key, so never of one the reservation being delivered is not bound to.
-      const elsewhere = binding !== undefined && binding.identity !== identity;
-      if (mode === "identity" || elsewhere) return { auth: "subscription", status: "unknown", identity, gateway: identity };
+      const { check, readsUsage } = gatewayCheck(identity, !openedRoute || openedRoute === codexRoute(resolved), request);
+      if (!readsUsage) return check;
       const usageUrl = codexLbUsageUrl(gateway);
       const envKey = string(configured.env_key);
       const key = envKey ? string(env[envKey]) : undefined;
       if (usageUrl && key && key !== PLACEHOLDER) {
         try {
-          const usage = await json(usageUrl, { Authorization: `Bearer ${key}`, Accept: "application/json" });
-          const check = codexLbUsage(usage, identity, model);
-          if (check.windows?.length) return { ...check, gateway: identity };
+          const usage = codexLbUsage(await json(usageUrl, { Authorization: `Bearer ${key}`, Accept: "application/json" }), identity, model);
+          if (usage.windows?.length) return { ...usage, gateway: identity };
         } catch {
           // A gateway without readable usage still follows its limit notice below.
         }
       }
-      return { auth: "subscription", status: "ready", identity, gateway: identity };
+      return check;
     }
     // A base URL Codex names decides on its own, so removing its trust ends the route whatever login is reported.
     if (string(configured.base_url)) return apiCheck();

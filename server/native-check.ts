@@ -4,11 +4,12 @@ import { throwIfConnectionClosed } from "./connection";
 import { record, timedRead } from "./usage-read";
 
 export type CheckMode = "identity" | "usage";
-/**
- * What a reservation's stop was bound to, for a check that delivers it. Without an `identity` the
- * stop verified no account or route, which is not the same as a check that delivers nothing and has no binding.
- */
-export type StopBinding = { identity: string | undefined };
+/** What a check is for, which decides how far it may go with a trusted gateway. A check without one stands alone. */
+export type GatewayContext =
+  /** Scheduling a stop: `observed` when it was seen live in a session seen opening on its provider. */
+  | { for: "planning"; observed: boolean }
+  /** Delivering a reservation bound to `identity`, undefined when its stop verified no account or route. */
+  | { for: "delivery"; identity: string | undefined };
 export type NativeRequest = {
   binary: string;
   options: { cwd: string; env: NodeJS.ProcessEnv };
@@ -23,8 +24,7 @@ export type NativeRequest = {
   uncertain?: boolean;
   /** Fingerprint of the base URL a Claude session brought itself, which `env` may only mark as present. */
   ownUrl?: string;
-  /** Set only when delivering a reservation: a gateway other than its own is not asked for usage. */
-  binding?: StopBinding;
+  gatewayContext?: GatewayContext;
 };
 export type NativeCheck = (request: NativeRequest) => Promise<SubscriptionCheck>;
 

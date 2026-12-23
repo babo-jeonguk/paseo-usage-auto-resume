@@ -7,7 +7,7 @@ import {
   type NativeCheck, type NativeRequest,
 } from "./native-check";
 import { READ_TIMEOUT_MS, finiteNumber, record } from "./usage-read";
-import { claudeBaseUrl, trustedGatewayIdentity } from "./trusted-gateway";
+import { claudeBaseUrl, gatewayCheck, trustedGatewayIdentity } from "./trusted-gateway";
 
 export type ClaudeDeps = {
   run?: typeof runCli;
@@ -52,7 +52,8 @@ function claudeUsage(usage: Record<string, unknown>, identity: string, model: st
  * value and the settings files as they are now, never from the one the session opened on. A check
  * reads those files only for a provider that trusts a gateway.
  */
-async function claudeGateway({ options, model, mode, trusted, openedRoute: opened, uncertain, ownUrl }: NativeRequest): Promise<SubscriptionCheck | null> {
+async function claudeGateway(request: NativeRequest): Promise<SubscriptionCheck | null> {
+  const { options, model, trusted, openedRoute: opened, ownUrl } = request;
   const { env, cwd } = options;
   const openedRoute = gatewayRoute(opened);
   if (!trusted.length) return openedRoute ? apiCheck() : null;
@@ -66,9 +67,7 @@ async function claudeGateway({ options, model, mode, trusted, openedRoute: opene
   const known = (fingerprint: string | undefined) => trusted.find((entry) => routeFingerprint(entry) === fingerprint);
   if ((route && !known(route)) || (openedRoute && !known(openedRoute))) return apiCheck();
   if (!model) return unknownCheck();
-  const gateway = trustedGatewayIdentity("claude", known(route) ?? null, model);
-  if (route !== openedRoute || uncertain) return { ...unknownCheck(), gateway };
-  return { auth: "subscription", status: mode === "identity" ? "unknown" : "ready", identity: gateway, gateway };
+  return gatewayCheck(trustedGatewayIdentity("claude", known(route) ?? null, model), route === openedRoute, request).check;
 }
 
 export function createClaudeCheck(deps: ClaudeDeps): NativeCheck {

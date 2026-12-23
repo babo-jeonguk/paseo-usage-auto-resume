@@ -3,9 +3,9 @@ import { join } from "node:path";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { normalizeGatewayUrl, trustedUrls, type TrustedGatewayCli, type TrustedGateways } from "../shared/settings";
 import { cliHome, type CliOptions } from "./cli-launch";
-import { identityOf, resetIso, rolling, string } from "./native-check";
+import { identityOf, resetIso, rolling, string, type NativeRequest } from "./native-check";
 import { cliFor, providerLaunch, type DaemonConfig } from "./provider-config";
-import type { QuotaWindow, SubscriptionCheck } from "./quota";
+import { unknownCheck, type QuotaWindow, type SubscriptionCheck } from "./quota";
 import { fingerprint, NATIVE_ROUTE, routeFingerprint, UNCHECKED_ROUTE, UNREAD_ROUTE } from "./session-launch";
 import { finiteNumber, record } from "./usage-read";
 
@@ -15,6 +15,23 @@ import { finiteNumber, record } from "./usage-read";
  */
 export const trustedGatewayIdentity = (cli: TrustedGatewayCli, url: string | null, model: string, provider?: string) =>
   identityOf("trusted-gateway", cli, url, model, provider ?? null);
+
+/**
+ * What a check answers for the trusted gateway `identity` names, and whether it may read that
+ * gateway's usage, which is asked with the gateway's key. Every gateway check goes through it first.
+ * `agrees` says the session's opening does not contradict the route. A stop not observed in its
+ * session cannot tell which gateway it happened on, so it verifies none; a reservation bound to
+ * another route, or to none, still gets this one's identity, which decides what becomes of it.
+ */
+export function gatewayCheck(
+  identity: string, agrees: boolean, { mode, uncertain, gatewayContext: context }: Pick<NativeRequest, "mode" | "uncertain" | "gatewayContext">,
+): { check: SubscriptionCheck; readsUsage: boolean } {
+  if (!agrees || uncertain || (context?.for === "planning" && !context.observed)) {
+    return { check: { ...unknownCheck(), gateway: identity }, readsUsage: false };
+  }
+  const readsUsage = mode === "usage" && (context?.for !== "delivery" || context.identity === identity);
+  return { check: { auth: "subscription", status: readsUsage ? "ready" : "unknown", identity, gateway: identity }, readsUsage };
+}
 
 /** The trusted URL a configured base URL exactly matches once normalized. */
 export function trustedMatch(trusted: readonly string[], raw: string | undefined): string | undefined {
