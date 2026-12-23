@@ -1,4 +1,5 @@
 import type { Waiting } from "../shared/rpc";
+import type { UsageSource } from "../shared/settings";
 import type { Plan } from "./reservation";
 
 /** One usage window of an account or model, as a subscription check reads it. */
@@ -18,8 +19,8 @@ export interface SubscriptionCheck {
    * equals it only when a Claude session opened on that route; Codex's is first read at the stop.
    */
   gateway?: string;
-  /** The provider now runs another CLI than the one asked about, so nothing else was read. */
-  cliChanged?: true;
+  /** The provider now runs `to`, or null for no supported CLI, rather than the one asked about, so nothing else was read. */
+  cliChanged?: { to: UsageSource | null };
 }
 
 export const unknownCheck = (): SubscriptionCheck => ({ auth: "unknown", status: "unknown" });

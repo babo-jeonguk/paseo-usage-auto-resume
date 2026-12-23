@@ -24,7 +24,8 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
     try {
       const { config } = await api.config.get();
       // The caller's source came from an earlier config read; this one decides the launch and the probe.
-      if (cliFor(config, agent.provider) !== source) return { ...unknownCheck(), cliChanged: true };
+      const cli = cliFor(config, agent.provider);
+      if (cli !== source) return { ...unknownCheck(), cliChanged: { to: cli } };
       const runtime = providerLaunch(config, agent.provider);
       // A missed session-open hook (a session opened before this plugin loaded) leaves the daemon
       // and provider environment, as v1.2.0 used; only values other session-open hooks add are unseen.

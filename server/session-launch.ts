@@ -89,12 +89,11 @@ export interface RouteReading { route: string | undefined; cli: UsageSource | un
 /**
  * Whether what a refresh brought and read agrees with what is known of its session. A login agrees
  * with anything but a gateway; what the refresh leaves out says nothing. Only Claude uses the
- * session's own Claude base URL.
+ * session's own Claude base URL. The CLI is compared by the session's state, with what stops saw too.
  */
 export function agrees(opening: LaunchContext, refresh: LaunchContext, read: RouteReading): boolean {
   const own = refresh.fingerprints?.ANTHROPIC_BASE_URL;
   if ((read.cli ?? "claude") === "claude" && own && own !== opening.fingerprints?.ANTHROPIC_BASE_URL) return false;
-  if (opening.cli && read.cli && opening.cli !== read.cli) return false;
   const gateway = gatewayRoute(opening.route);
   // Codex was not asked, and the refresh left out the base URL the session itself brought.
   if (read.route === UNCHECKED_ROUTE && opening.authEnv.OPENAI_BASE_URL && refresh.authEnv.OPENAI_BASE_URL === undefined) return true;
