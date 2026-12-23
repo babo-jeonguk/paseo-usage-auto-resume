@@ -6788,3 +6788,39 @@ for (const mode of ["auto", "manual"] as const) {
     });
   }
 }
+
+for (const mode of ["auto", "manual"] as const) {
+  for (const changed of [true, false]) {
+    test(`codex-lb usage is read only for the stop's bound route (changed ${changed}, ${mode})`, async () => {
+      const a = "https://a.example/backend-api/codex";
+      const b = "https://b.example/backend-api/codex";
+      let url = a;
+      const config = () => ({ model_provider: "pool", model_providers: { pool: { base_url: url, env_key: "POOL_KEY" } } });
+      const requests: string[] = [];
+      const readSubscription = createSubscriptionReader({
+        codex: async () => ({ account: null, config: { config: config() } }),
+        fetch: async (request) => {
+          requests.push(String(request));
+          return new Response(JSON.stringify({ limits: [] }));
+        },
+      });
+      const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { codex: { cli: "codex", urls: [a, b] } } };
+      const world = await setup({ a1: { provider: "codex", cwd: dir, model: "gpt-5" } }, {
+        readSubscription, readSettings: async () => settings, readCodexConfig: async () => ({ config: config() }),
+      });
+      const env = { OPENAI_BASE_URL: "", POOL_KEY: "fixture" };
+      Object.assign(world.api, { config: { get: async () => ({ config: { providers: { codex: { env } } } }) } });
+      const open = () => world.resumer.rememberSession({ ...codexOpen, cwd: dir, reason: "resume", env: { OPENAI_BASE_URL: "" } }, world.api);
+      await open();
+      await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
+      assert.ok((await store.list())[0]?.identity);
+      assert.deepEqual(requests, []);
+      if (changed) url = b;
+      await open();
+      await deliver(world, mode);
+      assert.equal(world.sent.length, changed ? 0 : 1);
+      if (changed) assert.equal((await history.list())[0]?.reason, "account_changed");
+      assert.deepEqual(requests, changed ? [] : ["https://a.example/v1/usage"]);
+    });
+  }
+}
