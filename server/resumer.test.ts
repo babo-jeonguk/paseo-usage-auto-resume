@@ -6401,26 +6401,36 @@ test("a malformed conflict row keeps the file intact across an unrelated opening
   assert.equal(world.sent.length, 0);
 });
 
-test("restoring a claim keeps the route of a session reopened while reading the prompt", async () => {
-  let current = onA;
-  const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => current, {
-    readResumeSettings: async () => {
-      if ((await store.list())[0]?.state === "sending") {
-        current = onB;
-        await world.open();
-      }
-      return DEFAULT_RESUME_SETTINGS;
-    },
+for (const failSave of [false, true]) {
+  test(`restoring a claim keeps the route of a session reopened while reading the prompt (save fails: ${failSave})`, async () => {
+    let failedSave = false;
+    let current = onA;
+    const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => current, {
+      readResumeSettings: async () => {
+        if ((await store.list())[0]?.state === "sending") {
+          current = onB;
+          const update = store.update;
+          store.update = async (...args) => {
+            if (!failSave || failedSave) return update(...args);
+            failedSave = true;
+            throw new Error("EBUSY: jobs.json");
+          };
+          try { await world.open(); } finally { store.update = update; }
+        }
+        return DEFAULT_RESUME_SETTINGS;
+      },
+    });
+    await world.open();
+    await world.stop();
+    await deliver(world, "auto");
+    assert.equal(failedSave, failSave);
+    assert.equal(world.sent.length, 0);
+    assert.equal((await store.list())[0]?.state, "pending");
+    const restarted = await codexRoutes(() => onA);
+    await deliver(restarted, "manual");
+    assert.equal(restarted.sent.length, 0, "the reopened session was on B even though settings now show A");
   });
-  await world.open();
-  await world.stop();
-  await deliver(world, "auto");
-  assert.equal(world.sent.length, 0);
-  assert.equal((await store.list())[0]?.state, "pending");
-  const restarted = await codexRoutes(() => onA);
-  await deliver(restarted, "manual");
-  assert.equal(restarted.sent.length, 0, "the reopened session was on B even though settings now show A");
-});
+}
 
 test("a provider unresolved at opening cannot supply a Codex gateway binding at the first stop", async () => {
   const world = await codexRoutes(() => onA, {
