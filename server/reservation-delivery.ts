@@ -288,11 +288,12 @@ export function createReservationDelivery(deps: {
     // Read once claimed, so a prompt saved while the agent was being checked is the one sent. A
     // failure here must not leave the claim behind, so it falls back to the built-in prompt.
     const custom = (await readResumeSettings())?.continuePrompt ?? null;
-    // Read last, so trust removed while the claim was written or the prompt read is seen.
-    if (onGateway(check)) await observeSettings().catch(() => trust.observe(null));
-    if (!authorized()) {
-      // The session was replaced, its route came into doubt, or a gateway's trust changed or became
-      // unreadable, since the claim: restore the exact pending row only while it is still this claim, never a newer or
+    // Read last, so trust removed while the claim was written or the prompt read is seen. A read that
+    // could not settle what is trusted allows nothing, even if no change to this provider was seen.
+    const trustSettled = !onGateway(check) || !!(await observeSettings().catch(() => trust.observe(null)));
+    if (!trustSettled || !authorized()) {
+      // The session was replaced, its route came into doubt, or a gateway's trust changed or could not
+      // be read, since the claim: restore the exact pending row only while it is still this claim, never a newer or
       // replaced row.
       await rows.finish(ticket, { kind: "restore" });
       return withdraw(latestTitle);
