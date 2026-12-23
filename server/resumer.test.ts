@@ -6557,8 +6557,18 @@ for (const mode of ["auto", "manual"] as const) {
 }
 
 for (const mode of ["auto", "manual"] as const) {
-  for (const phase of ["prompt", "prompt unchanged", "prompt after open", "prompt after open unchanged", "prompt after recall", "prompt after recall unchanged", "recovery", "same", "still unreadable"] as const) {
-    test(`native delivery respects CLI evidence during ${phase} (${mode})`, { timeout: 10000 }, async () => {
+  for (const { phase, opening, changed, expected } of [
+    { phase: "prompt", opening: "missed", changed: true, expected: 0 },
+    { phase: "prompt", opening: "missed", changed: false, expected: 1 },
+    { phase: "prompt", opening: "observed", changed: true, expected: 0 },
+    { phase: "prompt", opening: "observed", changed: false, expected: 1 },
+    { phase: "prompt", opening: "recalled", changed: true, expected: 0 },
+    { phase: "prompt", opening: "recalled", changed: false, expected: 1 },
+    { phase: "recovery", opening: "missed", changed: true, expected: 0 },
+    { phase: "recovery", opening: "missed", changed: false, expected: 1 },
+    { phase: "outage", opening: "missed", changed: true, expected: 0 },
+  ] as const) {
+    test(`native delivery respects CLI evidence during ${phase} (${opening} opening, changed ${changed}, ${mode})`, { timeout: 10000 }, async () => {
       let source = "codex";
       let interrupted = false;
       const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
@@ -6566,9 +6576,9 @@ for (const mode of ["auto", "manual"] as const) {
       const start = async (): Promise<Awaited<ReturnType<typeof codexRoutes>>> => {
         const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => "native", { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS,
           readResumeSettings: async () => {
-            if (phase.startsWith("prompt") && !interrupted && (await store.list())[0]?.state === "sending") {
+            if (phase === "prompt" && !interrupted && (await store.list())[0]?.state === "sending") {
               interrupted = true;
-              if (!phase.endsWith("unchanged")) source = "claude";
+              if (changed) source = "claude";
               await world.stop();
             }
             return DEFAULT_RESUME_SETTINGS;
@@ -6578,32 +6588,31 @@ for (const mode of ["auto", "manual"] as const) {
         return world;
       };
       let world = await start();
-      if (phase.startsWith("prompt after")) await world.open();
+      if (opening !== "missed") await world.open();
       await world.stop();
       assert.ok((await store.list())[0]?.identity);
-      if (phase.startsWith("prompt after recall")) world = await start();
-      if (!phase.startsWith("prompt")) {
+      if (opening === "recalled") world = await start();
+      if (phase !== "prompt") {
         const list = store.list;
         store.list = async () => {
-          if (interrupted && phase !== "still unreadable") return list();
+          if (interrupted && phase !== "outage") return list();
           interrupted = true;
           throw new Error("EACCES: jobs.json");
         };
         try {
           world = await start();
-          if (phase !== "same") source = "claude";
-          if (phase === "still unreadable") await world.open("refresh");
+          if (changed) source = "claude";
+          if (phase === "outage") await world.open("refresh");
         } finally { store.list = list; }
-        if (phase !== "still unreadable") await world.open("refresh");
+        if (phase !== "outage") await world.open("refresh");
         source = "codex";
         world = await start();
         await world.open("refresh");
       }
       await deliver(world, mode);
       assert.ok(interrupted);
-      const allowed = phase === "same" || phase.endsWith("unchanged");
-      assert.equal(world.sent.length, allowed ? 1 : 0);
-      if (!allowed) assert.equal((await store.list())[0]?.state, "pending");
+      assert.equal(world.sent.length, expected);
+      if (!expected) assert.equal((await store.list())[0]?.state, "pending");
     });
   }
 }

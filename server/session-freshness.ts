@@ -61,6 +61,11 @@ export interface Observation {
    */
   stopped(provider: string, source: UsageSource): (saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined) => Promise<SessionRoute>;
   /**
+   * The account check of a stop already noted on `provider` found it no longer running that CLI: a
+   * conflict at once, whether or not the stop is planned. Settles, never rejecting, once it is saved.
+   */
+  contradicted(provider: string): Promise<void>;
+  /**
    * `route` for a delivery, once the session's own readings are in, for a check of `source`. For
    * Claude and Codex it is uncertain after a conflict, while a reading is still out after a bounded
    * wait, when the session opened, or was last seen, under another CLI, and, for one not seen
@@ -385,6 +390,12 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
             await noted;
             return settledRoute(provider, saved, source);
           };
+        },
+        async contradicted(provider) {
+          const seen = observed.get(agentId);
+          if (!current() || seen?.provider !== provider) return;
+          seen.conflict = true;
+          await compare(agentId);
         },
         settledRoute,
         saw: (provider) => first?.provider === provider && first.life.provider === provider && first.life.opened,
