@@ -8,12 +8,11 @@ import { titleOf, type PaseoAgent, type ResumerApi } from "./paseo-types";
 import { cliFor } from "./provider-config";
 import { autoDelay, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
 import { agentOrThrow, paseoResumeReads } from "./resume-reads";
-import type { AtWrite, SessionFreshness, SessionRoute } from "./session-freshness";
+import type { AtWrite, DeliveryRoute, SessionFreshness, SessionRoute } from "./session-freshness";
 import type { StoredReservations } from "./stored-reservations";
 import type { ResumeJob } from "./store";
 import { isSubagent } from "./subagent";
 import { promptRecordedAfter } from "./timeline";
-import type { LaunchContext } from "./session-launch";
 
 type Mode = "auto" | "manual";
 
@@ -100,10 +99,11 @@ export function createReservationDelivery(deps: {
   const overloadRetry = async () => (await readResumeSettings())?.overloadRetry ?? null;
   /**
    * The session a check verified the reservation's account with. A token rotated for the same
-   * account is saved with it, so a restart that only has the new token still recognizes it.
+   * account is saved with it, so a restart that only has the new token still recognizes it. A
+   * route that came into doubt since verifies nothing.
    */
-  const verifiedFacts = (job: ResumeJob, check: SubscriptionCheck, launch: LaunchContext | undefined) =>
-    check.identity && !unprovenGateway(job, check) ? { identity: check.identity, launch } : {};
+  const verifiedFacts = (job: ResumeJob, check: SubscriptionCheck, session: DeliveryRoute) =>
+    check.identity && !unprovenGateway(job, check) && session.holds() ? { identity: check.identity, launch: session.launch } : {};
 
   /**
    * One delivery attempt: the due-time checks of the table in docs/behavior.md, then the claim
@@ -198,14 +198,14 @@ export function createReservationDelivery(deps: {
     if (usage.kind === "keep") {
       if (!(await earlySessionValid())) return stale();
       // Blocked, it keeps its time and switch, but the account and the session that verified it are still saved.
-      const held = await rows.verifyHeld(job, verifiedFacts(job, check, session.launch), observation.current);
+      const held = await rows.verifyHeld(job, verifiedFacts(job, check, session), observation.current);
       if (held === "stale") return stale();
       return usage.answer;
     }
     if (usage.kind === "postpone") {
       if (!(await earlySessionValid())) return stale();
       const held = await rows.postpone(job, {
-        renewsAt: usage.renewsAt, waiting: usage.waiting, at, usedUp: usage.usedUp, ...verifiedFacts(job, check, session.launch),
+        renewsAt: usage.renewsAt, waiting: usage.waiting, at, usedUp: usage.usedUp, ...verifiedFacts(job, check, session),
       }, observation.current);
       if (held === "stale") return stale();
       return { result: "postponed" };
@@ -260,17 +260,14 @@ export function createReservationDelivery(deps: {
       }
       if (latest.identity !== job.identity) return manual ? { result: "unverified", waiting: "auth" } : { result: "postponed" };
     }
-    const authorized = () => observation.current() && (!check.gateway || trustKept());
+    // The one permission to send, for the claim and again right before the send: this session, the
+    // evidence its route was judged on, and its gateway's trust are all as they were checked.
+    const sameSession = observation.against(latestAgent);
+    const authorized = () => sameSession() && session.holds() && (!check.gateway || trustKept());
     // Claim before sending so a crash mid-send, or a tick and Resume now at once, never delivers
     // a second continue. The current row decides: the job may have been turned off while the
     // agent was being checked, which only stops the tick.
-    const finalValid = observation.against(latestAgent)();
-    const claim = await rows.claim(
-      job,
-      mode,
-      verifiedFacts(job, check, session.launch),
-      () => finalValid && authorized(),
-    );
+    const claim = await rows.claim(job, mode, verifiedFacts(job, check, session), authorized);
     if (claim.result === "changed") return withdraw();
     if (claim.result !== "claimed") return { result: claim.result };
     const { ticket } = claim;
@@ -281,8 +278,8 @@ export function createReservationDelivery(deps: {
     // Read last, so trust removed while the claim was written or the prompt read is seen.
     if (check.gateway) await readSettings().catch(() => trust.observe(null));
     if (!authorized()) {
-      // The session was replaced, or a gateway's trust changed or became unreadable, since the
-      // claim: restore the exact pending row only while it is still this claim, never a newer or
+      // The session was replaced, its route came into doubt, or a gateway's trust changed or became
+      // unreadable, since the claim: restore the exact pending row only while it is still this claim, never a newer or
       // replaced row.
       await rows.finish(ticket, { kind: "restore" });
       return withdraw();

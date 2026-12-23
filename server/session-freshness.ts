@@ -34,6 +34,15 @@ export interface SessionRoute {
   uncertain?: true;
 }
 
+/** The session a delivery checks its account for, with the permission to send that rests on it. */
+export interface DeliveryRoute extends SessionRoute {
+  /**
+   * Whether the evidence still leaves no doubt about the route. A conflict revokes it at once, before
+   * it is saved, and so does another session; the stop that revealed a conflict stays current itself.
+   */
+  holds: AtWrite;
+}
+
 /** What one operation observed of an agent's session, captured when the operation began. */
 export interface Observation {
   /** Binds the runtime session ID of the first readable agent read, once; the first read fixes it. */
@@ -46,19 +55,19 @@ export interface Observation {
    */
   route(provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined): SessionRoute;
   /**
-   * Notes the CLI a stop happened on. While the session's opening has not said which CLI it runs,
-   * one that differs from what a refresh or another stop saw is a conflict. Settles, never
-   * rejecting, once a conflict is saved.
+   * Notes at once that a stop happened on `source`, and returns how to assess the stop's route, as
+   * `settledRoute` does, once a conflict it revealed is saved. While the session's opening has not
+   * said which CLI it runs, one that differs from what a refresh or another stop saw is a conflict.
    */
-  stopped(provider: string, cli: UsageSource): Promise<void>;
+  stopped(provider: string, source: UsageSource): (saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined) => Promise<SessionRoute>;
   /**
-   * `route` once the session's own readings are in, for a check of `source`. For Claude and Codex it
-   * is uncertain after a conflict, while a reading is still out after a bounded wait, when the
-   * session opened, or was last seen, under another CLI, and, for one not seen opening here, while
-   * the conflicts saved before a restart cannot be read; each call tries that again. The session can
-   * change meanwhile, so recheck a guard after it.
+   * `route` for a delivery, once the session's own readings are in, for a check of `source`. For
+   * Claude and Codex it is uncertain after a conflict, while a reading is still out after a bounded
+   * wait, when the session opened, or was last seen, under another CLI, and, for one not seen
+   * opening here, while the conflicts saved before a restart cannot be read; each call tries that
+   * again. The session can change meanwhile, so recheck a guard after it.
    */
-  settledRoute(provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined, source: UsageSource): Promise<SessionRoute>;
+  settledRoute(provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined, source: UsageSource): Promise<DeliveryRoute>;
   /** Whether this plugin saw the session the agent opened on `provider`, rather than one a reservation saved. */
   saw(provider: string): boolean;
   /** Whether the agent's session has not been opened, closed or forgotten since the observation began. */
@@ -89,6 +98,8 @@ export interface SessionFreshness {
    * once the reading and what it changed are saved.
    */
   opened(request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; labels?: PluginSessionOpenRequest["labels"] | null }, route?: Promise<string | undefined>, cli?: Promise<UsageSource | undefined>): Promise<void>;
+  /** Whether what was saved before this start still counts: not once the agent was really opened or forgotten here. */
+  awaitsSaved(agentId: string): boolean;
   /** Takes the route evidence and stop's CLI a reservation saved before a restart, for a session not seen opening here. */
   recalled(saved: Pick<ResumeJob, "agentId" | "provider" | "launch" | "cli">): void;
   /** A closed agent invalidates in-flight session observations; its captured launch stays for a reopen. */
@@ -211,6 +222,11 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
     else Object.assign(last, { provider, cli });
     return !observed.get(agentId)!.conflict;
   };
+  /** Saves the conflict just observed, unless a real opening or a forget starts over first. */
+  const saveObserved = (agentId: string, provider: string): Promise<void> => {
+    const conflict = observed.get(agentId);
+    return save(agentId, (saved) => saved.mark(agentId, provider, () => observed.get(agentId) === conflict));
+  };
   const supersede = (agentId: string): Promise<void> => {
     superseded.add(agentId);
     observed.delete(agentId);
@@ -264,9 +280,12 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
         else if (life.conflict && !known) await mark();
       }
     },
+    awaitsSaved: (agentId) => !superseded.has(agentId),
     recalled({ agentId, provider, launch, cli }) {
       if (superseded.has(agentId)) return;
-      if (cli && !launch?.cli) observe(agentId, provider, cli, false);
+      const newer = observed.get(agentId);
+      // A stop can be seen before the rows could be read; one on another provider replaces the row's.
+      if (cli && !launch?.cli && (!newer || newer.provider === provider) && !observe(agentId, provider, cli, false)) void saveObserved(agentId, provider);
       if (!launch || !(gatewayRoute(launch.route) || launch.cli)) return;
       const session = launches.get(agentId);
       if (!session) launches.set(agentId, { provider, launch, tokens: undefined, life: newLife(provider, false, launch) });
@@ -315,35 +334,44 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
         }
         return { launch: saved?.provider === provider ? saved.launch : undefined, tokens: undefined };
       };
+      /** Whether what is known now leaves in doubt that the session runs on `source`. */
+      const doubtful = (provider: string, launch: LaunchContext | undefined, source: UsageSource): boolean => {
+        if (source !== "claude" && source !== "codex") return false;
+        const seen = observed.get(agentId);
+        const cli = launch?.cli ?? (seen?.provider === provider ? seen.cli : undefined);
+        // A conflict is the agent's, not a provider's: any of them may be the one still running.
+        return !!known()?.life.conflict || !!seen?.conflict || (!superseded.has(agentId) && (!conflicted || conflicted.has(agentId))) ||
+          (cli !== undefined && cli !== source);
+      };
+      const settledRoute: Observation["settledRoute"] = async (provider, saved, source) => {
+        let settled = true;
+        if (source === "claude" || source === "codex") {
+          if (!superseded.has(agentId)) await loadConflicts();
+          const session = known();
+          settled = session?.provider !== provider || await settles(session.life.reading);
+        }
+        const found = route(provider, saved);
+        const certain = () => settled && !doubtful(provider, found.launch, source);
+        return { ...found, ...(certain() ? {} : { uncertain: true as const }), holds: () => current() && certain() };
+      };
       return {
         bindFirst(agent) {
           if (sessionId === undefined) sessionId = runtimeSessionId(agent);
         },
         route,
-        async stopped(provider, cli) {
-          if (!current()) return;
+        stopped(provider, source) {
           const session = launches.get(agentId);
           // The opening's own CLI decides, and each check compares with it.
-          if (session?.provider === provider && session.life.provider === provider && session.life.opening.cli) return;
-          const before = observed.get(agentId)?.conflict;
-          if (observe(agentId, provider, cli, false) || before) return;
-          const conflict = observed.get(agentId);
-          await save(agentId, (saved) => saved.mark(agentId, provider, () => observed.get(agentId) === conflict));
+          const proven = session?.provider === provider && session.life.provider === provider && session.life.opening.cli;
+          const known = observed.get(agentId)?.conflict;
+          const noted = current() && !proven && !observe(agentId, provider, source, false) && !known
+            ? saveObserved(agentId, provider) : undefined;
+          return async (saved) => {
+            await noted;
+            return settledRoute(provider, saved, source);
+          };
         },
-        async settledRoute(provider, saved, source) {
-          if (source !== "claude" && source !== "codex") return route(provider, saved);
-          const old = !superseded.has(agentId);
-          if (old) await loadConflicts();
-          const session = known();
-          const settled = session?.provider !== provider || await settles(session.life.reading);
-          const found = route(provider, saved);
-          const seen = observed.get(agentId);
-          const cli = found.launch?.cli ?? (seen?.provider === provider ? seen.cli : undefined);
-          // A conflict is the agent's, not a provider's: any of them may be the one still running.
-          const uncertain = !settled || session?.life.conflict || seen?.conflict || (old && (!conflicted || conflicted.has(agentId))) ||
-            (cli !== undefined && cli !== source);
-          return uncertain ? { ...found, uncertain: true } : found;
-        },
+        settledRoute,
         saw: (provider) => first?.provider === provider && first.life.provider === provider && first.life.opened,
         current,
         against,

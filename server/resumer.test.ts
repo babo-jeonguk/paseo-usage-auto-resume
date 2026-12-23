@@ -6605,3 +6605,36 @@ for (const mode of ["auto", "manual"] as const) {
     });
   }
 }
+
+for (const mode of ["auto", "manual"] as const) {
+  test(`recovering after a failed startup read never retires a live claim (${mode})`, async () => {
+    const first = await codexRoutes(() => "native");
+    await first.open();
+    await first.stop();
+    const list = store.list;
+    let failed = false;
+    let checked = false;
+    store.list = async () => {
+      if (failed) return list();
+      failed = true;
+      throw new Error("EACCES: jobs.json");
+    };
+    let world: Awaited<ReturnType<typeof codexRoutes>>;
+    try {
+      world = await codexRoutes(() => "native", {
+        readResumeSettings: async () => {
+          if ((await list())[0]?.state === "sending") {
+            await world.resumer.recover();
+            checked = true;
+          }
+          return DEFAULT_RESUME_SETTINGS;
+        },
+      });
+    } finally { store.list = list; }
+    await deliver(world, mode);
+    assert.ok(failed && checked);
+    assert.equal(world.sent.length, 1);
+    assert.equal((await list())[0]?.state, "sent");
+    assert.deepEqual(await recorded(), [mode === "auto" ? "a1 continued" : "a1 continued (manual)"]);
+  });
+}
