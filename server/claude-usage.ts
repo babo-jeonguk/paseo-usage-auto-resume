@@ -1,13 +1,13 @@
 import { createClaudeCredentialReader, type ClaudeCredentialReader } from "./claude-credentials";
 import { runCli } from "./cli-launch";
 import { unknownCheck, type QuotaWindow, type SubscriptionCheck } from "./quota";
-import { fingerprint, PLACEHOLDER } from "./session-launch";
+import { fingerprint, PLACEHOLDER, routeFingerprint } from "./session-launch";
 import {
   afterBinding, apiCheck, identityOf, nativeHttp, resetIso, rolling, string,
   type NativeCheck, type NativeRequest,
 } from "./native-check";
 import { READ_TIMEOUT_MS, finiteNumber, record } from "./usage-read";
-import { claudeBaseUrl, routeFingerprint, trustedGatewayIdentity } from "./trusted-gateway";
+import { claudeBaseUrl, trustedGatewayIdentity } from "./trusted-gateway";
 
 export type ClaudeDeps = {
   run?: typeof runCli;
@@ -46,18 +46,22 @@ function claudeUsage(usage: Record<string, unknown>, identity: string, model: st
 }
 
 /**
- * The answer for a session on a base URL, once this provider trusts any; null leaves the ordinary
- * checks. The route a continue would take now and the one the session was opened on must both be
- * trusted, and only when they are the same does the check prove an identity.
+ * The answer for a session on a base URL; null leaves the ordinary checks. The route a continue
+ * would take now and the one the session was opened on must both be trusted, and only when they are
+ * the same does the check prove an identity. The current one is resolved from the session's own
+ * value and the settings files as they are now, never from the one the session opened on. A check
+ * reads those files only for a provider that trusts a gateway.
  */
-async function claudeGateway({ options, model, mode, trusted, openedRoute }: NativeRequest): Promise<SubscriptionCheck | null> {
+async function claudeGateway({ options, model, mode, trusted, openedRoute, ownUrl }: NativeRequest): Promise<SubscriptionCheck | null> {
   const { env, cwd } = options;
-  if (!trusted.length || !(env.ANTHROPIC_BASE_URL || openedRoute)) return null;
-  const url = env.ANTHROPIC_BASE_URL ? await claudeBaseUrl(env, cwd) : undefined;
+  if (!trusted.length) return openedRoute ? apiCheck() : null;
+  const url = await claudeBaseUrl(env, cwd);
+  // A cloud provider is switched on over the base URL.
+  if (!url && env.ANTHROPIC_BASE_URL) return null;
   // The session brought its own URL, which only its fingerprint can name.
-  if (url === PLACEHOLDER && !openedRoute) return unknownCheck();
-  const route = url === PLACEHOLDER ? openedRoute : url && routeFingerprint(url);
-  if (!route && env.ANTHROPIC_BASE_URL) return null;
+  if (url === PLACEHOLDER && !ownUrl) return unknownCheck();
+  const route = url === PLACEHOLDER ? ownUrl : url && routeFingerprint(url);
+  if (!route && !openedRoute) return null;
   const known = (fingerprint: string | undefined) => trusted.find((entry) => routeFingerprint(entry) === fingerprint);
   if ((route && !known(route)) || (openedRoute && !known(openedRoute))) return apiCheck();
   if (!model) return unknownCheck();

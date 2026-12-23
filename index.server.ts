@@ -47,6 +47,7 @@ export default function contribute(server: PluginServerContext) {
   // Turning background resumption on can reveal stops earlier scans skipped, so it rescans.
   let resumeBackground = false;
   const onProviderSettings = (current: Awaited<ReturnType<typeof settings.read>>) => {
+    resumer.providerSettingsChanged(current.status === "ready" ? current.values : null);
     const on = current.status === "ready" && current.values.resumeBackground;
     const turnedOn = on && !resumeBackground;
     resumeBackground = on;

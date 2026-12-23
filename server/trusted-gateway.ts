@@ -6,21 +6,21 @@ import { cliHome } from "./cli-launch";
 import { identityOf, resetIso, rolling, string } from "./native-check";
 import { cliFor, providerLaunch, type DaemonConfig } from "./provider-config";
 import type { QuotaWindow, SubscriptionCheck } from "./quota";
-import { fingerprint } from "./session-launch";
+import { routeFingerprint } from "./session-launch";
 import { finiteNumber, record } from "./usage-read";
 
-/** The route identity excludes rotating tokens but changes with the CLI, gateway base URL and model. */
-export const trustedGatewayIdentity = (cli: TrustedGatewayCli, url: string | null, model: string) =>
-  identityOf("trusted-gateway", cli, url, model);
+/**
+ * The route identity excludes rotating tokens but changes with the CLI, gateway base URL and
+ * model, and with the model provider Codex selects, since two of them can share a base URL.
+ */
+export const trustedGatewayIdentity = (cli: TrustedGatewayCli, url: string | null, model: string, provider?: string) =>
+  identityOf("trusted-gateway", cli, url, model, provider ?? null);
 
 /** The trusted URL a configured base URL exactly matches once normalized. */
 export function trustedMatch(trusted: readonly string[], raw: string | undefined): string | undefined {
   const url = raw ? normalizeGatewayUrl(raw) : null;
   return url === null ? undefined : trusted.find((entry) => entry === url);
 }
-
-/** A one-way name for a base URL. One that can never be trusted, such as one with credentials, leaves nothing of itself. */
-export const routeFingerprint = (url: string): string => fingerprint("ANTHROPIC_BASE_URL", normalizeGatewayUrl(url) ?? "");
 
 const CLOUD_SWITCHES = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
 const MANAGED_SETTINGS: Partial<Record<NodeJS.Platform, string>> = {

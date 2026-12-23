@@ -6,7 +6,7 @@ In the plugin's settings you can choose which providers are resumed, trust the g
 
 ## Setup
 
-Requires Paseo daemon and app 0.16.0 or later, plugins enabled, the provider CLI signed in on the daemon host, and the host kept awake. OpenCode 2.2.2 or later is required for OpenCode agents. Agents billed through an API key or another billing route are not resumed. Subagents created by another agent are never resumed; their parent agent manages them.
+Requires Paseo daemon and app 0.16.0 or later, plugins enabled, the host kept awake, and the provider CLI signed in on the daemon host or set up to use a trusted gateway, described below. OpenCode 2.2.2 or later is required for OpenCode agents. Agents billed through an API key or another billing route are not resumed. Subagents created by another agent are never resumed; their parent agent manages them.
 
 A gateway counts as another billing route until you add its base URL under the Claude or Codex provider that uses it. Only add gateways you've confirmed use subscription billing; the plugin can't verify how a gateway bills. Agents on a trusted gateway follow the limit message, and a codex-lb gateway's own usage is checked when it can be read.
 

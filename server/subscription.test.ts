@@ -5,8 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { PaseoAgent, PaseoApi } from "./paseo-types";
 import { stalledBody } from "./test-responses";
-import { captureLaunch, captureTokens, routed } from "./session-launch";
-import { routeFingerprint } from "./trusted-gateway";
+import { captureLaunch, captureTokens, routed, routeFingerprint } from "./session-launch";
 import type { TrustedGateways } from "../shared/settings";
 import { createSubscriptionReader } from "./subscription";
 
@@ -759,7 +758,8 @@ test("a Claude session's own base URL decides, never the provider's trusted one"
   const expected = await g.check(other, openedOn(other), trust("claude", "claude", other));
   assert.deepEqual(await g.check(GATEWAY, own(other), trust("claude", "claude", GATEWAY, other)), expected, "both trusted, only the session's is bound");
   assert.deepEqual(await g.check(undefined, own(other), trust("claude", "claude", other)), expected, "a URL only the session has can be trusted");
-  assert.deepEqual(await g.check(GATEWAY, openedOn(null, { ANTHROPIC_BASE_URL: other }), trust("claude", "claude", GATEWAY)), UNBOUND,
+  const { fingerprints: _own, ...presence } = openedOn(null, { ANTHROPIC_BASE_URL: other });
+  assert.deepEqual(await g.check(GATEWAY, presence, trust("claude", "claude", GATEWAY)), UNBOUND,
     "a saved session that only recorded having a URL proves nothing");
 });
 
@@ -862,5 +862,44 @@ test("a trusted gateway without readable usage or key still follows the notice",
     assert.ok(result.identity);
     assert.deepEqual(result, { auth: "subscription", status: "ready", identity: result.identity, gateway: result.identity });
     assert.equal(fetches, expected, base);
+  }
+});
+
+test("a Codex gateway is one base URL under one model provider name", async () => {
+  const trusted = trust("codex", "codex", GATEWAY);
+  const check = async (provider: string) => (await createSubscriptionReader({
+    codex: async () => ({ account: {}, config: { config: { model_provider: provider, model_providers: { [provider]: { base_url: GATEWAY } } } } }),
+  })(api(), agent("codex"), "codex", at, captureLaunch({ env: { OPENAI_BASE_URL: "" } }), "usage", undefined, trusted)).identity;
+  assert.ok(await check("one"));
+  assert.equal(await check("one"), await check("one"));
+  assert.notEqual(await check("one"), await check("two"));
+});
+
+test("a Claude session seen opening on a base URL is not a login after its trust and configuration are gone", async () => {
+  const read = createSubscriptionReader({ run: async () => { throw new Error("not probed"); } });
+  const launch = routed(captureLaunch({ env: { ANTHROPIC_BASE_URL: "", ANTHROPIC_AUTH_TOKEN: "" } }), routeFingerprint(GATEWAY));
+  assert.equal((await read(api(), agent("claude", OPUS), "claude", at, launch)).auth, "api");
+});
+
+test("a gateway only Claude's settings files name is not taken for a login by a provider that trusts one", async (t) => {
+  const g = await claudeGateway(t);
+  await writeFile(join(g.home, "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: GATEWAY } }));
+  const check = await g.check(undefined, openedOn(null), trust("claude", "claude", GATEWAY), "usage", { ANTHROPIC_AUTH_TOKEN: "" });
+  assert.deepEqual([check.auth, check.identity], ["unknown", undefined]);
+  assert.equal((await g.check(undefined, openedOn(null), trust("claude", "claude", "https://other.example"), "usage", { ANTHROPIC_AUTH_TOKEN: "" })).auth, "api");
+  assert.equal(g.probes(), 0);
+});
+
+test("a base URL set for Codex's built-in provider is never a native login, nor a gateway", async () => {
+  const check = (config: Record<string, unknown>, trusted?: TrustedGateways) => createSubscriptionReader({
+    codex: async () => ({ account: { account: { type: "chatgpt" } }, config: { config }, authStatus: { authMethod: "chatgpt" } }),
+  })(api(), agent("codex"), "codex", at, captureLaunch({ env: { OPENAI_BASE_URL: "" } }), "usage", undefined, trusted);
+  // Codex 0.179.0 reports `openai_base_url` beside the provider, sends requests there, and ignores
+  // a `base_url` under `model_providers.openai`.
+  const topLevel = { model_provider: "openai", openai_base_url: GATEWAY };
+  for (const config of [topLevel, { openai_base_url: GATEWAY }, { model_provider: "openai", model_providers: { openai: { base_url: GATEWAY } } }]) {
+    for (const trusted of [undefined, trust("codex", "codex", GATEWAY)]) {
+      assert.deepEqual(await check(config, trusted), { auth: "api", status: "unknown" }, JSON.stringify(config));
+    }
   }
 });

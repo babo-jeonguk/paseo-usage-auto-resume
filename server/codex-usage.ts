@@ -127,10 +127,13 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
     const resolved = record(record(snapshot.config).config);
     const providerName = string(resolved.model_provider) ?? "openai";
     const configured = record(record(resolved.model_providers)[providerName]);
+    // Codex sends its built-in provider's requests to `openai_base_url` and ignores a `base_url`
+    // configured for it. Either one is excluded like OPENAI_BASE_URL, trusted or not.
+    if (providerName === "openai" && (string(resolved.openai_base_url) || string(configured.base_url))) return apiCheck();
     const gateway = trustedMatch(trusted, string(configured.base_url));
     if (gateway) {
       if (!model) return unknownCheck();
-      const identity = trustedGatewayIdentity("codex", gateway, model);
+      const identity = trustedGatewayIdentity("codex", gateway, model, providerName);
       if (mode === "identity") return { auth: "subscription", status: "unknown", identity, gateway: identity };
       const usageUrl = codexLbUsageUrl(gateway);
       const envKey = string(configured.env_key);

@@ -15,6 +15,7 @@ import type { JobStore, ResumeJob } from "./store";
 import { createSubscriptionReader, type SubscriptionReader } from "./subscription";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways, type UsageSource } from "../shared/settings";
 import { cliFor } from "./provider-config";
+import { createTrustRevisions } from "./gateway-trust";
 import { openedClaudeRoute } from "./trusted-gateway";
 import { planFor, unknownCheck } from "./quota";
 import { readBackground } from "./background";
@@ -80,7 +81,12 @@ export function createResumer(options: {
 }) {
   const history: HistoryStore = options.history ?? { list: async () => [], append: async () => {} };
   const now = options.now ?? (() => new Date());
-  const readSettings = options.readSettings ?? (async () => DEFAULT_PROVIDER_SETTINGS);
+  const trust = createTrustRevisions();
+  const readSettings = async (): Promise<ProviderSettings | null> => {
+    const settings = await (options.readSettings?.() ?? DEFAULT_PROVIDER_SETTINGS);
+    trust.observe(settings);
+    return settings;
+  };
   const readResumeSettings = async (): Promise<ResumeSettings | null> => {
     try { return await (options.readResumeSettings?.() ?? DEFAULT_RESUME_SETTINGS); }
     catch { return null; }
@@ -103,6 +109,11 @@ export function createResumer(options: {
     }
   };
 
+  /** Takes the provider settings as Paseo reports a change, at once, so a send in progress sees it. */
+  function providerSettingsChanged(settings: ProviderSettings | null): void {
+    trust.observe(settings);
+  }
+
   /** Whether Paseo treats the agent as background; a workspace read failure is logged once. */
   const unreadableWorkspaces = new Set<string>();
   function isBackground(api: ResumerApi, agent: Pick<PaseoAgent, "id" | "background" | "workspaceId">): Promise<boolean> {
@@ -113,7 +124,7 @@ export function createResumer(options: {
     });
   }
 
-  const delivery = createReservationDelivery({ rows, sessions, readSettings, readResumeSettings, inspect, isBackground });
+  const delivery = createReservationDelivery({ rows, sessions, trust, readSettings, readResumeSettings, inspect, isBackground });
   const liveTurns = createLiveTurns({ rows, sessions, now, overloadRetry, consider: considerLiveStop });
   const lists = createReservationLists({ rows, history, isBackground });
 
@@ -416,6 +427,7 @@ export function createResumer(options: {
     reschedule: rows.reschedule,
     setNote: rows.setNote,
     resumeNow,
+    providerSettingsChanged,
     reconcileProviders: settingsRetirement.reconcileProviders,
     reconcileOverload: settingsRetirement.reconcileOverload,
   };

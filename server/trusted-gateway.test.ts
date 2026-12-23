@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { DaemonConfig } from "./provider-config";
-import { claudeBaseUrl, codexLbUsage, codexLbUsageUrl, openedClaudeRoute, routeFingerprint } from "./trusted-gateway";
+import { routeFingerprint } from "./session-launch";
+import { claudeBaseUrl, codexLbUsage, codexLbUsageUrl, openedClaudeRoute } from "./trusted-gateway";
 
 // Which gateway a Claude session's requests go to, and what a codex-lb usage response says.
 

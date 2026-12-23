@@ -3,6 +3,7 @@ import { continuePrompt } from "../shared/prompt";
 import { isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways, type UsageSource } from "../shared/settings";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { isConnectionClosed } from "./connection";
+import type { TrustRevisions } from "./gateway-trust";
 import { titleOf, type PaseoAgent, type ResumerApi } from "./paseo-types";
 import { cliFor } from "./provider-config";
 import { autoDelay, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
@@ -84,12 +85,13 @@ function decideUsage(job: ResumeJob, mode: Mode, at: Date, check: SubscriptionCh
 export function createReservationDelivery(deps: {
   rows: StoredReservations;
   sessions: SessionFreshness;
+  trust: TrustRevisions;
   readSettings: () => Promise<ProviderSettings | null>;
   readResumeSettings: () => Promise<ResumeSettings | null>;
   inspect: InspectSubscription;
   isBackground: (api: ResumerApi, agent: PaseoAgent) => Promise<boolean>;
 }): ReservationDelivery {
-  const { rows, sessions, readSettings, readResumeSettings, inspect, isBackground } = deps;
+  const { rows, sessions, trust, readSettings, readResumeSettings, inspect, isBackground } = deps;
   /** The Labs overload switch; null while it cannot be read. */
   const overloadRetry = async () => (await readResumeSettings())?.overloadRetry ?? null;
   /**
@@ -217,6 +219,7 @@ export function createReservationDelivery(deps: {
     const latestTitle = (latestAgent && titleOf(latestAgent)) ?? title;
     const currentSettings = await providerGate(latestTitle);
     if ("result" in currentSettings) return currentSettings;
+    const trustKept = trust.pin(job.provider);
     const rechecked = await liveCheck(latestAgent, currentSettings, source, latestTitle);
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
@@ -232,7 +235,12 @@ export function createReservationDelivery(deps: {
         return cancel({ ...outcome, title: latestTitle }, observation.current);
       }
       if (latest.identity !== job.identity) return manual ? { result: "unverified", waiting: "auth" } : { result: "postponed" };
+      // That check takes seconds too. Trust that changed meanwhile, even back again, leaves the
+      // reservation for the next attempt, which decides with the trust there is then.
+      const confirmed = await providerGate(latestTitle);
+      if ("result" in confirmed) return confirmed;
     }
+    const authorized = () => observation.current() && (!check.gateway || trustKept());
     // Claim before sending so a crash mid-send, or a tick and Resume now at once, never delivers
     // a second continue. The current row decides: the job may have been turned off while the
     // agent was being checked, which only stops the tick.
@@ -241,7 +249,7 @@ export function createReservationDelivery(deps: {
       job,
       mode,
       verifiedFacts(job, check, session.launch),
-      () => finalValid && observation.current(),
+      () => finalValid && authorized(),
     );
     if (claim.result !== "claimed") return { result: claim.result };
     const { ticket } = claim;
@@ -249,9 +257,12 @@ export function createReservationDelivery(deps: {
     // Read once claimed, so a prompt saved while the agent was being checked is the one sent. A
     // failure here must not leave the claim behind, so it falls back to the built-in prompt.
     const custom = (await readResumeSettings())?.continuePrompt ?? null;
-    if (!observation.current()) {
-      // The session was replaced while the prompt settings were read: restore the exact pending
-      // row only while it is still this claim, never a newer or replaced row.
+    // Read last, so trust removed while the claim was written or the prompt read is seen.
+    if (check.gateway) await readSettings().catch(() => trust.observe(null));
+    if (!authorized()) {
+      // The session was replaced, or a gateway's trust changed or became unreadable, since the
+      // claim: restore the exact pending row only while it is still this claim, never a newer or
+      // replaced row.
       await rows.finish(ticket, { kind: "restore" });
       return stale();
     }

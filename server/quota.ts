@@ -15,7 +15,7 @@ export interface SubscriptionCheck {
   windows?: QuotaWindow[];
   /**
    * Set for an opted-in gateway: the identity of the route a continue would take now. `identity`
-   * equals it only when the agent's session proves it uses that route.
+   * equals it only when a Claude session opened on that route; Codex's is first read at the stop.
    */
   gateway?: string;
 }

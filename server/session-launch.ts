@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
+import { normalizeGatewayUrl } from "../shared/settings";
 
 /** Subscription credentials for unattended runs; probes use their values, which are never saved. */
 const AUTOMATION_TOKENS = ["CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"] as const;
@@ -21,8 +22,16 @@ export const PLACEHOLDER = "<present>";
 export const StoredLaunchSchema = z.object({
   env: z.record(z.string(), z.string()),
   authEnv: z.record(z.string(), z.boolean()),
-  /** One-way token fingerprints; rows saved before them load without, and their tokens stay unavailable. */
+  /**
+   * One-way fingerprints of the session's own tokens and Claude base URL; rows saved before them
+   * load without, and their values stay unavailable.
+   */
   fingerprints: z.record(z.string(), z.string()).optional(),
+  /**
+   * Fingerprint of the base URL in effect when a Claude session opened, once its settings files
+   * are applied. It can differ from the session's own, which a settings file may hide for a while.
+   */
+  route: z.string().optional().catch(undefined),
 });
 export type LaunchContext = z.infer<typeof StoredLaunchSchema>;
 /** Automation token values a session opened with, kept in memory only. */
@@ -33,13 +42,19 @@ const hash = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify
 /** A one-way digest of a credential value; equal values give equal fingerprints. */
 export const fingerprint = (name: string, value: string): string => hash("usage-auto-resume/token", name, value);
 
+/** A one-way name for a base URL. One that can never be trusted, such as one with credentials, leaves nothing of itself. */
+export const routeFingerprint = (url: string): string => fingerprint("ANTHROPIC_BASE_URL", normalizeGatewayUrl(url) ?? "");
+
 export function captureLaunch(request: Pick<PluginSessionOpenRequest, "env">): LaunchContext {
-  const tokens = captureTokens(request);
+  const url = request.env.ANTHROPIC_BASE_URL;
+  const fingerprints = {
+    ...Object.fromEntries(Object.entries(captureTokens(request)).map(([key, value]) => [key, fingerprint(key, value)])),
+    ...(url ? { ANTHROPIC_BASE_URL: routeFingerprint(url) } : {}),
+  };
   return {
     env: Object.fromEntries(SAFE_ENV.flatMap((key) => request.env[key] === undefined ? [] : [[key, request.env[key]!]])),
     authEnv: Object.fromEntries(AUTH_ENV.flatMap((key) => request.env[key] === undefined ? [] : [[key, !!request.env[key]]])),
-    ...Object.keys(tokens).length
-      ? { fingerprints: Object.fromEntries(Object.entries(tokens).map(([key, value]) => [key, fingerprint(key, value)])) } : {},
+    ...(Object.keys(fingerprints).length ? { fingerprints } : {}),
   };
 }
 
@@ -48,9 +63,8 @@ export function captureTokens(request: Pick<PluginSessionOpenRequest, "env">): R
   return Object.fromEntries(AUTOMATION_TOKENS.flatMap((key) => request.env[key] ? [[key, request.env[key]!]] : []));
 }
 
-/** The launch of a Claude session known to send its requests to the base URL behind this fingerprint. */
-export const routed = (launch: LaunchContext, route: string): LaunchContext =>
-  ({ ...launch, fingerprints: { ...launch.fingerprints, ANTHROPIC_BASE_URL: route } });
+/** The launch of a Claude session known to have opened on the base URL behind this fingerprint. */
+export const routed = (launch: LaunchContext, route: string): LaunchContext => ({ ...launch, route });
 
 /**
  * Credential flags become placeholders that cannot authenticate. An automation token is restored

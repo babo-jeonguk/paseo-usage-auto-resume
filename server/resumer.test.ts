@@ -5662,3 +5662,129 @@ test("a Claude stop on a provider's gateway is bound by the session that opened 
   await stop();
   assert.equal((await store.list())[0]?.identity, undefined, "the stop was on the first gateway, not the one configured now");
 });
+
+const GATEWAY_A = "https://a.example", GATEWAY_B = "https://b.example";
+/** What Codex's configuration names: a provider with its base URL, a native login, or nothing readable. */
+type CodexConfigured = { provider: string; url: string } | "native" | "unreadable";
+const onA: CodexConfigured = { provider: "custom", url: GATEWAY_A }, onB: CodexConfigured = { provider: "custom", url: GATEWAY_B };
+
+const trustingBoth: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { codex: { cli: "codex", urls: [GATEWAY_A, GATEWAY_B] } } };
+
+/** A resumer whose Codex reads `current()`, as it is at each read, for a provider that trusts both gateways. */
+async function codexRoutes(current: () => CodexConfigured, options: { duringRead?: () => Promise<void>; settings?: () => ProviderSettings | null } = {}) {
+  await signIn(join(dir, "codex"), "auth.json", { auth_mode: "chatgpt", tokens: { access_token: "opaque", account_id: "account" } });
+  const readSubscription = createSubscriptionReader({
+    codex: async () => {
+      const now = current();
+      await options.duringRead?.();
+      if (now === "unreadable") throw new Error("no configuration");
+      const config = now === "native" ? { model_provider: "openai" } : { model_provider: now.provider, model_providers: { [now.provider]: { base_url: now.url } } };
+      return { account: { account: { type: "chatgpt" } }, config: { config }, authStatus: { authMethod: "chatgpt" } };
+    },
+    fetch: async () => new Response(JSON.stringify({ account_id: "account", rate_limit: { primary_window: { used_percent: 1 } } })),
+  });
+  const world = await setup({ a1: { provider: "codex", cwd: dir, model: "gpt-5" } }, {
+    readSettings: async () => (options.settings ? options.settings() : trustingBoth), readSubscription,
+  });
+  // Empty, so a base URL in the shell running the tests does not decide the route.
+  const open = () => world.resumer.rememberSession({ ...codexOpen, env: { OPENAI_BASE_URL: "" }, cwd: dir }, world.api);
+  const stop = () => world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
+  return { ...world, open, stop };
+}
+
+/** Sends the due reservation by the tick or Resume now. */
+async function deliver({ api, resumer }: Pick<Awaited<ReturnType<typeof setup>>, "api" | "resumer">, mode: "auto" | "manual") {
+  clock = new Date(CODEX_DUE);
+  if (mode === "auto") await resumer.tick();
+  else await resumer.resumeNow(api, "a1", await pinOf(store, "a1"));
+}
+
+test("a Codex continue goes only while the route is the same at the stop and the send", async () => {
+  const renamed: CodexConfigured = { provider: "other", url: GATEWAY_A };
+  const cases: Array<[label: string, stop: CodexConfigured, send: CodexConfigured, sent: number]> = [
+    ["the same gateway", onA, onA, 1],
+    ["another gateway", onA, onB, 0],
+    ["the same URL under another provider name", onA, renamed, 0],
+    ["a gateway replaced by a login", onA, "native", 0],
+    ["a login replaced by a gateway", "native", onA, 0],
+    ["a gateway unreadable at the stop", "unreadable", onA, 0],
+    ["a gateway unreadable at the send", onA, "unreadable", 0],
+    ["an ordinary login", "native", "native", 1],
+    ["an ordinary login not read at the stop", "unreadable", "native", 1],
+  ];
+  for (const [label, atStop, atSend, expected] of cases) for (const mode of ["auto", "manual"] as const) {
+    clock = START;
+    await store.update("a1", () => null);
+    let now = atStop;
+    const world = await codexRoutes(() => now);
+    await world.open();
+    await world.stop();
+    assert.equal((await store.list()).length, 1, `${label}: the stop is reserved`);
+    now = atSend;
+    await deliver(world, mode);
+    assert.equal(world.sent.length, expected, `${label} (${mode})`);
+  }
+});
+
+test("a Codex gateway stop keeps its route over a restart, where only the same configuration continues it", async () => {
+  for (const [after, sent, results] of [[onA, 1, "a1 continued"], [onB, 0, "a1 canceled/account_changed"]] as const) {
+    clock = START;
+    await store.update("a1", () => null);
+    const first = await codexRoutes(() => onA);
+    await first.open();
+    await first.stop();
+    assert.doesNotMatch(JSON.stringify(await store.list()), /example/, "the URL is not saved");
+    const second = await codexRoutes(() => after);
+    await deliver(second, "auto");
+    assert.equal(second.sent.length, sent);
+    assert.equal((await recorded()).at(-1), results);
+  }
+});
+
+test("a settings file that masked a Claude session's own base URL stops proving its route once removed, over a restart too", async () => {
+  const project = join(dir, ".claude", "settings.json");
+  await mkdir(join(dir, ".claude"), { recursive: true });
+  const config = { get: async () => ({ config: { providers: { claude: { env: { CLAUDE_CONFIG_DIR: join(dir, "claude") } } } } }) } as never;
+  const agents = { a1: { provider: "claude", cwd: dir, model: "claude-opus-4-6" } };
+  const readSubscription = createSubscriptionReader({ run: async () => { throw new Error("not probed"); } });
+  for (const [urls, result] of [[[GATEWAY_B], "a1 canceled/api_route"], [[GATEWAY_A, GATEWAY_B], "a1 canceled/account_changed"]] as const) for (const restart of [true, false]) {
+    clock = START;
+    const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { claude: { cli: "claude", urls: [...urls] } } };
+    await writeFile(project, JSON.stringify({ env: { ANTHROPIC_BASE_URL: GATEWAY_B } }));
+    let world = await setup(agents, { readSettings: async () => settings, readSubscription });
+    Object.assign(world.api, { config });
+    await world.resumer.rememberSession({ ...codexOpen, provider: "claude", cwd: dir, env: { ANTHROPIC_BASE_URL: GATEWAY_A } }, world.api);
+    await world.resumer.onTurnEnded(turnEnded("a1", "claude", failed(CODEX_LIMIT)), world.api);
+    assert.ok((await store.list())[0]?.identity, "the stop was made on the project's gateway");
+    await writeFile(project, "{}");
+    if (restart) {
+      world = await setup(agents, { readSettings: async () => settings, readSubscription });
+      Object.assign(world.api, { config });
+    }
+    await deliver(world, "auto");
+    assert.deepEqual([world.sent.length, (await recorded()).at(-1)], [0, result], `restart: ${restart}`);
+  }
+});
+
+test("trust removed while the last route check runs stops the continue, even when it is given again", async () => {
+  for (const again of [false, true]) for (const mode of ["auto", "manual"] as const) {
+    clock = START;
+    await store.update("a1", () => null);
+    let trusted = true, checks = 0;
+    const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => onA, {
+      settings: () => trusted ? trustingBoth : DEFAULT_PROVIDER_SETTINGS,
+      duringRead: async () => {
+        // One read binds the stop, one checks usage, and the third is the last before the claim.
+        if (++checks !== 3) return;
+        for (const next of again ? [false, true] : [false]) { trusted = next; await world.resumer.reconcileProviders(); }
+      },
+    });
+    await world.open();
+    await world.stop();
+    await deliver(world, mode);
+    assert.deepEqual([checks, world.sent.length, (await store.list())[0]?.state], [3, 0, "pending"], `${mode}, given again: ${again}`);
+    await world.resumer.tick();
+    assert.equal(world.sent.length, again ? 1 : 0, "the next check decides with the trust there is now");
+    assert.equal((await recorded()).at(-1), again ? "a1 continued" : "a1 canceled/api_route");
+  }
+});

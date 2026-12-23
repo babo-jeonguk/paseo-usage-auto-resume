@@ -17,7 +17,7 @@ Actual Paseo web interface with sample reservations. Each row shows what is sche
 ## Requirements
 
 - **Paseo daemon and app 0.16.0 or later**, with plugins enabled in **Settings → Plugins**.
-- The provider CLI already signed in on the daemon host, and the host kept awake.
+- The provider CLI already signed in on the daemon host, or set up to use a [trusted gateway](#settings) whose billing you've confirmed. The host must be kept awake.
 - **OpenCode 2.2.2 or later** for OpenCode agents.
 - On Paseo 0.17+, a custom Antigravity command must include `acp`, as Paseo requires. Codex agents started under Paseo 0.16 need Codex CLI 0.121.0 or later to be reopened by Paseo 0.17+.
 
