@@ -148,9 +148,8 @@ export function createResumer(options: {
     const readConfig = async () => {
       const { cwd } = request;
       if (request.purpose !== "interactive" || isSubagent(request)) return undefined;
-      // A refresh is judged against what a reservation saved of its session, recalled first. While
-      // that cannot be read, nothing shows that the refresh agrees, so it counts as a failed one.
-      if (request.reason === "refresh" && sessions.awaitsSaved(request.agentId)) await recall();
+      // A refresh is judged against what a reservation saved of its session, recalled first.
+      if (request.reason === "refresh") await recover();
       if (!api || cwd === undefined) return undefined;
       const { config } = await api.config.get();
       return { config, cli: cliFor(config, request.provider) ?? undefined, opening: { ...request, cwd } };
@@ -210,11 +209,7 @@ export function createResumer(options: {
     observation.bindFirst(agent);
     // Only a parent agent's stops are resumed; a subagent's reservation is never planned.
     if (isSubagent(agent) || agent.provider !== seen.provider) return;
-    // Noted before any wait, so a send in progress sees at once a stop that contradicts its route.
-    const stopRoute = origin.kind === "live" ? observation.stopped(seen.provider, source) : null;
     if (overload && !(await overloadRetry())) return;
-    // A stop right after a restart waits for what was saved about its session.
-    await ready();
     const previous = (await rows.list()).find((job) => job.agentId === agent.id);
     // A missed stop is planned unless a reservation is still waiting or being sent; after a sent
     // continue it counts as one more.
@@ -224,8 +219,10 @@ export function createResumer(options: {
     // credentials for a route that no longer matches this observation. A live turn's proven finish
     // is still settled by the turn itself.
     if (!observation.against(agent)()) return;
-    // A scan knows the CLI only as it is now, so it counts once the stop is known to be missed.
-    const session = await (stopRoute ?? observation.stopped(seen.provider, source))(previous);
+    // A stop right after a restart waits for what was saved about its session.
+    await recovering;
+    await observation.stopped(seen.provider, source);
+    const session = await observation.settledRoute(seen.provider, previous, source);
     if (!observation.against(agent)()) return;
     const at = now();
     const settings = await readSettings();
@@ -234,9 +231,8 @@ export function createResumer(options: {
     const trustKept = trust.pin(seen.provider);
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
     const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage", settings.trustedGateways);
-    // The stop belongs to the CLI it happened on, which the provider no longer runs. Nothing is
-    // planned, but a live stop read under two CLIs leaves in doubt which one its session runs.
-    if (check.cliChanged) return origin.kind === "live" ? observation.contradicted(seen.provider) : undefined;
+    // The stop belongs to the CLI it happened on, which the provider no longer runs.
+    if (check.cliChanged) return;
     if (check.auth === "api") {
       // Only this provider's reservation still waiting is canceled; a continue already sent was
       // reported. The session stays open, so its capture stays too: its next stop must find the
@@ -368,11 +364,11 @@ export function createResumer(options: {
 
   /** Sends the continue now if the agent and its usage allow it, for the reservation and time the screen showed. */
   async function resumeNow(api: ResumerApi, agentId: string, pin: Required<Pin>): Promise<ResumeNowResult> {
-    await ready();
     const job = (await rows.list()).find((entry) => entry.agentId === agentId) ?? null;
     const state = pinned(job, pin);
     if (!job || state !== "pending") return { result: state === "pending" ? "changed" : state };
     log(`resume now requested for ${agentId}`);
+    await recovering;
     return delivery.attempt(job, api, now(), "manual");
   }
 
@@ -383,7 +379,6 @@ export function createResumer(options: {
     void sessions.saveAgain();
     void rows.rerouteAgain();
     try {
-      await ready();
       const at = now();
       for (const job of await rows.list()) {
         if (job.state !== "pending" || Date.parse(job.dueAt) > at.getTime()) continue;
@@ -432,44 +427,23 @@ export function createResumer(options: {
     return recover().then(() => step("rescan", () => scan(api)));
   }
 
-  let recalling: Promise<ResumeJob[]> | null = null;
+  let recovering: Promise<void> | null = null;
+
   /**
-   * Reads what was saved before this start, once, and hands each job's route evidence to its
-   * session, so it outlives the job in one that stays open. Callers share a read in progress; one
-   * that failed rejects, and the next caller reads again. Resolves with the sends it found cut off.
+   * A job left mid-send by a crash may already have been delivered, so it is dropped. Both scans
+   * wait for it: a send still stored as `sending` would hide a missed stop. The route evidence saved
+   * with each job is recalled first, so it outlives the job in a session that stays open.
    */
-  function recall(): Promise<ResumeJob[]> {
-    return recalling ??= rows.list().then((jobs) => {
+  function recover(): Promise<void> {
+    const failed = (error: unknown) => console.error("[usage-auto-resume] could not drop interrupted continues", String(error));
+    return recovering ??= rows.list().then(async (jobs) => {
       for (const job of jobs) sessions.recalled(job);
-      return jobs.filter((job) => job.state === "sending");
-    }).catch((error) => {
-      recalling = null;
-      throw error;
-    });
-  }
-
-  const recoveryFailed = (error: unknown) => console.error("[usage-auto-resume] could not drop interrupted continues", String(error));
-  let dropping: Promise<void> | null = null;
-  /**
-   * Resolves once the saved jobs were recalled and the continues cut off by the last stop dropped,
-   * which may already have been delivered. Nothing is claimed before it, so every send that first
-   * read found is a cut-off one, and it never drops one of this start. Rejects while the jobs
-   * cannot be read, and the next call tries again. Scans wait for it too: a send still stored as
-   * `sending` would hide a missed stop.
-   */
-  function ready(): Promise<void> {
-    return dropping ??= recall().then(async (interrupted) => {
-      for (const job of interrupted) {
-        await rows.retire(job.agentId, { kind: "interrupted", id: job.id, claimId: job.claimId }, { outcome: "interrupted" }).catch(recoveryFailed);
+      for (const job of jobs) {
+        if (job.state !== "sending") continue;
+        await rows.retire(job.agentId, { kind: "interrupted", id: job.id, claimId: job.claimId }, { outcome: "interrupted" }).catch(failed);
       }
-    }).catch((error) => {
-      dropping = null;
-      throw error;
-    });
+    }).catch(failed);
   }
-
-  /** `ready` for a start or a hook, which goes on without it: whatever needs it tries again. */
-  const recover = (): Promise<void> => ready().catch(recoveryFailed);
 
   return {
     rememberSession,

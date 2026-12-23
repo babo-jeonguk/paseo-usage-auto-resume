@@ -112,14 +112,7 @@ interface TurnContext {
   readonly markers: Markers;
   readonly overloadRetry: () => Promise<boolean | null>;
   readonly observation: Observation;
-  readonly noteStop: NoteStop;
 }
-
-/**
- * Hands the session the CLI read while judging a turn that proved to be a stop, before anything else
- * is awaited: it can contradict a send in progress even when nothing is planned for the stop.
- */
-type NoteStop = (source: UsageSource) => void;
 
 const activeTurnId = (agent: PaseoAgent | null): string | null => {
   const turnId = agent?.activeTurn?.turnId;
@@ -234,14 +227,11 @@ async function overloadCheck(
   event: TurnEnded,
   judge: (source: UsageSource | null) => EndVerdict,
   overloadRetry: () => Promise<boolean | null>,
-  noteStop: NoteStop,
 ): Promise<EndVerdict> {
   try {
     if (!(await overloadRetry())) return judge(null);
     const source = cliFor((await api.config.get()).config, event.agent.provider) ?? null;
-    const verdict = judge(source);
-    if (verdict.kind === "overload") noteStop(verdict.source);
-    return verdict;
+    return judge(source);
   } catch (error) {
     // An unreadable switch or CLI leaves the event Labs off would see; a closed connection
     // says nothing about it, so it stops the turn end instead.
@@ -253,20 +243,17 @@ async function overloadCheck(
 
 /** Existing CLI/Labs facts for evaluating overload evidence without account or usage reads. */
 async function settlementOverloadSource(
-  { api, provider, overloadRetry, noteStop }: TurnContext,
+  api: ResumerApi,
+  provider: string,
   provisional: StopVerdict,
   baseSource: UsageSource | null,
-  evidence: TailEvidence,
+  overloadRetry: () => Promise<boolean | null>,
 ): Promise<UsageSource | null> {
   if (provisional.kind === "overload") return provisional.source;
   if (!(await overloadRetry())) return null;
   if (baseSource) return baseSource;
   try {
-    const source = cliFor((await api.config.get()).config, provider) ?? null;
-    const judged = evidence.judge();
-    const verdict = typeof judged === "function" ? judged(source) : judged;
-    if (source && evidence.present && (verdict.kind === "limit" || verdict.kind === "overload")) noteStop(source);
-    return source;
+    return cliFor((await api.config.get()).config, provider) ?? null;
   } catch (error) {
     throwIfConnectionClosed(error);
     return null;
@@ -306,7 +293,7 @@ async function finalEvidence(context: TurnContext, baseSource: UsageSource | nul
   const tailStale = evidence.stale || lostIds;
   const transition = !context.identified && evidence.identified && !!context.provisional;
   const overloadSource = transition && !tailStale && context.provisional
-    ? await settlementOverloadSource(context, context.provisional, baseSource, evidence)
+    ? await settlementOverloadSource(context.api, context.provider, context.provisional, baseSource, context.overloadRetry)
     : null;
   const read = await paseoResumeReads(context.api).agent(context.agentId);
   const latest = agentOrNull(read);
@@ -420,14 +407,6 @@ export function createLiveTurns(deps: {
         latestMarker = initialMarker;
       }
     }
-    const { provider } = event.agent;
-    let agent = initialAgent;
-    // Only a parent's own turn on the provider it still runs says anything about its session.
-    const noteStop: NoteStop = (source) => {
-      if (subagentHook || activeTurnConflicts(agent, turnId)) return;
-      if (agent && (agent.provider !== provider || isSubagent(agent))) return;
-      observation.stopped(provider, source);
-    };
     let verdict: EndVerdict;
     let evidence: TailEvidence | null = null;
     if (outcome.kind === "canceled") {
@@ -438,11 +417,12 @@ export function createLiveTurns(deps: {
       evidence = tailEvidence(outcome, entries, turnId, observedAt);
       const judged = evidence.judge();
       verdict = typeof judged === "function"
-        ? await overloadCheck(api, event, judged, overloadRetry, evidence.stale ? () => {} : noteStop)
+        ? await overloadCheck(api, event, judged, overloadRetry)
         : judged;
     }
     const provisional = verdict.kind === "limit" || verdict.kind === "overload" ? verdict : null;
     const kind: TurnEvent = verdict.kind;
+    const { provider } = event.agent;
     const stopSeen: StopSeen | undefined = provisional
       ? {
           provider,
@@ -455,10 +435,11 @@ export function createLiveTurns(deps: {
       rows.retire(agentId, { kind: "newer", seen: row, marker }, NEW_MESSAGE));
     const context: TurnContext = {
       api, agentId, provider, turnId, outcome, observedAt, seenRow,
-      identified: evidence?.identified ?? false, provisional, markers, overloadRetry, observation, noteStop,
+      identified: evidence?.identified ?? false, provisional, markers, overloadRetry, observation,
     };
     // The timeline read is async; a canceled turn has no tail to read. Read the agent again after
     // a tail read to see a marker or active turn that changed meanwhile.
+    let agent = initialAgent;
     if (evidence) {
       const refreshed = await paseoResumeReads(api).agent(agentId);
       agent = agentOrNull(refreshed);
