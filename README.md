@@ -91,7 +91,7 @@ This also deletes the plugin's settings. Reservations and recent activity stay i
 - The plugin reads your agents' state, their recent limit messages and when recent prompts were sent, your provider CLI sign-ins and OpenCode's local database and auth file on the daemon host.
 - Codex, Claude and OpenCode Go usage checks contact the provider's account service and don't use any model turns. For a trusted codex-lb gateway, the check asks that gateway for its usage with the key configured for it; the key is never saved or logged. Sign-in tokens and OpenCode's Console or Go keys are never saved or logged.
 - Free OpenCode models use the limit time OpenCode recorded in its local database.
-- The daemon host keeps the agent ID and provider for sessions with an unresolved gateway route.
+- The daemon host keeps the agent ID and provider when the plugin records a session route or CLI conflict.
 - Reservations, extra instructions and a changed continue prompt are stored on the daemon host. Extra instructions are deleted once sent.
 - The continue message goes through Paseo to your existing agent, like a message you send yourself.
 
