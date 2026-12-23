@@ -81,6 +81,11 @@ test("a login that cannot be read leaves only its own provider without an accoun
 
 test("expanding one provider suggests only a usable Claude environment URL and never returns credentials", async () => {
   for (const [url, expected] of [
+    ["http://localhost:8317/", "http://localhost:8317"],
+    ["https://pool.example/tenant/v1", null],
+    ["https://pool.example/v1/extra", null],
+    ["https://pool.example/V1", null],
+    ["https://pool.example/%76%31", null],
     ["https://POOL.example/v1/", "https://pool.example/v1"],
     ["https://user:secret@pool.example", null],
     ["https://pool.example/?token=secret", null],
@@ -118,6 +123,9 @@ test("Codex suggests only the selected custom provider's URL without sharing its
   });
   assert.deepEqual(result, { url: "https://pool.example/backend-api/codex" });
   assert.equal(sentKey, undefined);
+  assert.deepEqual(await discoverGateway(api, input, async () => ({
+    config: { model_provider: "pool", model_providers: { pool: { base_url: "https://pool.example/private/backend-api/codex" } } },
+  })), { url: null });
   assert.deepEqual(await discoverGateway(api, input, async () => ({
     config: { model_provider: "openai", model_providers: { openai: { base_url: "https://unsupported.example" } } },
   })), { url: null });
