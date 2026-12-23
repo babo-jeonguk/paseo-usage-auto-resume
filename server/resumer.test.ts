@@ -6557,7 +6557,7 @@ for (const mode of ["auto", "manual"] as const) {
 }
 
 for (const mode of ["auto", "manual"] as const) {
-  for (const phase of ["prompt", "recovery", "same", "prompt unchanged", "still unreadable"] as const) {
+  for (const phase of ["prompt", "prompt unchanged", "prompt after open", "prompt after open unchanged", "prompt after recall", "prompt after recall unchanged", "recovery", "same", "still unreadable"] as const) {
     test(`native delivery respects CLI evidence during ${phase} (${mode})`, { timeout: 10000 }, async () => {
       let source = "codex";
       let interrupted = false;
@@ -6568,7 +6568,7 @@ for (const mode of ["auto", "manual"] as const) {
           readResumeSettings: async () => {
             if (phase.startsWith("prompt") && !interrupted && (await store.list())[0]?.state === "sending") {
               interrupted = true;
-              if (phase === "prompt") source = "claude";
+              if (!phase.endsWith("unchanged")) source = "claude";
               await world.stop();
             }
             return DEFAULT_RESUME_SETTINGS;
@@ -6578,8 +6578,10 @@ for (const mode of ["auto", "manual"] as const) {
         return world;
       };
       let world = await start();
+      if (phase.startsWith("prompt after")) await world.open();
       await world.stop();
       assert.ok((await store.list())[0]?.identity);
+      if (phase.startsWith("prompt after recall")) world = await start();
       if (!phase.startsWith("prompt")) {
         const list = store.list;
         store.list = async () => {
@@ -6599,7 +6601,7 @@ for (const mode of ["auto", "manual"] as const) {
       }
       await deliver(world, mode);
       assert.ok(interrupted);
-      const allowed = phase === "same" || phase === "prompt unchanged";
+      const allowed = phase === "same" || phase.endsWith("unchanged");
       assert.equal(world.sent.length, allowed ? 1 : 0);
       if (!allowed) assert.equal((await store.list())[0]?.state, "pending");
     });
