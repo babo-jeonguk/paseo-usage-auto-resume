@@ -90,6 +90,7 @@ async function recorded(): Promise<string[]> {
 
 interface FakeOptions {
   readSubscription?: SubscriptionReader;
+  readCodexConfig?: Parameters<typeof createResumer>[0]["readCodexConfig"];
   timelines?: Record<string, AgentTimelineItem[]>;
   /** How reading an agent's timeline fails: an error page, or a rejected request. */
   timelineFailure?: "page" | "throw";
@@ -293,7 +294,7 @@ async function setup(agents: Record<string, Partial<PaseoAgent>>, options?: Fake
   const fake = fakePaseo(map, options);
   const resumer = createResumer({
     store, history, now: () => clock, readSettings: options?.readSettings, readResumeSettings: options?.readResumeSettings,
-    readSubscription: fake.readSubscription,
+    readSubscription: fake.readSubscription, readCodexConfig: options?.readCodexConfig,
   });
   await resumer.attach(fake.api);
   return { ...fake, agents: map, resumer };
@@ -5671,23 +5672,27 @@ const onA: CodexConfigured = { provider: "custom", url: GATEWAY_A }, onB: CodexC
 const trustingBoth: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { codex: { cli: "codex", urls: [GATEWAY_A, GATEWAY_B] } } };
 
 /** A resumer whose Codex reads `current()`, as it is at each read, for a provider that trusts both gateways. */
-async function codexRoutes(current: () => CodexConfigured, options: { duringRead?: () => Promise<void>; settings?: () => ProviderSettings | null } = {}) {
+async function codexRoutes(current: () => CodexConfigured, options: { duringRead?: () => Promise<void>; settings?: () => ProviderSettings | null; readResumeSettings?: FakeOptions["readResumeSettings"] } = {}) {
   await signIn(join(dir, "codex"), "auth.json", { auth_mode: "chatgpt", tokens: { access_token: "opaque", account_id: "account" } });
+  const config = () => {
+    const now = current();
+    if (now === "unreadable") throw new Error("no configuration");
+    return now === "native" ? { model_provider: "openai" } : { model_provider: now.provider, model_providers: { [now.provider]: { base_url: now.url } } };
+  };
   const readSubscription = createSubscriptionReader({
     codex: async () => {
-      const now = current();
+      const snapshot = config();
       await options.duringRead?.();
-      if (now === "unreadable") throw new Error("no configuration");
-      const config = now === "native" ? { model_provider: "openai" } : { model_provider: now.provider, model_providers: { [now.provider]: { base_url: now.url } } };
-      return { account: { account: { type: "chatgpt" } }, config: { config }, authStatus: { authMethod: "chatgpt" } };
+      return { account: { account: { type: "chatgpt" } }, config: { config: snapshot }, authStatus: { authMethod: "chatgpt" } };
     },
     fetch: async () => new Response(JSON.stringify({ account_id: "account", rate_limit: { primary_window: { used_percent: 1 } } })),
   });
   const world = await setup({ a1: { provider: "codex", cwd: dir, model: "gpt-5" } }, {
     readSettings: async () => (options.settings ? options.settings() : trustingBoth), readSubscription,
+    readCodexConfig: async () => ({ config: config() }), readResumeSettings: options.readResumeSettings,
   });
   // Empty, so a base URL in the shell running the tests does not decide the route.
-  const open = () => world.resumer.rememberSession({ ...codexOpen, env: { OPENAI_BASE_URL: "" }, cwd: dir }, world.api);
+  const open = (reason: "resume" | "refresh" = "resume") => world.resumer.rememberSession({ ...codexOpen, reason, env: { OPENAI_BASE_URL: "" }, cwd: dir }, world.api);
   const stop = () => world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
   return { ...world, open, stop };
 }
@@ -5782,10 +5787,10 @@ test("trust removed while the last route check runs stops the continue, even whe
     await world.open();
     await world.stop();
     await deliver(world, mode);
-    assert.deepEqual([checks, world.sent.length, (await store.list())[0]?.state], [3, 0, "pending"], `${mode}, given again: ${again}`);
+    assert.deepEqual([checks, world.sent.length, (await store.list())[0]?.state], [3, 0, again ? "pending" : undefined], `${mode}, given again: ${again}`);
     await world.resumer.tick();
     assert.equal(world.sent.length, again ? 1 : 0, "the next check decides with the trust there is now");
-    assert.equal((await recorded()).at(-1), again ? "a1 continued" : "a1 canceled/api_route");
+    assert.equal((await recorded()).at(-1), again ? "a1 continued" : mode === "auto" ? "a1 canceled/api_route" : "a1 canceled/api_route (manual)");
   }
 });
 
@@ -5795,7 +5800,7 @@ for (const mode of ["auto", "manual"] as const) {
     const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { team: { cli: "claude", urls: [GATEWAY_A] } } };
     const agents = { a1: { provider, cwd: dir, model: "claude-opus-4-6" } };
     const read = createSubscriptionReader({ run: async () => { throw new Error("unexpected CLI probe"); } });
-    for (const change of [false, true]) {
+    for (const change of ["never", "before usage", "after usage"]) {
       clock = START;
       await store.update("a1", () => null);
       let source = "claude";
@@ -5805,18 +5810,361 @@ for (const mode of ["auto", "manual"] as const) {
       await first.resumer.rememberSession({ ...codexOpen, provider, cwd: dir }, first.api);
       await first.resumer.onTurnEnded(turnEnded("a1", provider, failed(CODEX_LIMIT)), first.api);
       assert.ok((await store.list())[0]?.identity);
+      if (change === "before usage") source = "codex";
       const world = await setup(agents, {
         readSettings: async () => settings,
         readSubscription: async (...args) => {
           const result = await read(...args);
-          if (change) source = "codex";
+          if (change === "after usage") source = "codex";
           return result;
         },
       });
       Object.assign(world.api, { config });
       await deliver(world, mode);
-      assert.equal(world.sent.length, change ? 0 : 1);
-      if (change) assert.equal((await recorded()).at(-1), mode === "auto" ? "a1 canceled/provider_changed" : "a1 canceled/provider_changed (manual)");
+      assert.equal(world.sent.length, change === "never" ? 1 : 0, change);
+      if (change !== "never") assert.equal((await recorded()).at(-1), mode === "auto" ? "a1 canceled/provider_changed" : "a1 canceled/provider_changed (manual)");
     }
   });
 }
+
+async function claudeRoutes() {
+  const provider = "claude";
+  const env = { ANTHROPIC_BASE_URL: GATEWAY_A, CLAUDE_CONFIG_DIR: join(dir, "claude"), CLAUDE_CODE_OAUTH_TOKEN: "setup-token" };
+  const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { claude: { cli: "claude", urls: [GATEWAY_A, GATEWAY_B] } } };
+  const readSubscription = createSubscriptionReader({
+    run: async () => JSON.stringify({ apiProvider: "firstParty", authMethod: "oauth_token" }),
+    fetch: async () => new Response(JSON.stringify({ error: { details: { error_code: "oauth_scope_insufficient" } } }), { status: 403 }),
+  });
+  const world = await setup({ a1: { provider, cwd: dir, model: "claude-opus-4-6" } }, { readSubscription, readSettings: async () => settings });
+  const config = { get: async () => ({ config: { providers: { claude: { env: { ...env } } } } }) };
+  Object.assign(world.api, { config });
+  const open = (reason: "create" | "refresh" | "resume") => {
+    const request = { ...codexOpen, provider, reason, cwd: dir };
+    return world.resumer.rememberSession(request, world.api);
+  };
+  const stop = () => world.resumer.onTurnEnded(turnEnded("a1", provider, failed(CODEX_LIMIT)), world.api);
+  return { ...world, config, env, open, stop };
+}
+
+for (const mode of ["auto", "manual"] as const) {
+  test(`repeated Claude refresh cannot replace the opening gateway with a login (${mode})`, async () => {
+    const world = await claudeRoutes();
+    await world.open("create");
+    world.env.ANTHROPIC_BASE_URL = "";
+    await world.open("refresh");
+    await world.open("refresh");
+    await world.stop();
+    await deliver(world, mode);
+    assert.equal(world.sent.length, 0);
+    await world.open("create");
+    await world.stop();
+    clock = new Date((await store.list())[0]!.dueAt);
+    if (mode === "auto") await world.resumer.tick();
+    else await world.resumer.resumeNow(world.api, "a1", await pinOf(store, "a1"));
+    assert.equal(world.sent.length, 1, "a genuine new session can use the login");
+  });
+
+  test(`failed Claude refresh cannot become a login after restart (${mode})`, async () => {
+    const world = await claudeRoutes();
+    await world.open("create");
+    const get = world.config.get;
+    world.config.get = async () => { throw new Error("unreadable settings"); };
+    await world.open("refresh");
+    world.config.get = get;
+    world.env.ANTHROPIC_BASE_URL = "";
+    await world.open("refresh");
+    await world.stop();
+    const restarted = await claudeRoutes();
+    restarted.env.ANTHROPIC_BASE_URL = "";
+    await deliver(restarted, mode);
+    assert.equal(restarted.sent.length, 0);
+    assert.equal((await store.list())[0]?.state, "pending");
+  });
+}
+
+test("a live Claude stop waits for the opening route still being read", async () => {
+  const world = await claudeRoutes();
+  const get = world.config.get;
+  let started!: () => void;
+  const reading = new Promise<void>((resolve) => { started = resolve; });
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  world.config.get = async () => {
+    started();
+    await hold;
+    return get();
+  };
+  const opening = world.open("create");
+  await reading;
+  world.config.get = async () => {
+    // Let the stop start reading the provider while the opening lookup is outstanding.
+    release();
+    return get();
+  };
+  await Promise.all([world.stop(), opening]);
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 1);
+});
+
+test("a late Claude opening lookup cannot replace a newer session's gateway", async () => {
+  const world = await claudeRoutes();
+  const get = world.config.get;
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  let started!: () => void;
+  const reading = new Promise<void>((resolve) => { started = resolve; });
+  world.config.get = async () => {
+    const first = await get();
+    started();
+    await hold;
+    return first;
+  };
+  const old = world.open("create");
+  await reading;
+  world.config.get = get;
+  world.env.ANTHROPIC_BASE_URL = GATEWAY_B;
+  await world.open("create");
+  release();
+  await old;
+  await world.stop();
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 1);
+});
+
+test("a Claude refresh conflict survives a plugin restart before the first stop", async () => {
+  const first = await claudeRoutes();
+  await first.open("create");
+  first.env.ANTHROPIC_BASE_URL = "";
+  await first.open("refresh");
+  assert.deepEqual(await store.list(), []);
+  const second = await claudeRoutes();
+  second.env.ANTHROPIC_BASE_URL = "";
+  await second.stop();
+  await deliver(second, "auto");
+  assert.equal(second.sent.length, 0);
+  const third = await claudeRoutes();
+  third.env.ANTHROPIC_BASE_URL = "";
+  await third.open("resume");
+  await third.stop();
+  clock = new Date((await store.list())[0]!.dueAt);
+  await third.resumer.tick();
+  assert.equal(third.sent.length, 1);
+});
+
+for (const mode of ["auto", "manual"] as const) {
+  test(`Codex checks the opening model provider and URL before binding a stop (${mode})`, async () => {
+    const cases: Array<[CodexConfigured, CodexConfigured, number]> = [
+      [onA, onB, 0],
+      [onA, { ...onA, provider: "renamed" }, 0],
+      [onA, "native", 0],
+      ["native", onA, 0],
+      ["unreadable", onA, 0],
+      [{ ...onA, url: "https://A.example/" }, onA, 1],
+    ];
+    for (const [initial, stopped, expected] of cases) {
+      clock = START;
+      await store.update("a1", () => null);
+      let current = initial;
+      const world = await codexRoutes(() => current);
+      await world.open();
+      current = stopped;
+      await world.stop();
+      assert.equal((await store.list()).length, 1);
+      await deliver(world, mode);
+      assert.equal(world.sent.length, expected, JSON.stringify({ initial, stopped }));
+      assert.doesNotMatch(JSON.stringify(await store.list()), /example/);
+    }
+  });
+
+  test(`a Codex refresh cannot erase an earlier route conflict (${mode})`, async () => {
+    let current = onA;
+    const world = await codexRoutes(() => current);
+    await world.open();
+    current = onB;
+    await world.open("refresh");
+    await world.open("refresh");
+    await world.stop();
+    const restarted = await codexRoutes(() => current);
+    await deliver(restarted, mode);
+    assert.equal(restarted.sent.length, 0);
+  });
+}
+
+test("only an interactive parent with its own trusted Codex gateway probes configuration at open", async () => {
+  const calls: string[] = [];
+  let settings = trustingBoth;
+  const { api, resumer } = await setup({}, {
+    readSettings: async () => settings,
+    readCodexConfig: async (command) => {
+      calls.push(command);
+      return { config: { model_provider: "openai" } };
+    },
+  });
+  Object.assign(api, { config: { get: async () => ({ config: { providers: {
+    codex: { command: ["custom-codex"] }, other: { extends: "codex" },
+  } } }) } });
+  const request = { ...codexOpen, cwd: dir, env: { OPENAI_BASE_URL: "" } };
+  await resumer.rememberSession({ ...request, provider: "other" }, api);
+  await resumer.rememberSession({ ...request, purpose: "history" }, api);
+  await resumer.rememberSession({ ...request, labels: { "paseo.parent-agent-id": "parent" } }, api);
+  settings = DEFAULT_PROVIDER_SETTINGS;
+  await resumer.rememberSession(request, api);
+  assert.deepEqual(calls, []);
+  settings = trustingBoth;
+  await resumer.rememberSession(request, api);
+  assert.deepEqual(calls, ["custom-codex"]);
+});
+
+test("a Codex session opens with a config-only request and no provider credentials", async () => {
+  const log = join(dir, "requests.jsonl");
+  const script = join(dir, "gateway.cjs");
+  await writeFile(script, `
+    const record = (value) => require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(value) + "\\n");
+    record([process.cwd(), process.env.CODEX_HOME, !!process.env.CODEX_ACCESS_TOKEN, !!process.env.PRIVATE_GATEWAY_KEY]);
+    require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      const { method, id } = JSON.parse(line);
+      record(method);
+      if (id != null) console.log(JSON.stringify({ id, result: { config: { model_provider: "openai" } } }));
+    });
+  `);
+  const windows = process.platform === "win32";
+  const command = join(dir, windows ? "codex-probe.cmd" : "codex-probe");
+  await writeFile(command, windows ? `@"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+  const { api, resumer } = await setup({}, { readSettings: async () => trustingBoth });
+  const codex = { command: [command], env: { PRIVATE_GATEWAY_KEY: "fixture" } };
+  Object.assign(api, { config: { get: async () => ({ config: { providers: { codex } } }) } });
+  await resumer.rememberSession({ ...codexOpen, cwd: dir, env: { OPENAI_BASE_URL: "", CODEX_HOME: dir, CODEX_ACCESS_TOKEN: "fixture" } }, api);
+  const [environment, ...methods] = (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(environment, [dir, dir, false, false]);
+  assert.deepEqual(methods, ["initialize", "initialized", "config/read"]);
+});
+
+test("a gateway reporting available pool capacity cannot retry a limited conversation forever", async () => {
+  const { api, resumer, sent } = await setup({ a1: { provider: "codex" } }, {
+    readSettings: async () => gatewaySettings,
+    readSubscription: async () => ({ ...onGateway("gateway"), windows: [{ id: "codex_lb:pool", usedPct: 20, resetAt: null }] }),
+  });
+  await resumer.rememberSession(codexOpen);
+  const stop = () => resumer.onTurnEnded(turnEnded("a1", "codex", failed("Rate limit exceeded")), api);
+  await stop();
+  for (const delay of [15, 30, 60]) {
+    advance(delay * MINUTE);
+    await resumer.tick();
+    await stop();
+  }
+  assert.equal(sent.length, 3);
+  assert.deepEqual(await store.list(), []);
+  assert.equal((await recorded()).at(-1), "a1 gave_up/retries");
+});
+
+for (const mode of ["auto", "manual"] as const) {
+  test(`revoking the reserved gateway while the route changes cancels the reservation (${mode})`, async () => {
+    let current = onA;
+    let settings = trustingBoth;
+    const world = await codexRoutes(() => current, { settings: () => settings });
+    await world.open();
+    await world.stop();
+    current = onB;
+    settings = { ...trustingBoth, trustedGateways: { codex: { cli: "codex", urls: [GATEWAY_B] } } };
+    await deliver(world, mode);
+    assert.equal(world.sent.length, 0);
+    assert.deepEqual(await store.list(), []);
+    assert.equal((await recorded()).at(-1), mode === "auto" ? "a1 canceled/api_route" : "a1 canceled/api_route (manual)");
+  });
+
+  test(`revoking a gateway while reading the continue prompt cancels only that claim (${mode})`, async () => {
+    let settings = trustingBoth;
+    let claimed = false;
+    const world = await codexRoutes(() => onA, {
+      settings: () => settings,
+      readResumeSettings: async () => {
+        if ((await store.list())[0]?.state === "sending") {
+          claimed = true;
+          settings = DEFAULT_PROVIDER_SETTINGS;
+        }
+        return DEFAULT_RESUME_SETTINGS;
+      },
+    });
+    await world.open();
+    await world.stop();
+    await deliver(world, mode);
+    assert.equal(claimed, true);
+    assert.equal(world.sent.length, 0);
+    assert.deepEqual(await store.list(), []);
+  });
+}
+
+for (const mode of ["auto", "manual"] as const) {
+  test(`a simultaneous route change and revocation at the final check cancels as revoked (${mode})`, async () => {
+    let current = onA;
+    let settings = trustingBoth;
+    let phase: "stop" | "usage" | "final" = "stop";
+    const world = await codexRoutes(() => current, {
+      settings: () => settings,
+      duringRead: async () => {
+        if (phase === "usage") {
+          current = onB;
+          phase = "final";
+        } else if (phase === "final") {
+          settings = DEFAULT_PROVIDER_SETTINGS;
+        }
+      },
+    });
+    await world.open();
+    await world.stop();
+    phase = "usage";
+    await deliver(world, mode);
+    assert.equal(world.sent.length, 0);
+    assert.deepEqual(await store.list(), []);
+    assert.equal((await recorded()).at(-1), mode === "auto" ? "a1 canceled/api_route" : "a1 canceled/api_route (manual)");
+  });
+
+  test(`a brief settings outage during claim preserves the reservation and its original time (${mode})`, async () => {
+    let settings: ProviderSettings | null = trustingBoth;
+    const world = await codexRoutes(() => onA, {
+      settings: () => settings,
+      readResumeSettings: async () => {
+        if ((await store.list())[0]?.state === "sending") settings = null;
+        return DEFAULT_RESUME_SETTINGS;
+      },
+    });
+    await world.open();
+    await world.stop();
+    const before = await store.list();
+    await deliver(world, mode);
+    assert.equal(world.sent.length, 0);
+    assert.deepEqual(await store.list(), before);
+    const restarted = await codexRoutes(() => onA, {
+      settings: () => ({ ...trustingBoth, trustedGateways: { codex: { cli: "codex", urls: [GATEWAY_A] } } }),
+    });
+    await deliver(restarted, mode);
+    assert.equal(restarted.sent.length, 1, "removing an unrelated URL leaves this reservation usable");
+  });
+}
+
+test("adding Codex trust after open cannot prove the session started on that gateway", async () => {
+  let settings = DEFAULT_PROVIDER_SETTINGS;
+  const world = await codexRoutes(() => onA, { settings: () => settings });
+  await world.open();
+  settings = trustingBoth;
+  await world.stop();
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 0);
+  assert.equal((await store.list())[0]?.identity, undefined);
+});
+
+test("a stalled Claude opening cannot delay the stop indefinitely or authorize a late gateway", { timeout: 10_000 }, async () => {
+  const world = await claudeRoutes();
+  const get = world.config.get;
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  world.config.get = async () => { await hold; return get(); };
+  const opening = world.open("create");
+  world.config.get = get;
+  await world.stop();
+  release();
+  await opening;
+  assert.equal((await store.list())[0]?.identity, undefined);
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 0);
+});

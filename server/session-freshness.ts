@@ -2,11 +2,21 @@ import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { agentOrNull, type AgentRead } from "./resume-reads";
 import type { ResumeJob } from "./store";
 import { isSubagent } from "./subagent";
-import { captureLaunch, captureTokens, routed, type LaunchContext, type LaunchTokens } from "./session-launch";
+import { agrees, captureLaunch, captureTokens, carried, gatewayRoute, routed, uncertain, type LaunchContext, type LaunchTokens } from "./session-launch";
 import type { PaseoAgent } from "./paseo-types";
+
+/** The most an operation waits, in all, for the route readings of its session. */
+const ROUTE_WAIT_MS = 2_000;
 
 /** A synchronous guard evaluated at the point of use, safe to pass into a serialized mutation. */
 export type AtWrite = () => boolean;
+
+/** Remembers, over a restart, the agents whose session's route became uncertain. */
+export interface RouteConflicts {
+  /** Saved only if `current` still holds when it is written. */
+  mark(agentId: string, provider: string, current: AtWrite): Promise<void>;
+  clear(agentId: string): Promise<void>;
+}
 
 /** What one operation observed of an agent's session, captured when the operation began. */
 export interface Observation {
@@ -19,6 +29,11 @@ export interface Observation {
    * their accounts in different places.
    */
   route(provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined): { launch: LaunchContext | undefined; tokens: LaunchTokens | undefined };
+  /**
+   * `route` once the session's own readings are in. One still out after a bounded wait leaves the
+   * route uncertain for this operation. The session can change meanwhile, so recheck a guard after it.
+   */
+  settledRoute(...args: Parameters<Observation["route"]>): Promise<ReturnType<Observation["route"]>>;
   /** Whether this plugin saw the session the agent opened on `provider`, rather than one a reservation saved. */
   saw(provider: string): boolean;
   /** Whether the agent's session has not been opened, closed or forgotten since the observation began. */
@@ -42,13 +57,18 @@ export interface Observation {
 export interface SessionFreshness {
   /**
    * An interactive, non-subagent open invalidates in-flight observations and captures its launch.
-   * `route` names the base URL the session uses once it is known; a failure leaves it unknown.
+   * `route` names what the session opened on once it is known; a failure leaves it unknown.
+   * A refresh may leave the running session in place, so it keeps that session's route, and one that
+   * reads another route, or fails to read, makes it uncertain until another kind of open. The promise
+   * settles, never rejecting, once the reading and what it changed are saved.
    */
-  opened(request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { labels?: PluginSessionOpenRequest["labels"] | null }, route?: Promise<string | undefined>): void;
+  opened(request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; labels?: PluginSessionOpenRequest["labels"] | null }, route?: Promise<string | undefined>): Promise<void>;
+  /** Takes the route evidence saved before a restart for a session not seen opening here. */
+  recalled(saved: Pick<ResumeJob, "agentId" | "provider" | "launch">): void;
   /** A closed agent invalidates in-flight session observations; its captured launch stays for a reopen. */
   closed(agentId: string): void;
-  /** Invalidates in-flight session observations and drops the captured launch for a fresh start. */
-  forgotten(agentId: string): void;
+  /** Invalidates in-flight session observations and drops the captured launch for a fresh start; settles once that is saved. */
+  forgotten(agentId: string): Promise<void>;
   /** Snapshots the agent's epoch and remembered launch for one operation. */
   begin(agentId: string): Observation;
 }
@@ -58,30 +78,79 @@ export function eligibleFor(agent: PaseoAgent | null | undefined, provider: stri
   return !!agent && !agent.archivedAt && agent.provider === provider;
 }
 
-export function createSessionFreshness(): SessionFreshness {
+/** An agent's latest session as this plugin knows it. */
+interface Session {
+  provider: string;
+  context: LaunchContext;
+  tokens: LaunchTokens | undefined;
+  /** Its opening was seen, rather than only a refresh or what a reservation saved. */
+  opened: boolean;
+  /** Settles, never rejecting, once every route reading of the session so far is in `context`. */
+  reading: Promise<void>;
+}
+
+/** Whether `reading` settles within the wait. */
+async function settles(reading: Promise<void>): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ROUTE_WAIT_MS); });
+  try { return await Promise.race([reading.then(() => true), late]); } finally { clearTimeout(timer); }
+}
+
+export function createSessionFreshness(conflicts?: RouteConflicts): SessionFreshness {
   /**
    * Each agent's latest session, with the provider it was opened on: the context a reservation
    * saves, and beside it the automation token values, which stay in this map and are never saved
    * or logged.
    */
-  const launches = new Map<string, { provider: string; context: LaunchContext; tokens: LaunchTokens }>();
+  const launches = new Map<string, Session>();
   /** Each agent's session invalidation epoch, advanced synchronously on session open and forget. */
   const sessionEpochs = new Map<string, number>();
   const bumpSession = (agentId: string) => sessionEpochs.set(agentId, (sessionEpochs.get(agentId) ?? 0) + 1);
+  const saved = (write: Promise<void> | undefined): Promise<void> => (write ?? Promise.resolve())
+    .catch((error) => console.error("[usage-auto-resume] could not save a session's route conflict", String(error)));
   const runtimeSessionId = (agent: PaseoAgent | null | undefined): string | null => {
     const id = agent?.runtimeInfo?.sessionId;
     return typeof id === "string" && id.trim() ? id : null;
   };
 
   return {
-    opened(request, route) {
+    async opened(request, route) {
       // A subagent's session belongs to its parent; nothing here is resumed on its own.
       if (request.purpose === "interactive" && !isSubagent(request)) {
         bumpSession(request.agentId);
-        const opened = { provider: request.provider, context: captureLaunch(request), tokens: captureTokens(request) };
-        launches.set(request.agentId, opened);
-        route?.then((name) => { if (name) opened.context = routed(opened.context, name); }, () => {});
+        const refresh = request.reason === "refresh";
+        const last = launches.get(request.agentId);
+        const kept = refresh && last?.provider === request.provider ? last : undefined;
+        const launch = captureLaunch(request);
+        const session: Session = {
+          provider: request.provider, context: kept ? carried(launch, kept.context) : launch, tokens: captureTokens(request),
+          opened: !refresh || !!kept?.opened, reading: Promise.resolve(),
+        };
+        launches.set(request.agentId, session);
+        const cleared = refresh ? undefined : saved(conflicts?.clear(request.agentId));
+        if (!route) return cleared;
+        const read = route.then((name) => ({ name }), () => null);
+        session.reading = (async () => {
+          // An earlier reading of the same session may still be out; it decides first.
+          await kept?.reading;
+          if (kept) session.context = carried(session.context, kept.context);
+          const result = await read;
+          if (refresh) {
+            if (!result || !agrees(session.context.route, result.name)) session.context = uncertain(session.context);
+          } else if (result?.name) session.context = routed(session.context, result.name);
+        })();
+        await session.reading;
+        await cleared;
+        const latest = () => launches.get(request.agentId) === session;
+        // A newer open or a forget has already cleared what this session would save.
+        if (refresh && session.context.uncertain && latest()) await saved(conflicts?.mark(request.agentId, request.provider, latest));
       }
+    },
+    recalled({ agentId, provider, launch }) {
+      if (!launch || !(gatewayRoute(launch.route) || launch.uncertain)) return;
+      const session = launches.get(agentId);
+      if (!session) launches.set(agentId, { provider, context: launch, tokens: undefined, opened: false, reading: Promise.resolve() });
+      else if (!session.opened && session.provider === provider) session.context = carried(session.context, launch);
     },
     closed(agentId) {
       bumpSession(agentId);
@@ -89,10 +158,12 @@ export function createSessionFreshness(): SessionFreshness {
     forgotten(agentId) {
       bumpSession(agentId);
       launches.delete(agentId);
+      return saved(conflicts?.clear(agentId));
     },
     begin(agentId) {
       const epoch = sessionEpochs.get(agentId) ?? 0;
-      const remembered = launches.get(agentId);
+      const first = launches.get(agentId);
+      const known = () => first ?? launches.get(agentId);
       /** The runtime session ID of the first agent read, once bound. */
       let sessionId: string | null | undefined = undefined;
       const current: AtWrite = () => (sessionEpochs.get(agentId) ?? 0) === epoch;
@@ -102,6 +173,8 @@ export function createSessionFreshness(): SessionFreshness {
       };
       const against = (agent: PaseoAgent | null | undefined): AtWrite => () => current() && compatible(agent);
       const route = (provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined) => {
+        // What was saved before a restart may be recalled only after the operation began.
+        const remembered = known();
         if (remembered?.provider === provider) return { launch: remembered.context, tokens: remembered.tokens };
         return { launch: saved?.provider === provider ? saved.launch : undefined, tokens: undefined };
       };
@@ -110,7 +183,13 @@ export function createSessionFreshness(): SessionFreshness {
           if (sessionId === undefined) sessionId = runtimeSessionId(agent);
         },
         route,
-        saw: (provider) => remembered?.provider === provider,
+        async settledRoute(provider, saved) {
+          const remembered = known();
+          const settled = remembered?.provider !== provider || await settles(remembered.reading);
+          const { launch, tokens } = route(provider, saved);
+          return { launch: launch && !settled ? uncertain(launch) : launch, tokens };
+        },
+        saw: (provider) => first?.provider === provider && first.opened,
         current,
         against,
         admit(provider, read, unreadable) {

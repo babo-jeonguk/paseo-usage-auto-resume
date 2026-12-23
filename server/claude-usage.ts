@@ -1,7 +1,7 @@
 import { createClaudeCredentialReader, type ClaudeCredentialReader } from "./claude-credentials";
 import { runCli } from "./cli-launch";
 import { unknownCheck, type QuotaWindow, type SubscriptionCheck } from "./quota";
-import { fingerprint, PLACEHOLDER, routeFingerprint } from "./session-launch";
+import { fingerprint, gatewayRoute, PLACEHOLDER, routeFingerprint } from "./session-launch";
 import {
   afterBinding, apiCheck, identityOf, nativeHttp, resetIso, rolling, string,
   type NativeCheck, type NativeRequest,
@@ -52,8 +52,9 @@ function claudeUsage(usage: Record<string, unknown>, identity: string, model: st
  * value and the settings files as they are now, never from the one the session opened on. A check
  * reads those files only for a provider that trusts a gateway.
  */
-async function claudeGateway({ options, model, mode, trusted, openedRoute, ownUrl }: NativeRequest): Promise<SubscriptionCheck | null> {
+async function claudeGateway({ options, model, mode, trusted, openedRoute: opened, uncertain, ownUrl }: NativeRequest): Promise<SubscriptionCheck | null> {
   const { env, cwd } = options;
+  const openedRoute = gatewayRoute(opened);
   if (!trusted.length) return openedRoute ? apiCheck() : null;
   const url = await claudeBaseUrl(env, cwd);
   // A cloud provider is switched on over the base URL.
@@ -66,7 +67,7 @@ async function claudeGateway({ options, model, mode, trusted, openedRoute, ownUr
   if ((route && !known(route)) || (openedRoute && !known(openedRoute))) return apiCheck();
   if (!model) return unknownCheck();
   const gateway = trustedGatewayIdentity("claude", known(route) ?? null, model);
-  if (route !== openedRoute) return { ...unknownCheck(), gateway };
+  if (route !== openedRoute || uncertain) return { ...unknownCheck(), gateway };
   return { auth: "subscription", status: mode === "identity" ? "unknown" : "ready", identity: gateway, gateway };
 }
 
@@ -87,6 +88,8 @@ export function createClaudeCheck(deps: ClaudeDeps): NativeCheck {
     const gateway = await claudeGateway(request);
     if (gateway) return gateway;
     if (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL) return apiCheck();
+    // The login configured now may not be what the session runs on.
+    if (request.uncertain) return unknownCheck();
     const status = record(JSON.parse(await run(binary, ["auth", "status", "--json"], { ...options, timeoutMs: READ_TIMEOUT_MS, maxBytes: 2_000_000 })));
     if (status.apiProvider === "firstParty" && status.authMethod === "oauth_token") {
       // A setup token outranks a saved login, so only its own value is ever checked.

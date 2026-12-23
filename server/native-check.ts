@@ -12,8 +12,10 @@ export type NativeRequest = {
   mode: CheckMode;
   /** Gateway base URLs the user trusts for this agent's provider. */
   trusted: readonly string[];
-  /** Fingerprint of the base URL in effect when the agent's Claude session opened, when that was seen. */
+  /** What the agent's session opened on, as its launch recorded it. */
   openedRoute?: string;
+  /** Which route the session runs on is unknown, so only a new session can prove one. */
+  uncertain?: boolean;
   /** Fingerprint of the base URL a Claude session brought itself, which `env` may only mark as present. */
   ownUrl?: string;
 };

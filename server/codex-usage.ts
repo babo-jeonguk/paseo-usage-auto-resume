@@ -2,13 +2,15 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { cliHome, talkToCli } from "./cli-launch";
 import { unknownCheck, type QuotaWindow, type SubscriptionCheck } from "./quota";
-import { PLACEHOLDER } from "./session-launch";
+import { gatewayRoute, PLACEHOLDER } from "./session-launch";
 import {
   afterBinding, apiCheck, identityOf, nativeHttp, resetIso, rolling, string,
   type NativeCheck,
 } from "./native-check";
 import { READ_TIMEOUT_MS, finiteNumber, record } from "./usage-read";
-import { codexLbUsage, codexLbUsageUrl, trustedGatewayIdentity, trustedMatch } from "./trusted-gateway";
+import {
+  codexLbUsage, codexLbUsageUrl, codexRoute, selectedCodexProvider, trustedGatewayIdentity, trustedMatch, type CodexConfigReader,
+} from "./trusted-gateway";
 
 /** Codex auth methods that name an access token rather than a saved ChatGPT login. */
 const ACCESS_TOKEN_METHODS = ["personalAccessToken", "agentIdentity"];
@@ -67,6 +69,24 @@ function codexRateLimits(response: unknown, accountRead: Record<string, unknown>
   return rolling(windows, identity);
 }
 
+const INITIALIZE = { id: 1, method: "initialize", params: { clientInfo: { name: "usage_auto_resume_status", version: "1.0" } } };
+
+/** How long reading the configuration of a session being opened may take. */
+const CONFIG_TIMEOUT_MS = 10_000;
+
+/** Reads only the configuration in effect, in an app-server session of its own; no account, login or usage is asked for. */
+export const readCodexConfig: CodexConfigReader = (command, args, options) =>
+  talkToCli<Record<string, unknown>>(command, [...args, "app-server", "--stdio"],
+    { ...options, timeoutMs: CONFIG_TIMEOUT_MS, maxBytes: 2_000_000 }, INITIALIZE,
+    (frame, send) => {
+      if (frame.id !== 1 && frame.id !== 2) return undefined;
+      if (frame.error) throw new Error("Unsupported status");
+      if (frame.id === 2) return record(frame.result);
+      send({ method: "initialized" });
+      send({ id: 2, method: "config/read", params: { cwd: options.cwd, includeLayers: false } });
+      return undefined;
+    });
+
 interface CodexSnapshot {
   account: unknown;
   config: unknown;
@@ -90,7 +110,7 @@ function codexSnapshot(command: string, args: string[], options: { cwd: string; 
   let wanted = [2, 3, 4];
   return talkToCli<CodexSnapshot>(command, [...args, "app-server", "--stdio"],
     { ...options, timeoutMs: READ_TIMEOUT_MS, maxBytes: 2_000_000 },
-    { id: 1, method: "initialize", params: { clientInfo: { name: "usage_auto_resume_status", version: "1.0" } } },
+    INITIALIZE,
     (frame, send) => {
       if (typeof frame.id !== "number") return undefined;
       if (frame.error && !optional.has(frame.id)) throw new Error("Unsupported status");
@@ -118,15 +138,14 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
   const { json } = nativeHttp(deps.fetch ?? fetch);
 
   const checkCodex: NativeCheck = async (request) => {
-    const { binary, options, model, mode, trusted } = request;
+    const { binary, options, model, mode, trusted, openedRoute, uncertain } = request;
     const env = options.env;
     // Codex's app-server reports the credential it uses; only the base URL is invisible to it.
     if (env.OPENAI_BASE_URL) return apiCheck();
     if (env.CODEX_ACCESS_TOKEN === PLACEHOLDER) return unknownCheck();
     const snapshot = await codex(binary, [], options);
     const resolved = record(record(snapshot.config).config);
-    const providerName = string(resolved.model_provider) ?? "openai";
-    const configured = record(record(resolved.model_providers)[providerName]);
+    const { name: providerName, configured } = selectedCodexProvider(resolved);
     // Codex sends its built-in provider's requests to `openai_base_url` and ignores a `base_url`
     // configured for it. Either one is excluded like OPENAI_BASE_URL, trusted or not.
     if (providerName === "openai" && (string(resolved.openai_base_url) || string(configured.base_url))) return apiCheck();
@@ -134,6 +153,8 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
     if (gateway) {
       if (!model) return unknownCheck();
       const identity = trustedGatewayIdentity("codex", gateway, model, providerName);
+      // A launch without a route, such as one saved before it was read, leaves the stop's own reading to decide.
+      if (uncertain || (openedRoute && openedRoute !== codexRoute(resolved))) return { ...unknownCheck(), gateway: identity };
       if (mode === "identity") return { auth: "subscription", status: "unknown", identity, gateway: identity };
       const usageUrl = codexLbUsageUrl(gateway);
       const envKey = string(configured.env_key);
@@ -160,6 +181,9 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
     const provider = record(record(resolved.model_providers).openai);
     if (provider.env_key || provider.experimental_bearer_token || provider.auth || provider.base_url ||
       provider.requires_openai_auth === false) return apiCheck();
+    // The login configured now is not what a session opened on a gateway runs on, and may not be when that is unknown.
+    if (gatewayRoute(openedRoute)) return { ...unknownCheck(), ...(model ? { gateway: trustedGatewayIdentity("codex", null, model) } : {}) };
+    if (uncertain) return unknownCheck();
     if (method !== "chatgpt") {
       // An access token's quota is read by Codex itself, which attaches the credential.
       if (!account.planType || !model) return unknownCheck();

@@ -55,7 +55,7 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
           if (command.length !== 1) return unknownCheck();
           const binary = command[0]!;
           const request: NativeRequest = { binary, options, model, at, mode,
-            trusted: trustedUrls(trustedGateways, agent.provider, source), openedRoute: launch?.route, ownUrl: launch?.fingerprints?.ANTHROPIC_BASE_URL };
+            trusted: trustedUrls(trustedGateways, agent.provider, source), openedRoute: launch?.route, uncertain: launch?.uncertain, ownUrl: launch?.fingerprints?.ANTHROPIC_BASE_URL };
           if (source === "codex") return await checkCodex(request);
           return await checkClaude(request);
         }

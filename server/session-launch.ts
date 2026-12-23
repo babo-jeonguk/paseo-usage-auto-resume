@@ -28,10 +28,16 @@ export const StoredLaunchSchema = z.object({
    */
   fingerprints: z.record(z.string(), z.string()).optional(),
   /**
-   * Fingerprint of the base URL in effect when a Claude session opened, once its settings files
-   * are applied. It can differ from the session's own, which a settings file may hide for a while.
+   * What the session opened on. For Claude, the fingerprint of the base URL in effect once its
+   * settings files are applied, which can differ from the session's own while a file hides that.
+   * For Codex, that of its base URL and, after a colon, of its model provider. Otherwise one of the names below.
    */
   route: z.string().optional().catch(undefined),
+  /**
+   * A refresh of the session read another route than it opened on, or none, or its reading was not
+   * in yet: which route it runs on is unknown until a new session opens.
+   */
+  uncertain: z.literal(true).optional().catch(undefined),
 });
 export type LaunchContext = z.infer<typeof StoredLaunchSchema>;
 /** Automation token values a session opened with, kept in memory only. */
@@ -63,8 +69,38 @@ export function captureTokens(request: Pick<PluginSessionOpenRequest, "env">): R
   return Object.fromEntries(AUTOMATION_TOKENS.flatMap((key) => request.env[key] ? [[key, request.env[key]!]] : []));
 }
 
-/** The launch of a Claude session known to have opened on the base URL behind this fingerprint. */
+/** Codex opened on its own service rather than a base URL. */
+export const NATIVE_ROUTE = "native";
+/** Reading the route failed as the session opened. */
+export const UNREAD_ROUTE = "unread";
+/** The provider trusted no Codex gateway as the session opened, so its route was not read. */
+export const UNCHECKED_ROUTE = "unchecked";
+
+/** The fingerprint of the base URL a session opened on; undefined for a login or an unknown route. */
+export const gatewayRoute = (route: string | undefined): string | undefined =>
+  route === NATIVE_ROUTE || route === UNREAD_ROUTE || route === UNCHECKED_ROUTE ? undefined : route;
+
+/** The base URL's own fingerprint, as `routeFingerprint` gives it, within a gateway route of either CLI. */
+export const routeUrl = (route: string | undefined): string | undefined => gatewayRoute(route)?.split(":")[0];
+
+/** Whether what a refresh read agrees with what is known of the session. A login agrees with anything but a gateway. */
+export const agrees = (known: string | undefined, read: string | undefined): boolean => {
+  const gateway = gatewayRoute(known);
+  return gateway ? read === gateway : read === undefined || read === NATIVE_ROUTE || read === UNCHECKED_ROUTE;
+};
+
+/** The launch of a session known to have opened on this route. */
 export const routed = (launch: LaunchContext, route: string): LaunchContext => ({ ...launch, route });
+
+/** The launch of a session whose route is no longer known. */
+export const uncertain = (launch: LaunchContext): LaunchContext => ({ ...launch, uncertain: true });
+
+/** A refreshed launch with the route evidence of the session it refreshes, which it never replaces. */
+export const carried = (launch: LaunchContext, session: LaunchContext): LaunchContext => ({
+  ...launch,
+  ...(session.route ? { route: session.route } : {}),
+  ...(session.uncertain ? { uncertain: true } : {}),
+});
 
 /**
  * Credential flags become placeholders that cannot authenticate. An automation token is restored

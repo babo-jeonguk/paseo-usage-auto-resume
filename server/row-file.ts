@@ -8,8 +8,8 @@ const READ_RETRY_MS = [50, 200, 1000];
 export function createRowFile<T>(options: {
   path: string;
   /** Names the file in log lines. */
-  noun: "job" | "history";
-  field: "jobs" | "entries";
+  noun: "job" | "history" | "route conflict";
+  field: "jobs" | "entries" | "conflicts";
   /** The row, or null when this version cannot read it; the other rows are kept. */
   decode: (raw: unknown) => T | null;
   onChange?: () => void;

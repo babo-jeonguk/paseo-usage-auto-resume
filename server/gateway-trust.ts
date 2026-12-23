@@ -1,5 +1,14 @@
-import type { ProviderSettings, TrustedGateways } from "../shared/settings";
+import { trustedUrls, type ProviderSettings, type TrustedGateways } from "../shared/settings";
 import type { AtWrite } from "./session-freshness";
+import { routeFingerprint } from "./session-launch";
+import type { ResumeJob } from "./store";
+
+/**
+ * Whether these settings no longer trust the gateway a reservation is bound to. Its other URLs do
+ * not matter, and a row saved without its URL never counts.
+ */
+export const trustRemoved = ({ provider, cli, gatewayUrl }: ResumeJob, settings: ProviderSettings): boolean =>
+  !!cli && !!gatewayUrl && !trustedUrls(settings.trustedGateways, provider, cli).some((url) => routeFingerprint(url) === gatewayUrl);
 
 /** Notices any change to a provider's trusted gateways, including one that was undone since. */
 export interface TrustRevisions {

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import { NOTE_MAX_CHARS } from "../shared/prompt";
+import { USAGE_SOURCES } from "../shared/settings";
 import { createRowFile } from "./row-file";
+import type { AtWrite, RouteConflicts } from "./session-freshness";
 import { StoredLaunchSchema } from "./session-launch";
 
 const JobSchema = z.object({
@@ -42,7 +44,11 @@ const JobSchema = z.object({
   retries: z.number().int().nonnegative().default(0),
   // Earlier versions waited for "credits" recovery; those jobs now wait on their usage windows.
   waiting: z.enum(["auth", "usage"]).optional().catch((context) => context.value === "credits" ? "usage" : undefined),
+  /** The CLI the stop happened on; the provider may name another by the due time. Older rows have none. */
+  cli: z.enum(USAGE_SOURCES).optional().catch(undefined),
   identity: z.string().optional(),
+  /** When `identity` is a gateway's, the fingerprint of its base URL, which tells whether its trust was removed. */
+  gatewayUrl: z.string().optional().catch(undefined),
   /** Pin the selected model even when account verification is initially unavailable. */
   model: z.string().optional(),
   launch: StoredLaunchSchema.optional(),
@@ -87,6 +93,7 @@ export function createJobStore(path = defaultStorePath(), onChange?: () => void)
   });
 
   return {
+    conflicts: createConflictStore(join(dirname(path), "route-conflicts.json")),
     list: () => file.list(),
     /**
      * Applies `change` to the agent's job: a job replaces it, null removes it, undefined keeps it.
@@ -105,4 +112,30 @@ export function createJobStore(path = defaultStorePath(), onChange?: () => void)
   };
 }
 
-export type JobStore = ReturnType<typeof createJobStore>;
+const ConflictSchema = z.object({ agentId: z.string(), provider: z.string() });
+
+/**
+ * Agents whose session's route became uncertain, kept beside the jobs so a restart before any stop
+ * still knows. Only the agent and its provider are saved, never a route.
+ */
+function createConflictStore(path: string): RouteConflicts & { list(): Promise<Array<z.infer<typeof ConflictSchema>>> } {
+  const file = createRowFile({
+    path, noun: "route conflict", field: "conflicts",
+    decode: (raw) => ConflictSchema.safeParse(raw).data ?? null,
+  });
+  return {
+    list: () => file.list(),
+    mark: (agentId: string, provider: string, current: AtWrite) => file.edit((rows) => {
+      if (!current() || rows.some((row) => row.agentId === agentId && row.provider === provider)) return { result: undefined };
+      return { rows: [...rows.filter((row) => row.agentId !== agentId), { agentId, provider }], result: undefined };
+    }),
+    clear: (agentId: string) => file.edit((rows) => {
+      const rest = rows.filter((row) => row.agentId !== agentId);
+      return { rows: rest.length < rows.length ? rest : undefined, result: undefined };
+    }),
+  };
+}
+
+type StoreFiles = ReturnType<typeof createJobStore>;
+/** Without `conflicts`, a restart forgets a route conflict no reservation saved. */
+export type JobStore = Omit<StoreFiles, "conflicts"> & Partial<Pick<StoreFiles, "conflicts">>;
