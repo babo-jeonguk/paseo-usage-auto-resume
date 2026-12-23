@@ -20,7 +20,7 @@ import { readCodexConfig } from "./codex-usage";
 import type { GatewayContext } from "./native-check";
 import { openedClaudeRoute, openedCodexRoute, type CodexConfigReader } from "./trusted-gateway";
 import { routeUrl, UNREAD_ROUTE } from "./session-launch";
-import { planFor, unknownCheck, type SubscriptionCheck } from "./quota";
+import { planFor, unknownCheck } from "./quota";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
@@ -271,12 +271,14 @@ export function createResumer(options: {
     const { launch } = observation.route(seen.provider, previous);
     // A verified gateway is the one the session opened on.
     const gatewayUrl = bound && check.gateway && check.identity ? routeUrl(launch?.route) : undefined;
-    // Trust that changed since the check leaves only a stop on a gateway known to be still trusted,
-    // without the usage read before the change; its delivery reads that again.
-    const trusted = () => !check.gateway || trustKept() ||
-      (!!gatewayUrl && !trust.removed({ provider: seen.provider, cli: source, gatewayUrl }));
-    const usage: SubscriptionCheck = check.gateway && !trustKept() ? { auth: check.auth, status: "unknown" } : check;
-    const plan: Plan = resetAt ? { kind: "reset", resetAt } : planFor(usage, at);
+    // Decided as the row is written, since trust can still change while that waits. Trust that changed
+    // since the check leaves only a stop on a gateway known to be still trusted, without the usage
+    // read before the change; its delivery reads that again.
+    const plan = (): Plan | null => {
+      const kept = !check.gateway || trustKept();
+      if (!kept && (!gatewayUrl || trust.removed({ provider: seen.provider, cli: source, gatewayUrl }))) return null;
+      return resetAt ? { kind: "reset", resetAt } : planFor(kept ? check : { auth: check.auth, status: "unknown" }, at);
+    };
     const stop = {
       id: randomUUID(),
       agentId: agent.id, provider: seen.provider, plan, at: overload ? observedAt : at, baseline: admitted.baseline,
@@ -287,7 +289,7 @@ export function createResumer(options: {
       stop,
       overload ? "overload" : "limit",
       admitted.seen ? { kind: "turn", seen: admitted.seen } : { kind: "scan" },
-      () => admitted.guard() && trusted(),
+      admitted.guard,
       titleOf(agent),
     );
     if (written) await settingsRetirement.afterPlan(written);

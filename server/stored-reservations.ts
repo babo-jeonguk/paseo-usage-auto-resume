@@ -6,7 +6,7 @@ import type { HistoryStore } from "./history";
 import {
   claimEligible, claimed, finishClaim, isSameJob, noted, pinned, postponed, replan, replanOverload, rerouted, rescheduled,
   retirement, scanWaits, switched, turnOwns, verified,
-  type ClaimTicket, type Pin, type Retire, type Stop, type TurnSeen,
+  type ClaimTicket, type Pin, type PlannedStop, type Retire, type Stop, type TurnSeen,
 } from "./reservation";
 import type { AtWrite } from "./session-freshness";
 import type { LaunchContext } from "./session-launch";
@@ -31,7 +31,7 @@ type SendEnd =
 /** Every stored change to a reservation: matching, writing, logging and history belong here. */
 export interface StoredReservations {
   list(): Promise<ResumeJob[]>;
-  plan(stop: Stop, kind: "limit" | "overload", origin: Origin, guard: AtWrite, title: string | null): Promise<ResumeJob | null>;
+  plan(planned: PlannedStop, kind: "limit" | "overload", origin: Origin, guard: AtWrite, title: string | null): Promise<ResumeJob | null>;
   retire(agentId: string, request: Exclude<Retire, { kind: "turnSent" }>, outcome: Outcome, guard?: AtWrite): Promise<boolean>;
   clearFinished(agentId: string, seen: ResumeJob | null): Promise<void>;
   reroute(agentId: string, provider: string, opening: LaunchContext, current: AtWrite): Promise<void>;
@@ -83,16 +83,19 @@ export function createStoredReservations(deps: {
   }
 
   async function plan(
-    stop: Stop,
+    planned: PlannedStop,
     kind: "limit" | "overload",
     origin: Origin,
     guard: AtWrite,
     title: string | null,
   ): Promise<ResumeJob | null> {
-    const outcome = await transact<PlanFacts>(stop.agentId, (current) => {
+    const outcome = await transact<PlanFacts>(planned.agentId, (current) => {
       if (!guard()) return { next: undefined, result: { ended: null, written: null } };
-      const owned = origin.kind === "scan" ? !scanWaits(current, stop.provider) : turnOwns(current, origin.seen);
+      const owned = origin.kind === "scan" ? !scanWaits(current, planned.provider) : turnOwns(current, origin.seen);
       if (!owned) return { next: undefined, result: { ended: null, written: null } };
+      const schedule = typeof planned.plan === "function" ? planned.plan() : planned.plan;
+      if (!schedule) return { next: undefined, result: { ended: null, written: null } };
+      const stop: Stop = { ...planned, plan: schedule };
       const next = kind === "overload" ? replanOverload(current, stop, random) : replan(current, stop);
       if (!next) return { next: undefined, result: { ended: null, written: null } };
       // A plan only ends the row it found.

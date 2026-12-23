@@ -76,6 +76,12 @@ export interface Stop {
 }
 
 /**
+ * A stop to write. Its plan may be left to the write itself, which asks for it once the row is its
+ * own to change, without awaiting anything; null then leaves the row as it is.
+ */
+export type PlannedStop = Omit<Stop, "plan"> & { plan: Plan | (() => Plan | null) };
+
+/**
  * What a stop does to the stored row: `end` records how the reservation there ended, and `write`
  * is the row to store. With neither, the row is removed; null leaves it as it is.
  */
