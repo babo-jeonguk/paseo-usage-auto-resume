@@ -68,7 +68,7 @@ paseo plugin install github:babo-jeonguk/paseo-usage-auto-resume
 ![background agent 스위치와 provider별 스위치·계정이 있는 설정 화면](assets/settings.png)
 
 - **Providers:** provider별로 자동 재개를 켜거나 끕니다. `claude-main`, `codex-sub` 같은 프로필도 포함됩니다. 끄면 그 provider의 대기 중인 예약이 취소됩니다.
-- **Trusted gateways** — Claude나 Codex 제공자 아래에서 이 항목을 펼치세요. 제안된 기본 URL을 확인하세요. 사용자 지정 경로를 쓴다면 경로를 포함한 기본 URL을 직접 입력하세요. 주소에 인증 키를 넣지 마세요. 자동 재개 시 요금이 발생할 수 있으며 플러그인은 과금 방식을 확인할 수 없습니다. 구독으로 처리되는지 직접 확인한 뒤 신뢰하세요. 이 제공자에서 신뢰한 주소에만 체크 표시가 붙습니다. 신뢰를 해제하면 해당 주소를 쓰는 예약은 다음 확인 때 취소됩니다.
+- **Trusted gateways** — Claude나 Codex 제공자 아래에서 이 항목을 펼치세요. **Configured endpoints**에서 감지된 주소를 확인하거나 **Add gateway**를 눌러 사용자 지정 경로를 포함한 기본 URL을 입력하세요. 주소에 인증 키를 넣지 마세요. 자동 재개 시 요금이 발생할 수 있으며 플러그인은 과금 방식을 확인할 수 없습니다. 구독으로 처리되는지 직접 확인한 뒤 신뢰하세요. 이 제공자에서 신뢰한 주소에만 체크 표시가 있는 방패가 붙습니다. **⋯** 메뉴에서 주소를 수정하거나 신뢰를 해제할 수 있습니다. 신뢰를 해제하면 해당 주소를 쓰는 예약은 다음 확인 때 취소됩니다.
 - **Resume background agents:** 기본값은 꺼짐입니다. 켜면 Paseo가 목록에서 숨기는 에이전트와 백그라운드 워크스페이스의 에이전트도 재개합니다. 끄면 그 에이전트들의 대기 중인 예약이 취소됩니다.
 - **Continue prompt:** 에이전트에게 보내는 메시지를 확인하고 바꿀 수 있습니다. **Reset to default**를 누르면 하위 에이전트까지 이어서 진행하도록 요청하는 기본 메시지로 돌아갑니다.
 

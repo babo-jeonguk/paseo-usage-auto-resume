@@ -1,7 +1,7 @@
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { discoverGatewayRpc, type DiscoveredProvider } from "../shared/rpc";
 import { MAX_TRUSTED_GATEWAYS, normalizeGatewayUrl, type TrustedGatewayCli } from "../shared/settings";
@@ -10,6 +10,9 @@ import { gatewayDraft, gatewayLimitReached } from "./settings-values";
 import { accentText, bodyText, dangerText, inputText, mutedText } from "./text-styles";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
+type KeyPress = { key: string; stopPropagation(): void };
+/** View reports keys on web; the installed React Native types do not list that yet. */
+const KeyView = View as ComponentType<ComponentProps<typeof View> & { onKeyDown?: (event: KeyPress) => void }>;
 
 function Action({ text, label = text, primary = false, disabled, onPress, colors }: {
   text: string;
@@ -30,18 +33,70 @@ function Action({ text, label = text, primary = false, disabled, onPress, colors
   );
 }
 
-/** An address being changed in the field: a saved one is replaced, a suggested one only starts a new address. */
-type Edit = { from: string; replaces: boolean; text: string };
-/** What a confirmation is for: exactly this address, in place of exactly that saved one when there is one. */
-type Offer = { url: string; replaces: string | null };
-/** The suggested address can be offered on its own and as a replacement at once, so the address alone never decides. */
-const sameOffer = (left: Offer | null, right: Offer | null) =>
-  left !== null && right !== null && left.url === right.url && left.replaces === right.replaces;
+const iconButton = (colors: Colors, active: boolean, unavailable = false) => ({
+  width: 32, height: 32, borderRadius: 6, alignItems: "center" as const, justifyContent: "center" as const,
+  backgroundColor: active ? colors.surface2 : "transparent", opacity: unavailable ? 0.4 : 1,
+});
+
+/** The mark of a trusted address: pointing at it or focusing it names it, and a tap keeps that open until the next. */
+function TrustedMark({ url, colors }: { url: string; colors: Colors }) {
+  const [shown, setShown] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button" accessibilityLabel={`Trusted gateway ${url}`}
+        hitSlop={4}
+        onHoverIn={() => setShown(true)} onHoverOut={() => { if (!pinned) setShown(false); }}
+        onFocus={() => setShown(true)} onBlur={() => { setPinned(false); setShown(false); }}
+        onPress={() => { setPinned(!pinned); setShown(!pinned); }}
+        style={iconButton(colors, false)}
+      >
+        <Icon name="ShieldCheck" size={20} color={colors.statusSuccess} />
+      </Pressable>
+      {shown ? (
+        // Above the row, where the card cannot clip it, and never in the way of a press.
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute", bottom: "100%", right: 0, width: 132, zIndex: 10, elevation: 6,
+            paddingVertical: 6, paddingHorizontal: 8, borderRadius: 6,
+            backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border,
+          }}
+        >
+          <Text style={[mutedText(colors), { color: colors.foreground, textAlign: "center" }]}>Trusted gateway</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function Section({ title, colors, children }: { title: string; colors: Colors; children: ReactNode }) {
+  return (
+    <View style={{ gap: 8 }}>
+      <Text accessibilityRole="header" style={[mutedText(colors), { fontWeight: "600" }]}>{title}</Text>
+      {children}
+    </View>
+  );
+}
+
+/**
+ * The one thing going on in the panel; starting another ends it. `asked` is the address the field's
+ * open confirmation is for.
+ */
+type Active =
+  | { kind: "menu"; url: string }
+  /** Confirming the configured address on its own row. */
+  | { kind: "trust"; url: string }
+  /** The field with the new address being typed, which the caller keeps. */
+  | { kind: "add"; asked: string | null }
+  /** The field started from an address: a saved one is replaced, a configured one only starts a new address. */
+  | { kind: "edit"; from: string; replaces: boolean; text: string; asked: string | null };
 
 /**
  * One provider's gateways while its row is open: the address its own configuration names, then the
- * ones added by hand. Trusting any takes a second, separate press under that address. It is mounted
- * per host, provider and CLI, and closing the row drops an unfinished edit or confirmation.
+ * other saved ones. Trusting any takes a second, separate press under that address. It is mounted per
+ * host, provider and CLI, and closing the row drops everything unfinished but the new address typed.
  */
 export function GatewaySettings({ hostId, provider, urls, saving, draft, onDraft, onSave, colors }: {
   hostId: string;
@@ -64,117 +119,84 @@ export function GatewaySettings({ hostId, provider, urls, saving, draft, onDraft
     staleTime: Infinity,
     gcTime: 0,
   });
-  const suggested = discovery.data ?? null;
+  const configured = discovery.data ?? null;
+  const others = urls.filter((url) => url !== configured);
   const full = gatewayLimitReached(urls);
 
-  const [edit, setEdit] = useState<Edit | null>(null);
-  const [confirming, setConfirming] = useState<Offer | null>(null);
-  const replaces = edit?.replaces ? edit.from : null;
-  const { url: typed, problem } = gatewayDraft(edit ? edit.text : draft, urls, suggested, edit?.from);
+  const [active, setActive] = useState<Active | null>(null);
+  const editing = active?.kind === "edit" ? active : null;
+  const typing = active?.kind === "add" ? active : editing;
+  const replaces = editing?.replaces ? editing.from : null;
+  const draftState = gatewayDraft(editing ? editing.text : draft, urls, configured, editing?.from);
   // A replacement does not lengthen the list, so only a new address needs room.
-  const offers: Offer[] = [
-    ...(suggested !== null && !urls.includes(suggested) && !full ? [{ url: suggested, replaces: null }] : []),
-    ...(typed !== null && (replaces !== null || !full) ? [{ url: typed, replaces }] : []),
-  ];
-  const isOffered = (offer: Offer) => offers.some((entry) => sameOffer(entry, offer));
-  // An address edited, replaced or trusted elsewhere loses its confirmation for good, and so does an
-  // edit whose saved address is no longer trusted.
-  if (confirming !== null && !isOffered(confirming)) setConfirming(null);
-  if (replaces !== null && !urls.includes(replaces)) setEdit(null);
+  const typed = typing && (replaces !== null || !full) ? draftState.url : null;
+  const configuredOffered = configured !== null && !urls.includes(configured) && !full;
+
+  // What is open ends for good once the address it is about is edited, trusted or gone.
+  if (active?.kind === "menu" && active.url !== configured && !urls.includes(active.url)) setActive(null);
+  else if (active?.kind === "trust" && !(configuredOffered && active.url === configured)) setActive(null);
+  else if (replaces !== null && !urls.includes(replaces)) setActive(null);
+  else if (typing && typing.asked !== null && typing.asked !== typed) {
+    // An address found to be the configured one while it is being confirmed goes on in its own row.
+    setActive(configuredOffered && typing.asked === configured && replaces === null
+      ? { kind: "trust", url: configured } : { ...typing, asked: null });
+  }
 
   const cancel = () => {
-    setConfirming(null);
-    setEdit(null);
+    if (active?.kind === "add") onDraft(() => "");
+    setActive(null);
   };
-  const startEdit = (from: string) => {
-    setConfirming(null);
-    setEdit({ from, replaces: urls.includes(from), text: from });
+  const onKey = (event: KeyPress) => {
+    if (event.key !== "Escape" || active === null || saving) return;
+    event.stopPropagation();
+    cancel();
   };
-  const trust = async (offer: Offer) => {
-    if (saving || !isOffered(offer)) return;
-    const { url, replaces: old } = offer;
+  const trust = async (url: string, old: string | null) => {
+    if (saving) return;
     const saved = old === null
       ? await onSave([...urls, url], `Trusted gateway added for ${label}`)
       : await onSave(urls.map((entry) => (entry === old ? url : entry)), `Trusted gateway replaced for ${label}`);
     if (!saved) return;
-    setEdit(null);
+    setActive(null);
     onDraft((current) => (normalizeGatewayUrl(current) === url ? "" : current));
   };
-  const remove = (url: string) =>
+  const remove = (url: string) => {
+    setActive(null);
     void onSave(urls.filter((entry) => entry !== url), `Trusted gateway removed for ${label}`);
+  };
 
-  const editButton = (url: string, disabled: boolean) => (
-    <Action text="Edit" label={`Edit ${url} for ${label}`} disabled={disabled} onPress={() => startEdit(url)} colors={colors} />
-  );
-  const confirmation = (offer: Offer, showUrl: boolean) => (
+  const confirmation = (url: string, old: string | null, showUrl: boolean) => (
     <View accessibilityLiveRegion="polite" style={{ gap: 10, padding: 12, borderRadius: 6, backgroundColor: colors.surface2 }}>
-      {showUrl ? <Text selectable style={bodyText(colors)}>{offer.url}</Text> : null}
-      {offer.replaces !== null ? <Text style={mutedText(colors)}>{`Replaces ${offer.replaces}, which will no longer be trusted.`}</Text> : null}
+      {showUrl ? <Text selectable style={bodyText(colors)}>{url}</Text> : null}
+      {old !== null ? <Text style={mutedText(colors)}>{`Replaces ${old}, which will no longer be trusted.`}</Text> : null}
       <Text style={mutedText(colors)}>
         Automatic resumes through this gateway may incur charges. This plugin can't verify that it uses subscription billing.
       </Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}>
         <Action text="Cancel" disabled={saving} onPress={cancel} colors={colors} />
-        <Action text="Confirm trust" label={`Confirm trust for ${offer.url} for ${label}`} primary disabled={saving} onPress={() => void trust(offer)} colors={colors} />
+        <Action text="Confirm trust" label={`Confirm trust for ${url} for ${label}`} primary disabled={saving} onPress={() => void trust(url, old)} colors={colors} />
       </View>
     </View>
   );
-  const address = (url: string, source?: string) => {
-    const trusted = urls.includes(url);
-    const editing = replaces === url;
-    const asking = !trusted && sameOffer(confirming, { url, replaces: null });
-    // While an edit is putting this address in place of a saved one, the field alone offers it.
-    const offeredBelow = replaces !== null && typed === url;
-    return (
-      <View key={url} style={{ gap: 8 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 180, gap: 2 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              {trusted ? (
-                <View accessible accessibilityRole="image" accessibilityLabel={`Trusted gateway ${url}`}>
-                  <Icon name="Check" size={16} color={colors.statusSuccess} />
-                </View>
-              ) : null}
-              <Text selectable style={[bodyText(colors), { flexShrink: 1 }]}>{url}</Text>
-            </View>
-            {source ? <Text style={mutedText(colors)}>{source}</Text> : null}
-          </View>
-          {editing || asking || offeredBelow ? null : (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-              {editButton(url, saving || (!trusted && full))}
-              {trusted ? (
-                <Action text="Remove trust" label={`Remove trust for ${url} for ${label}`} disabled={saving} onPress={() => remove(url)} colors={colors} />
-              ) : (
-                <Action
-                  text="Trust" label={`Trust ${url} for ${label}`} disabled={saving || full}
-                  onPress={() => { setEdit(null); setConfirming({ url, replaces: null }); }} colors={colors}
-                />
-              )}
-            </View>
-          )}
-        </View>
-        {editing ? field() : null}
-        {asking && confirming ? confirmation(confirming, false) : null}
-      </View>
-    );
-  };
-  // The one address field: under the saved address being changed, else at the end of the list.
+
+  // The one address field: under the saved address being replaced, else in place of Add gateway.
   const field = () => {
-    const offer = typed === null ? null : offers.find((entry) => sameOffer(entry, { url: typed, replaces })) ?? null;
-    const asking = sameOffer(confirming, offer);
-    const ask = () => { if (offer !== null && !saving) setConfirming(offer); };
+    if (!typing) return null;
+    const asked = typing.asked !== null && typing.asked === typed;
+    const ask = () => { if (typed !== null && !saving) setActive({ ...typing, asked: typed }); };
     return (
       <View style={{ gap: 10 }}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <TextInput
-            // Drawn anew for each edit, so the field takes the focus the pressed Edit gave up.
-            key={edit ? `edit:${edit.from}` : "new"}
-            autoFocus={edit !== null}
+            // Drawn anew for each address, so the field takes the focus the pressed button gave up.
+            key={editing ? `edit:${editing.from}` : "add"}
+            autoFocus
             accessibilityLabel={`Trusted gateway base URL for ${label}`}
-            value={edit ? edit.text : draft}
-            onChangeText={(text) => (edit ? setEdit({ ...edit, text }) : onDraft(() => text))}
+            value={editing ? editing.text : draft}
+            onChangeText={(text) => (editing ? setActive({ ...editing, text }) : onDraft(() => text))}
             // Enter only asks; trusting always takes the confirm button.
             onSubmitEditing={ask}
+            onKeyPress={(event) => { if (event.nativeEvent.key === "Escape" && !saving) cancel(); }}
             editable={!saving}
             placeholder="https://gateway.example"
             placeholderTextColor={colors.foregroundMuted}
@@ -188,34 +210,85 @@ export function GatewaySettings({ hostId, provider, urls, saving, draft, onDraft
               backgroundColor: colors.surface2,
             }}
           />
-          {asking ? null : (
+          {asked ? null : (
             <>
-              {edit ? <Action text="Cancel" disabled={saving} onPress={cancel} colors={colors} /> : null}
+              <Action text="Cancel" disabled={saving} onPress={cancel} colors={colors} />
               <Action
                 text="Trust" label={typed !== null ? `Trust ${typed} for ${label}` : `Trust gateway for ${label}`}
-                disabled={saving || offer === null} onPress={ask} colors={colors}
+                disabled={saving || typed === null} onPress={ask} colors={colors}
               />
             </>
           )}
         </View>
-        {problem ? <Text accessibilityLiveRegion="polite" style={dangerText(colors)}>{problem}</Text> : null}
-        {asking && confirming ? confirmation(confirming, true) : null}
+        {draftState.problem ? <Text accessibilityLiveRegion="polite" style={dangerText(colors)}>{draftState.problem}</Text> : null}
+        {asked && typed !== null ? confirmation(typed, replaces, true) : null}
       </View>
     );
   };
 
-  const divided = suggested !== null || discovery.isPending || discovery.isError;
-  return (
-    <View style={{ gap: 12 }}>
-      {suggested !== null ? address(suggested, "From provider settings")
-        : discovery.isPending ? <Text style={mutedText(colors)}>Checking provider settings…</Text>
-        : discovery.isError ? <Text style={mutedText(colors)}>Couldn't check provider settings. You can still enter an address.</Text>
-        : null}
-      <View style={{ gap: 10, ...(divided ? { paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.border } : {}) }}>
-        {urls.filter((url) => url !== suggested).map((url) => address(url))}
-        {replaces === null ? field() : null}
-        {full && replaces === null ? <Text style={mutedText(colors)}>{`Up to ${MAX_TRUSTED_GATEWAYS} gateways can be trusted. Remove one to add another.`}</Text> : null}
+  const address = (url: string) => {
+    const trusted = urls.includes(url);
+    const menuOpen = active?.kind === "menu" && active.url === url;
+    const asking = active?.kind === "trust" && active.url === url;
+    // While an edit puts this address in place of a saved one, the field alone offers it.
+    const offeredByField = replaces !== null && typed === url;
+    return (
+      <View key={url} style={{ gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 36 }}>
+          <Text selectable style={[bodyText(colors), { flex: 1, minWidth: 0 }]}>{url}</Text>
+          {trusted ? <TrustedMark url={url} colors={colors} /> : asking || offeredByField ? null : (
+            <Action
+              text="Trust" label={`Trust ${url} for ${label}`} disabled={saving || full}
+              onPress={() => setActive({ kind: "trust", url })} colors={colors}
+            />
+          )}
+          <Pressable
+            accessibilityRole="button" accessibilityLabel={`Gateway actions for ${url} for ${label}`}
+            accessibilityState={{ expanded: menuOpen, disabled: saving }} aria-expanded={menuOpen}
+            disabled={saving} hitSlop={4}
+            onPress={() => setActive(menuOpen ? null : { kind: "menu", url })}
+            style={({ pressed }) => iconButton(colors, pressed || menuOpen, saving)}
+          >
+            <Icon name="Ellipsis" size={18} color={colors.foregroundMuted} />
+          </Pressable>
+        </View>
+        {menuOpen ? (
+          // Under its row rather than floating, because the settings card clips what leaves it.
+          <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}>
+            <Action
+              text="Edit" label={`Edit ${url} for ${label}`} disabled={saving || (!trusted && full)}
+              onPress={() => setActive({ kind: "edit", from: url, replaces: trusted, text: url, asked: null })} colors={colors}
+            />
+            {trusted ? (
+              <Action text="Remove trust" label={`Remove trust for ${url} for ${label}`} disabled={saving} onPress={() => remove(url)} colors={colors} />
+            ) : null}
+          </View>
+        ) : null}
+        {asking ? confirmation(url, null, false) : null}
+        {replaces === url ? field() : null}
       </View>
-    </View>
+    );
+  };
+
+  return (
+    <KeyView onKeyDown={onKey} style={{ gap: 14 }}>
+      {configured !== null ? <Section title="Configured endpoints" colors={colors}>{address(configured)}</Section>
+        : discovery.isPending ? <Text style={mutedText(colors)}>Checking provider settings…</Text>
+        : discovery.isError ? <Text style={mutedText(colors)}>Couldn't check provider settings. You can still add a gateway.</Text>
+        : null}
+      {others.length ? <Section title="Other gateways" colors={colors}>{others.map(address)}</Section> : null}
+      {typing && replaces === null ? field() : (
+        <Pressable
+          accessibilityRole="button" accessibilityLabel={`Add gateway for ${label}`} accessibilityState={{ disabled: saving || full }}
+          disabled={saving || full} hitSlop={6}
+          onPress={() => setActive({ kind: "add", asked: null })}
+          style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 6, minHeight: 32, opacity: saving || full ? 0.4 : pressed ? 0.7 : 1 })}
+        >
+          <Icon name="Plus" size={16} color={colors.foreground} />
+          <Text style={bodyText(colors)}>Add gateway</Text>
+        </Pressable>
+      )}
+      {full && replaces === null ? <Text style={mutedText(colors)}>{`Up to ${MAX_TRUSTED_GATEWAYS} gateways can be trusted. Remove one to add another.`}</Text> : null}
+    </KeyView>
   );
 }
