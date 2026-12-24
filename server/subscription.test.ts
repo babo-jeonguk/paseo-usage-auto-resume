@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -8,6 +8,7 @@ import { stalledBody } from "./test-responses";
 import { captureLaunch, captureTokens, routed, routeFingerprint } from "./session-launch";
 import type { TrustedGateways } from "../shared/settings";
 import { createSubscriptionReader } from "./subscription";
+import { nowhere } from "./test-home";
 
 const at = new Date("2026-10-16T10:24:00Z");
 const until = "2026-10-16T14:14:22Z";
@@ -19,7 +20,7 @@ const baseUsage = {
   spend_control: { reached: false },
   rate_limit_reached_type: { type: "workspace_member_credits_depleted" },
 };
-const agent = (provider: string, selectedModel = model) => ({ id: "a", provider, cwd: "/tmp", model: selectedModel }) as PaseoAgent;
+const agent = (provider: string, selectedModel = model) => ({ id: "a", provider, cwd: nowhere, model: selectedModel }) as PaseoAgent;
 const api = (providers: Record<string, unknown> = {}) => ({ config: { get: async () => ({ config: { providers } }) } }) as unknown as Pick<PaseoApi, "config">;
 const response = (data: unknown) => Promise.resolve(new Response(JSON.stringify(data), { status: 200 }));
 
@@ -785,9 +786,12 @@ test("a Claude settings file that sends requests elsewhere overrides a trusted e
   await settings(JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://elsewhere.example" } }));
   assert.equal((await g.check(GATEWAY, openedOn(GATEWAY), trusted)).auth, "api");
   await settings("{");
-  assert.deepEqual(await g.check(GATEWAY, openedOn(GATEWAY), trusted), UNBOUND, "an unreadable file is not a removed trust");
+  assert.equal((await g.check(GATEWAY, openedOn(GATEWAY), trusted)).status, "ready", "Claude passes over a file it cannot parse");
   await settings(JSON.stringify({ env: { ANTHROPIC_BASE_URL: GATEWAY } }));
   assert.equal((await g.check(GATEWAY, openedOn(GATEWAY), trusted)).status, "ready");
+  await rm(join(g.home, "settings.json"));
+  await mkdir(join(g.home, "settings.json"));
+  assert.deepEqual(await g.check(GATEWAY, openedOn(GATEWAY), trusted), UNBOUND, "an unreadable file is not a removed trust");
 });
 
 /** What Codex's app-server reports for a custom model provider at `base_url`. */
@@ -888,6 +892,18 @@ test("a gateway only Claude's settings files name is not taken for a login by a 
   assert.deepEqual([check.auth, check.identity], ["unknown", undefined]);
   assert.equal((await g.check(undefined, openedOn(null), trust("claude", "claude", "https://other.example"), "usage", { ANTHROPIC_AUTH_TOKEN: "" })).auth, "api");
   assert.equal(g.probes(), 0);
+});
+
+test("a gateway only Claude's settings files name is API billing until it is trusted, even when the opening was missed", async (t) => {
+  const g = await claudeGateway(t);
+  const check = (launch: ReturnType<typeof captureLaunch> | undefined) => g.check(undefined, launch, undefined, "usage", { ANTHROPIC_AUTH_TOKEN: "" });
+  await writeFile(join(g.home, "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: GATEWAY } }));
+  for (const launch of [undefined, openedOn(null), openedOn(GATEWAY)]) assert.deepEqual(await check(launch), { auth: "api", status: "unknown" });
+  assert.equal(g.probes(), 0);
+  // A file Claude itself passes over leaves an ordinary login to its own check.
+  await writeFile(join(g.home, "settings.json"), "");
+  await check(undefined);
+  assert.equal(g.probes(), 1);
 });
 
 test("a base URL set for Codex's built-in provider is never a native login, nor a gateway", async () => {

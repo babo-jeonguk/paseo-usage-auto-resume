@@ -13,6 +13,7 @@ import { createSubscriptionReader } from "./subscription";
 import { createClaudeCredentialReader } from "./claude-credentials";
 import type { UsageSource } from "../shared/settings";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
+import { nowhere } from "./test-home";
 
 const START = "2026-10-18T00:00:00.000Z";
 const SESSION = "2026-10-18T05:00:00.000Z";
@@ -309,7 +310,7 @@ for (const [source, keys] of API_ROUTES) for (const key of keys) {
     const fail = async (): Promise<never> => { throw new Error("probe must not run"); };
     const read = createSubscriptionReader({ run: fail, codex: fail, fetch: fail });
     const api = { config: { get: async () => ({ config: { providers: {} } }) } } as unknown as ResumerApi;
-    const check = await read(api, { provider: source, cwd: "/tmp" } as PaseoAgent, source, new Date(START), captureLaunch({ env: { [key]: "fixture" } }));
+    const check = await read(api, { provider: source, cwd: nowhere } as PaseoAgent, source, new Date(START), captureLaunch({ env: { [key]: "fixture" } }));
     assert.deepEqual(check, { auth: "api", status: "unknown" });
   });
 }
