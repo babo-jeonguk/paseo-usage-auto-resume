@@ -2,7 +2,7 @@ import { subscriptionModel, titleOf, type AgentTimelineEntry, type AgentTimeline
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { API_ROUTE, canceled, NEW_MESSAGE, turnAction } from "./decisions";
-import { pinned, scanWaits, type Pin, type Plan, type Retire } from "./reservation";
+import { pinned, planFor, scanWaits, type Pin, type Plan, type Retire } from "./reservation";
 import { createReservationDelivery } from "./reservation-delivery";
 import { createSettingsRetirement } from "./settings-retirement";
 import { createStoredReservations } from "./stored-reservations";
@@ -20,7 +20,7 @@ import { readCodexConfig } from "./codex-usage";
 import type { GatewayContext } from "./native-check";
 import { openedClaudeRoute, openedCodexRoute, type CodexConfigReader } from "./trusted-gateway";
 import { routeUrl, UNREAD_ROUTE } from "./session-launch";
-import { onGateway, planFor, unknownCheck } from "./quota";
+import { onGateway, unknownCheck } from "./quota";
 import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";

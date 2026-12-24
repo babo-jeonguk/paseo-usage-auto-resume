@@ -232,8 +232,10 @@ test("a prompt the timeline recorded after the stop cancels only a continue usag
   const newer = await world(t, job(), { tail: prompt(NEWER) });
   assert.deepEqual(await newer.attempt("auto"), { result: "canceled", reason: "new_message" });
   assert.deepEqual(newer.trace, ["provider", "cli", "agent", "usage", "tail", "jobs", "history"]);
-  const older = await world(t, job(), { tail: prompt(BASE) });
-  assert.deepEqual(await older.attempt("auto"), { result: "sent" });
+  for (const at of [BASE, STOPPED]) {
+    const older = await world(t, job(), { tail: prompt(at) });
+    assert.deepEqual(await older.attempt("auto"), { result: "sent" }, at);
+  }
   const unreadable = await world(t, job(), { tail: () => Promise.reject(new Error("no timeline")) });
   assert.deepEqual(await unreadable.attempt("auto"), { result: "sent" });
 });
