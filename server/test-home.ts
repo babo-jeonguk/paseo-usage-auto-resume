@@ -1,10 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MANAGED_SETTINGS } from "./trusted-gateway";
 
 // Loaded before every test file, so none depends on the logins, settings files or gateways of the
-// machine running it. The folder is never created; a test that needs one names its own.
-const nowhere = join(tmpdir(), "usage-auto-resume-no-home");
+// machine running it.
+
+/** A home or project folder that exists on no machine; a test that needs a real one makes its own. */
+export const nowhere = join(tmpdir(), `usage-auto-resume-${randomUUID()}`);
 process.env.CLAUDE_CONFIG_DIR = nowhere;
 process.env.CODEX_HOME = nowhere;
 for (const platform of ["linux", "darwin", "win32"] as const) MANAGED_SETTINGS[platform] = join(nowhere, "managed-settings.json");

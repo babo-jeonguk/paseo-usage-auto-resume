@@ -8,6 +8,7 @@ import { stalledBody } from "./test-responses";
 import { captureLaunch, captureTokens, routed, routeFingerprint } from "./session-launch";
 import type { TrustedGateways } from "../shared/settings";
 import { createSubscriptionReader } from "./subscription";
+import { nowhere } from "./test-home";
 
 const at = new Date("2026-10-16T10:24:00Z");
 const until = "2026-10-16T14:14:22Z";
@@ -19,7 +20,7 @@ const baseUsage = {
   spend_control: { reached: false },
   rate_limit_reached_type: { type: "workspace_member_credits_depleted" },
 };
-const agent = (provider: string, selectedModel = model) => ({ id: "a", provider, cwd: "/repo", model: selectedModel }) as PaseoAgent;
+const agent = (provider: string, selectedModel = model) => ({ id: "a", provider, cwd: nowhere, model: selectedModel }) as PaseoAgent;
 const api = (providers: Record<string, unknown> = {}) => ({ config: { get: async () => ({ config: { providers } }) } }) as unknown as Pick<PaseoApi, "config">;
 const response = (data: unknown) => Promise.resolve(new Response(JSON.stringify(data), { status: 200 }));
 
