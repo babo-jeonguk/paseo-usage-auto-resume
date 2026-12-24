@@ -1,0 +1,107 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
+import type { PluginHookEvents } from "@getpaseo/plugin/server";
+import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings } from "../shared/settings";
+import type { AccountRequest } from "./account-request";
+import { createHistoryStore } from "./history";
+import { createPaseoBinder } from "./paseo-adapter";
+import type { ResumeJob } from "./reservation-row";
+import { createResumer } from "./resumer";
+import { createJobStore } from "./store";
+import { createSubscriptionReader } from "./subscription";
+import { rawPaseo } from "./test-paseo";
+
+// The whole plugin core on a fake Paseo, for the tests of whole flows: real stores in a folder of
+// their own, the real account checks on fake CLIs and endpoints, and one trace of all it asks for.
+
+export const NOW = new Date("2026-10-06T03:00:00.000Z");
+export const PROMPTED = "2026-10-06T02:00:00.000Z", STOPPED = "2026-10-06T02:30:00.000Z";
+
+/** What stands around the core. A test may change any of it while a flow runs. */
+export interface World {
+  /** Agents by ID, in the order Paseo lists them. */
+  agents: Record<string, Record<string, unknown>>;
+  timelines: Record<string, AgentTimelineItem[]>;
+  /** Paseo's configuration of each provider. */
+  providers: Record<string, Record<string, unknown>>;
+  /** Null while they cannot be read. */
+  settings: ProviderSettings | null;
+  resume: ResumeSettings;
+  /** The configuration Codex reports for itself. */
+  codexConfig: Record<string, unknown>;
+  /** Whether Codex reports its status; Claude never does. */
+  codexAnswers: boolean;
+  /** What codex-lb answers for its pooled usage. */
+  usage: () => unknown;
+  /** Awaited at each step of the trace, before the step has its answer. */
+  during: (step: string) => unknown;
+}
+
+export async function world(t: TestContext, given: Partial<World> & { rows?: ResumeJob[] } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "usage-auto-resume-flows-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.mock.method(console, "log", () => {});
+  const errors: string[] = [];
+  t.mock.method(console, "error", (...line: unknown[]) => { errors.push(line.join(" ")); });
+  const now: World = {
+    agents: { a1: { provider: "codex" } }, timelines: {}, providers: {}, settings: DEFAULT_PROVIDER_SETTINGS, resume: DEFAULT_RESUME_SETTINGS,
+    codexConfig: { model_provider: "openai" }, codexAnswers: false, usage: () => ({}), during: () => {}, ...given,
+  };
+  const trace: string[] = [];
+  const step = async (name: string) => { trace.push(name); await now.during(name); };
+  const snapshot = (id: string) => ({
+    id, status: "idle", title: null, workspaceId: "w1", updatedAt: STOPPED, lastUserMessageAt: PROMPTED, activeTurn: null,
+    pendingPermissions: [], attentionReason: null, archivedAt: null, labels: {}, ...now.agents[id],
+  });
+  const bind = createPaseoBinder();
+  /** Paseo as one hook or request got it; `name` starts each of its steps. */
+  const host = (name = "") => bind(rawPaseo({
+    list: () => ({ entries: Object.keys(now.agents).map((id) => ({ agent: snapshot(id), project: null })) }),
+    agent: (id) => (now.agents[id as string] ? { agent: snapshot(id as string), project: null } : null),
+    tail: (id) => ({ error: null, entries: (now.timelines[id as string] ?? []).map((item, seqStart) => ({ item, seqStart, timestamp: PROMPTED })) }),
+    workspace: () => { throw new Error("workspace is busy"); },
+    config: () => ({ config: { providers: now.providers } }),
+    providers: () => ({ entries: [] }),
+  }, (request, args) => { trace.push([name + request, ...(request.startsWith("send ") ? args.slice(1) : args).map((arg) => JSON.stringify(arg))].join(" ")); }));
+  const files = createJobStore(join(dir, "jobs.json"));
+  const save = async (rows: ResumeJob[] = []) => { for (const row of rows) await files.update(row.agentId, () => row); };
+  await save(given.rows);
+  const asked: AccountRequest[] = [];
+  const launched: Array<{ cwd: string; env: NodeJS.ProcessEnv }> = [];
+  const read = createSubscriptionReader({
+    codex: async (_command, _args, options) => {
+      launched.push(options);
+      await step("account");
+      if (!now.codexAnswers) throw new Error("not signed in");
+      return { account: {}, config: { config: now.codexConfig }, authStatus: {} };
+    },
+    run: async () => { await step("account"); throw new Error("not signed in"); },
+    fetch: async (url) => { await step(`usage ${String(url)}`); return new Response(JSON.stringify(now.usage())); },
+  });
+  const history = createHistoryStore({ path: join(dir, "history.json"), now: () => NOW, onChange: () => { trace.push("history"); } });
+  const resumer = createResumer({
+    now: () => NOW, random: () => 0.5, history,
+    store: {
+      ...files,
+      list: () => { trace.push("rows"); return files.list(); },
+      update: async (agentId, change) => { await step(`write ${agentId}`); return files.update(agentId, change); },
+    },
+    readSettings: async () => { await step("settings"); return now.settings; },
+    readResumeSettings: async () => { await step("resume settings"); return now.resume; },
+    readSubscription: (request) => { asked.push(request); return read(request); },
+    readCodexConfig: async () => { await step("codex config"); return { config: now.codexConfig }; },
+  });
+  return {
+    now, trace, errors, asked, launched, snapshot, resumer, host, save, rows: () => files.list(), clear: () => { trace.length = 0; },
+    results: async () => (await history.list()).map((entry) => [entry.outcome, entry.reason].filter(Boolean).join("/")),
+  };
+}
+export type Flow = Awaited<ReturnType<typeof world>>;
+
+export const ended = (id: string, provider: string, outcome: PluginHookEvents["agent.turn.after"]["outcome"]) => ({
+  agent: { id, workspaceId: "w1", parentAgentId: null, provider, cwd: "/repo", title: null, metadata: {}, background: false }, turnId: null, outcome,
+}) as unknown as PluginHookEvents["agent.turn.after"];
+export const failed = (message: string) => ({ kind: "failed", error: { message } }) as const;

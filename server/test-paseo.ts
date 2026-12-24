@@ -1,4 +1,5 @@
 import type { AgentRead, Paseo } from "./paseo";
+import type { RawPaseo } from "./paseo-adapter";
 import type { PaseoAgent } from "./paseo-types";
 
 /** What a script gives for one call; for an agent read also the agent itself, or null for one that is gone. */
@@ -41,4 +42,64 @@ export function scriptedPaseo(script: PaseoScript, note: (call: string, agentId?
     labels: operation("labels", "labels"),
     sendContinue: operation("sendContinue", "send"),
   };
+}
+
+/** What Paseo's plugin API answers to each request, asked for with the ID and the arguments it got; none answers undefined. */
+export type RawAnswers = Partial<Record<"list" | "agent" | "tail" | "send" | "workspace" | "config" | "providers", (...args: unknown[]) => unknown>>;
+
+/** Answers and notes every request to the fake API, as it starts. */
+class Requests {
+  constructor(readonly answers: RawAnswers, readonly note: (request: string, args: unknown[]) => void) {}
+  async ask(kind: keyof RawAnswers, id: string | null, ...args: unknown[]): Promise<unknown> {
+    this.note(id === null ? kind : `${kind} ${id}`, args);
+    return this.answers[kind]?.(...(id === null ? [] : [id]), ...args);
+  }
+}
+class Timeline {
+  #requests; #id;
+  constructor(requests: Requests, id: string) { this.#requests = requests; this.#id = id; }
+  refetch(query: unknown) { return this.#requests.ask("tail", this.#id, query); }
+}
+class AgentHandle {
+  #requests; #id;
+  constructor(requests: Requests, id: string) { this.#requests = requests; this.#id = id; }
+  get timeline() { return new Timeline(this.#requests, this.#id); }
+  refresh() { return this.#requests.ask("agent", this.#id); }
+  send(...args: unknown[]) { return this.#requests.ask("send", this.#id, ...args); }
+}
+class Agents {
+  #requests;
+  constructor(requests: Requests) { this.#requests = requests; }
+  list(query: unknown) { return this.#requests.ask("list", null, query); }
+  ref(id: string) { return new AgentHandle(this.#requests, id); }
+}
+class WorkspaceHandle {
+  #requests; #id;
+  constructor(requests: Requests, id: string) { this.#requests = requests; this.#id = id; }
+  refresh() { return this.#requests.ask("workspace", this.#id); }
+}
+class Workspaces {
+  #requests;
+  constructor(requests: Requests) { this.#requests = requests; }
+  ref(id: string) { return new WorkspaceHandle(this.#requests, id); }
+}
+class Config {
+  #requests;
+  constructor(requests: Requests) { this.#requests = requests; }
+  get() { return this.#requests.ask("config", null); }
+}
+class Providers {
+  #requests;
+  constructor(requests: Requests) { this.#requests = requests; }
+  snapshot() { return this.#requests.ask("providers", null); }
+}
+
+/**
+ * Paseo's plugin API for the tests of the adapter and of whole flows, with `note` for each request.
+ * Its methods reach the answers only through a private field of the object they are on, so any of
+ * them, one that hands out another object included, throws when it is called off that object.
+ */
+export function rawPaseo(answers: RawAnswers, note: (request: string, args: unknown[]) => void = () => {}): RawPaseo {
+  const requests = new Requests(answers, note);
+  return { agents: new Agents(requests), workspaces: new Workspaces(requests), config: new Config(requests), providers: new Providers(requests) } as unknown as RawPaseo;
 }
