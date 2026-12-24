@@ -1,11 +1,10 @@
-import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
-import { discoverGatewayRpc, type DiscoveredProvider } from "../shared/rpc";
-import { MAX_TRUSTED_GATEWAYS, normalizeGatewayUrl, type TrustedGatewayCli } from "../shared/settings";
+import { MAX_TRUSTED_GATEWAYS, normalizeGatewayUrl } from "../shared/settings";
 import { filled, outlined } from "./button-styles";
+import type { GatewayDiscovery, GatewayProvider } from "./gateway-discovery";
 import { gatewayDraft, gatewayLimitReached } from "./settings-values";
 import { accentText, bodyText, dangerText, inputText, mutedText } from "./text-styles";
 
@@ -121,9 +120,9 @@ type Active =
  * other saved ones. Trusting any takes a second, separate press under that address. It is mounted per
  * host, provider and CLI, and closing the row drops everything unfinished but the new address typed.
  */
-export function GatewaySettings({ hostId, provider, urls, saving, draft, onDraft, onSave, colors }: {
-  hostId: string;
-  provider: Pick<DiscoveredProvider, "id" | "label"> & { cli: TrustedGatewayCli };
+export function GatewaySettings({ provider, discovery, urls, saving, draft, onDraft, onSave, colors }: {
+  provider: Pick<GatewayProvider, "label">;
+  discovery: GatewayDiscovery;
   /** The saved trusted addresses. */
   urls: readonly string[];
   saving: boolean;
@@ -133,16 +132,8 @@ export function GatewaySettings({ hostId, provider, urls, saving, draft, onDraft
   onSave(urls: string[], message: string): Promise<boolean>;
   colors: Colors;
 }) {
-  const { id, cli, label } = provider;
-  const discover = useRpc(discoverGatewayRpc);
-  // Asked once per opening and forgotten on closing, so an earlier answer is never offered again.
-  const discovery = useQuery({
-    queryKey: ["usage-auto-resume", "gateway", hostId, id, cli],
-    queryFn: async () => (await discover({ id, cli })).url,
-    staleTime: Infinity,
-    gcTime: 0,
-  });
-  const configured = discovery.data ?? null;
+  const { label } = provider;
+  const configured = discovery.url;
   const others = urls.filter((url) => url !== configured);
   const full = gatewayLimitReached(urls);
 
@@ -296,8 +287,8 @@ export function GatewaySettings({ hostId, provider, urls, saving, draft, onDraft
   return (
     <KeyView onKeyDown={onKey} style={{ gap: 14 }}>
       {configured !== null ? <Section title="Configured endpoints" colors={colors}>{address(configured)}</Section>
-        : discovery.isPending ? <Text style={mutedText(colors)}>Checking provider settings…</Text>
-        : discovery.isError ? <Text style={mutedText(colors)}>Couldn't check provider settings. You can still add a gateway.</Text>
+        : discovery.status === "pending" ? <Text style={mutedText(colors)}>Checking provider settings…</Text>
+        : discovery.status === "failed" ? <Text style={mutedText(colors)}>Couldn't check provider settings. You can still add a gateway.</Text>
         : null}
       {others.length ? <Section title="Other gateways" colors={colors}>{others.map(address)}</Section> : null}
       {typing && replaces === null ? field() : (
