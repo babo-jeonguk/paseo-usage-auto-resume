@@ -1,32 +1,15 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { PaseoApi } from "./paseo-types";
-import { accountDirectoryOverride, cliFor, providerLaunch, type DaemonConfig } from "./provider-config";
+import type { DaemonConfig, Paseo } from "./paseo";
+import { accountDirectoryOverride, cliFor, providerLaunch } from "./provider-config";
 import type { DiscoveredProvider } from "../shared/rpc";
 import { GATEWAY_URL_MAX_CHARS, normalizeGatewayUrl, type TrustedGatewayCli, type UsageSource } from "../shared/settings";
 import { readCodexConfig } from "./codex-usage";
 import { throwIfConnectionClosed } from "./connection";
 import { claudeBaseUrl, codexBaseUrl, type CodexConfigReader } from "./trusted-gateway";
 
-type ProvidersApi = Pick<PaseoApi, "config" | "providers">;
-
-/** Each provider's current name in Paseo, from its provider snapshot alone: no account or usage probe. */
-export async function providerLabels(api: Pick<PaseoApi, "providers">): Promise<Map<string, string>> {
-  let entries: Array<{ provider: string; label?: string | null }>;
-  try {
-    ({ entries } = await api.providers.snapshot());
-  } catch (error) {
-    // A snapshot this daemon cannot give falls back to built-in names; a closed connection
-    // would misname every row, so the caller's read stops.
-    throwIfConnectionClosed(error);
-    entries = [];
-  }
-  return new Map(entries.flatMap((entry) => {
-    const label = entry.label?.trim();
-    return label ? [[entry.provider, label] as const] : [];
-  }));
-}
+type ProvidersPaseo = Pick<Paseo, "configuration" | "providers">;
 
 async function readJson(path: string): Promise<unknown> {
   try {
@@ -90,8 +73,8 @@ async function providerEmail(config: DaemonConfig, provider: string, source: Usa
 }
 
 /** Every provider the daemon knows that runs Claude, Codex, Antigravity, or OpenCode, with the account it signs in as. */
-export async function discoverProviders(api: ProvidersApi): Promise<DiscoveredProvider[]> {
-  const [{ entries }, { config }] = await Promise.all([api.providers.snapshot(), api.config.get()]);
+export async function discoverProviders(paseo: ProvidersPaseo): Promise<DiscoveredProvider[]> {
+  const [{ entries }, { config }] = await Promise.all([paseo.providers(), paseo.configuration()]);
   const found = entries.flatMap((entry) => {
     const cli = cliFor(config, entry.provider);
     return cli ? [{ entry, cli }] : [];
@@ -116,12 +99,12 @@ const SUGGESTED_PATHS = ["/", "/v1", "/backend-api/codex"];
  * read: nothing is saved, and neither the gateway nor an account is contacted.
  */
 export async function discoverGateway(
-  api: ProvidersApi,
+  paseo: ProvidersPaseo,
   { id, cli }: { id: string; cli: TrustedGatewayCli },
   readCodex: CodexConfigReader = readCodexConfig,
 ): Promise<{ url: string | null }> {
   try {
-    const [{ entries }, { config }] = await Promise.all([api.providers.snapshot(), api.config.get()]);
+    const [{ entries }, { config }] = await Promise.all([paseo.providers(), paseo.configuration()]);
     if (!entries.some((entry) => entry.provider === id) || cliFor(config, id) !== cli) return { url: null };
     const launch = providerLaunch(config, id);
     const env: NodeJS.ProcessEnv = { ...process.env, ...launch.env };

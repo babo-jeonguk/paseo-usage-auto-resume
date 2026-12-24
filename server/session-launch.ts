@@ -38,8 +38,6 @@ export const StoredLaunchSchema = z.object({
   cli: z.enum(USAGE_SOURCES).optional().catch(undefined),
 });
 export type LaunchContext = z.infer<typeof StoredLaunchSchema>;
-/** A launch as one check takes it. `uncertain`: which route the session runs on is unknown to that check; it is never saved. */
-export type CheckedLaunch = LaunchContext & { uncertain?: true };
 /** Automation token values a session opened with, kept in memory only. */
 export type LaunchTokens = Readonly<Record<string, string>>;
 

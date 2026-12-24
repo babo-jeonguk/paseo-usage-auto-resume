@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { accountDirectoryOverride, cliFor, providerLaunch, type DaemonConfig } from "./provider-config";
+import type { DaemonConfig } from "./paseo";
+import { accountDirectoryOverride, cliFor, providerLaunch } from "./provider-config";
 
 // What a configured provider takes from the providers it extends.
 

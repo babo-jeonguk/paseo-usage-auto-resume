@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { PaseoAgent, PaseoApi } from "../server/paseo-types";
+import type { PaseoAgent } from "../server/paseo-types";
 import { createSubscriptionReader } from "../server/subscription";
 import { createClaudeCredentialReader } from "../server/claude-credentials";
 import { cliFor, providerLaunch } from "../server/provider-config";
@@ -16,21 +16,21 @@ async function main() {
   const configFile = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "config.json");
   const saved = JSON.parse(await readFile(configFile, "utf8"));
   const providers = saved.agents?.providers ?? saved.providers ?? {};
-  const api = { config: { get: async () => ({ config: { providers } }) } } as unknown as Pick<PaseoApi, "config">;
+  const paseo = { configuration: async () => ({ config: { providers } }) };
   const exec = promisify(execFile);
   const results: unknown[] = [];
   let verificationFailed = false;
   const selected = process.argv.find((arg) => arg.startsWith("--provider="))?.slice("--provider=".length);
   for (const provider of [...new Set(["codex", "claude", "antigravity", ...Object.keys(providers)])]) {
     if (selected && provider !== selected) continue;
-    const source = cliFor((await api.config.get()).config, provider);
+    const source = cliFor((await paseo.configuration()).config, provider);
     if (!source) continue;
     const requests: Array<{ endpoint: string; status?: number; failed?: boolean }> = [];
     let nativeStatus: Record<string, unknown> | undefined;
     let observedPlan: string | undefined;
     let credentialState: string | undefined;
     if (source === "claude") {
-      const env = { ...process.env, ...providerLaunch((await api.config.get()).config, provider).env };
+      const env = { ...process.env, ...providerLaunch((await paseo.configuration()).config, provider).env };
       try {
         const oauth = await createClaudeCredentialReader()(env);
         credentialState = !oauth?.accessToken ? "missing-token" : typeof oauth.expiresAt !== "number" ? "missing-expiry"
@@ -65,7 +65,7 @@ async function main() {
       },
     });
     const model = source === "codex" ? "gpt-6-astra" : source === "claude" ? "claude-opus-4-6" : "gemini-pro";
-    const check = await read(api, { id: "read-only-verification", provider, cwd: process.cwd(), model } as PaseoAgent, source, new Date());
+    const check = await read({ paseo, agent: { id: "read-only-verification", provider, cwd: process.cwd(), model } as PaseoAgent, source, at: new Date() });
     if (process.argv.includes("--expect-verified") && (!check.identity || check.auth !== "subscription" || check.status === "unknown")) verificationFailed = true;
     results.push({ provider, source, model, auth: check.auth, status: check.status,
       identityVerified: !!check.identity, windows: check.windows, nativeStatus, observedPlan, credentialState, requests,

@@ -6,7 +6,9 @@ import { afterEach, beforeEach, mock, test } from "node:test";
 import type { PaseoAgent } from "@getpaseo/client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { PluginHookEvents, PluginTurnOutcome } from "@getpaseo/plugin/server";
-import { createResumer, type ResumerApi } from "./resumer";
+import type { Paseo } from "./paseo";
+import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
+import { createResumer } from "./resumer";
 import { createJobStore, type JobStore } from "./store";
 import { pinOf } from "./test-pins";
 import { createHistoryStore, type HistoryStore } from "./history";
@@ -14,7 +16,8 @@ import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettin
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { continuePrompt } from "./continue-prompt";
 import { discoverProviders } from "./providers";
-import { createSubscriptionReader, type SubscriptionReader } from "./subscription";
+import type { SubscriptionReader } from "./account-request";
+import { createSubscriptionReader } from "./subscription";
 import { unknownCheck, type SubscriptionCheck } from "./quota";
 
 const START = new Date("2026-10-06T03:00:00.000Z");
@@ -124,9 +127,8 @@ interface FakeOptions {
 }
 
 /** The account discovery shows for one provider. */
-async function signedInAs(api: ResumerApi, provider: string): Promise<string | null> {
-  const providers = { snapshot: async () => ({ entries: [{ provider }] }) } as unknown as Parameters<typeof discoverProviders>[0]["providers"];
-  return (await discoverProviders({ config: api.config, providers }))[0]?.account ?? null;
+async function signedInAs(raw: RawPaseo, provider: string): Promise<string | null> {
+  return (await discoverProviders({ configuration: () => raw.config.get(), providers: async () => ({ entries: [{ provider }] }) }))[0]?.account ?? null;
 }
 
 /** Daemon stand-in: agent snapshots by ID, recorded sends, and no way to create agents. */
@@ -149,7 +151,7 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
       activeTurn: null,
       ...agent,
     }) as PaseoAgent;
-  const api = {
+  const raw = {
     agents: {
       list: async (query: { filter?: { statuses?: string[]; includeBackground?: boolean } }) => {
         listCalls.push(query);
@@ -239,22 +241,22 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
         };
       },
     },
-  } as unknown as ResumerApi;
-  const readSubscription: SubscriptionReader = options.readSubscription ?? (async (_api, agent, source, _at, _launch, mode) => {
+  } as unknown as RawPaseo;
+  const readSubscription: SubscriptionReader = options.readSubscription ?? (async ({ agent, source, mode }) => {
     // Antigravity has no account or quota probe; non-API routes follow the limit notice.
     if (source === "antigravity") return { auth: "subscription", status: "ready" };
-    const email = await signedInAs(api, agent.provider);
+    const email = await signedInAs(raw, agent.provider);
     if (!email) return unknownCheck();
     const identity = `${source}:${email}`;
     if (mode === "identity") return { auth: "subscription", status: "unknown", identity };
     if (options.usage === undefined && !options.duringListUsage) return { auth: "subscription", status: "ready", identity };
-    const result = await api.providers.listUsage();
+    const result = await raw.providers.listUsage();
     const entry = result.providers.find((e) => e.providerId === source && e.displayName.toLowerCase().endsWith(` (${email.toLowerCase()})`));
     if (!entry || entry.status !== "available" || !entry.windows.length) return { auth: "subscription", status: "unknown", identity };
     const windows = entry.windows.map((w) => ({ id: w.id, usedPct: w.usedPct ?? 100 - (w.remainingPct ?? 0), resetAt: w.resetsAt ?? null }));
     return { auth: "subscription", status: windows.some((w) => w.usedPct >= 100) ? "limited" : "ready", identity, windows };
   });
-  return { api, sent, sendOptions, listCalls, timelineReads, readSubscription, usageReads: () => usageReads, workspaceReads: () => workspaceReads };
+  return { raw, api: createPaseoBinder()(raw), sent, sendOptions, listCalls, timelineReads, readSubscription, usageReads: () => usageReads, workspaceReads: () => workspaceReads };
 }
 
 /** A turn end as Paseo sends it; `timeline` is what the agent's timeline then reads. */
@@ -274,9 +276,9 @@ function turnEnded(
 }
 
 /** Replaces the agents' send; `send` gets the original, to wait before it or not call it at all. */
-function overrideSend(api: ResumerApi, send: (text: string, original: (text: string) => Promise<unknown>) => Promise<unknown>) {
-  const originalRef = api.agents.ref;
-  api.agents.ref = (id) => {
+function overrideSend(raw: RawPaseo, send: (text: string, original: (text: string) => Promise<unknown>) => Promise<unknown>) {
+  const originalRef = raw.agents.ref;
+  raw.agents.ref = (id) => {
     const handle = originalRef(id);
     const original = handle.send;
     return Object.assign(handle, { send: (text: string) => send(text, original) });
@@ -1421,8 +1423,8 @@ test("a stop that finds API billing keeps the session it checked, so a later sto
   // first stop finds API billing, and its next stop must find the same route.
   const launches: Array<Record<string, boolean> | undefined> = [];
   const { api, resumer } = await setup({ m1: { provider: "claude" } }, {
-    readSubscription: async (_api, _agent, _source, _at, launch) => {
-      launches.push(launch?.authEnv);
+    readSubscription: async ({ session }) => {
+      launches.push(session?.launch?.authEnv);
       return { auth: "api", status: "unknown" };
     },
   });
@@ -1453,8 +1455,8 @@ test("an account check never uses the session or saved launch of a provider the 
   // profile has its own CODEX_HOME.
   const launches: Array<string | undefined> = [];
   const { api, resumer } = await setup({ a1: { provider: "codex-reserve" } }, {
-    readSubscription: async (_api, _agent, _source, _at, launch) => {
-      launches.push(launch?.env.CODEX_HOME);
+    readSubscription: async ({ session }) => {
+      launches.push(session?.launch?.env.CODEX_HOME);
       return { auth: "subscription", status: "unknown", identity: "codex:reserve@example.com" };
     },
   });
@@ -1474,8 +1476,8 @@ test("a stop that finds API billing keeps the session the agent opened on the pr
   const launches: Array<string | undefined> = [];
   let route: "api" | "subscription" = "api";
   const { api, resumer, agents } = await setup({ a1: { provider: "codex" } }, {
-    readSubscription: async (_api, agent, _source, _at, launch) => {
-      if (agent.provider === "codex-reserve") launches.push(launch?.env.CODEX_HOME);
+    readSubscription: async ({ agent, session }) => {
+      if (agent.provider === "codex-reserve") launches.push(session?.launch?.env.CODEX_HOME);
       return route === "api" ? { auth: "api", status: "unknown" } : { auth: "subscription", status: "unknown", identity: "codex:reserve@example.com" };
     },
   });
@@ -1652,12 +1654,12 @@ test("a retry still waiting that is planned onto a stated reset starts its retri
 });
 
 test("a finished turn clears the reservation even when the agent cannot be read, and leaves a continue being sent", async () => {
-  const { api, resumer } = await setup({ a1: { provider: "codex" }, a2: { provider: "codex" } });
+  const { raw, api, resumer } = await setup({ a1: { provider: "codex" }, a2: { provider: "codex" } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
-  const ref = api.agents.ref;
-  api.agents.ref = (id) => Object.assign(ref(id), { refresh: async () => { throw new Error("daemon busy"); } });
+  const ref = raw.agents.ref;
+  raw.agents.ref = (id) => Object.assign(ref(id), { refresh: async () => { throw new Error("daemon busy"); } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", { kind: "completed" }), api);
-  api.agents.ref = ref;
+  raw.agents.ref = ref;
   assert.deepEqual(await recorded(), ["a1 canceled/turn_finished"]);
 
   await resumer.onTurnEnded(turnEnded("a2", "codex", failed(CODEX_LIMIT)), api);
@@ -1684,13 +1686,13 @@ test("the same stated reset under another account cancels a pending reservation"
 test("a turn event acts on the reservation it read, even moved, and not on one that replaced it", async () => {
   for (const [meanwhile, kept] of [["moved", false], ["replaced", true]] as const) {
     clock = START;
-    const { api, resumer } = await setup({ a1: { provider: "codex" } });
+    const { raw, api, resumer } = await setup({ a1: { provider: "codex" } });
     const earlier = (await recorded()).length;
     await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
     // While the finished turn's handler reads the agent, the tick postpones the reservation, or
     // a later stop replaces it.
-    const ref = api.agents.ref;
-    api.agents.ref = (id) => {
+    const ref = raw.agents.ref;
+    raw.agents.ref = (id) => {
       const handle = ref(id);
       const refresh = handle.refresh;
       return Object.assign(handle, {
@@ -1701,7 +1703,7 @@ test("a turn event acts on the reservation it read, even moved, and not on one t
       });
     };
     await resumer.onTurnEnded(turnEnded("a1", "codex", { kind: "completed" }), api);
-    api.agents.ref = ref;
+    raw.agents.ref = ref;
     assert.equal((await store.list()).length, kept ? 1 : 0, meanwhile);
     assert.deepEqual((await recorded()).slice(earlier), kept ? [] : ["a1 canceled/turn_finished"], meanwhile);
     await store.update("a1", () => null);
@@ -1709,12 +1711,12 @@ test("a turn event acts on the reservation it read, even moved, and not on one t
 });
 
 test("a new message still cancels at a limit when the reservation changed while the agent was read", async () => {
-  const { api, resumer, agents } = await setup({ a1: { provider: "codex" } });
+  const { raw, api, resumer, agents } = await setup({ a1: { provider: "codex" } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   await resumer.setNote("a1", await pinOf(store, "a1"), "For the earlier request.");
   agents.set("a1", { provider: "codex", lastUserMessageAt: "2026-10-06T03:30:00.000Z" });
-  const ref = api.agents.ref;
-  api.agents.ref = (id) => {
+  const ref = raw.agents.ref;
+  raw.agents.ref = (id) => {
     const handle = ref(id);
     const refresh = handle.refresh;
     return Object.assign(handle, {
@@ -1725,7 +1727,7 @@ test("a new message still cancels at a limit when the reservation changed while 
     });
   };
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
-  api.agents.ref = ref;
+  raw.agents.ref = ref;
   const [job] = await store.list();
   assert.deepEqual([job?.baseline, job?.note, job?.userChosenTime], ["2026-10-06T03:30:00.000Z", undefined, undefined]);
   assert.deepEqual(await recorded(), ["a1 canceled/new_message"]);
@@ -2052,12 +2054,12 @@ test("startup scan schedules a Codex agent that hit its limit before the plugin 
 test("startup scan keeps the message time an agent was listed with, even if its listing changes later", async () => {
   const seen = "2026-10-06T02:00:00.000Z", later = "2026-10-06T02:59:00.000Z";
   let listed: PaseoAgent | undefined;
-  const { api, agents, resumer } = await setup({}, {
+  const { raw, api, agents, resumer } = await setup({}, {
     duringAgentRefresh: async () => { if (listed) listed.lastUserMessageAt = later; },
   });
   agents.set("c1", { provider: "codex", status: "error", lastError: CODEX_LIMIT, lastUserMessageAt: seen });
-  const list = api.agents.list;
-  Object.assign(api.agents, {
+  const list = raw.agents.list;
+  Object.assign(raw.agents, {
     list: async (query: Parameters<typeof list>[0]) => {
       const page = await list(query);
       listed = page.entries[0]!.agent;
@@ -2697,10 +2699,10 @@ test("turning a provider back on restores nothing; its next limit stop is schedu
 });
 
 test("a reservation whose provider no longer runs a supported CLI is canceled at its time", async () => {
-  const { api, sent, resumer } = await setup({ r1: { provider: "codex-reserve" } });
+  const { raw, api, sent, resumer } = await setup({ r1: { provider: "codex-reserve" } });
   await resumer.onTurnEnded(turnEnded("r1", "codex-reserve", failed(CODEX_LIMIT)), api);
-  const config = api.config.get;
-  api.config.get = async () => {
+  const config = raw.config.get;
+  raw.config.get = async () => {
     const current = await config();
     return { ...current, config: { ...current.config, providers: { ...current.config.providers, "codex-reserve": { extends: "pi" } } } } as Awaited<ReturnType<typeof config>>;
   };
@@ -2754,10 +2756,10 @@ test("unreadable settings pause saved jobs and never fall back to the defaults",
 
 test("the provider's switch is checked again if it changes while the due agent is loaded", async () => {
   let selection = LOCAL_PROVIDERS;
-  const { api, sent, resumer } = await setup({ m1: { provider: "claude-main" } }, { readSettings: async () => selection });
+  const { raw, api, sent, resumer } = await setup({ m1: { provider: "claude-main" } }, { readSettings: async () => selection });
   await resumer.onTurnEnded(turnEnded("m1", "claude-main", failed(CLAUDE_LIMIT)), api);
-  const originalRef = api.agents.ref;
-  api.agents.ref = (id) => {
+  const originalRef = raw.agents.ref;
+  raw.agents.ref = (id) => {
     const handle = originalRef(id);
     return Object.assign(handle, {
       refresh: async () => {
@@ -3414,10 +3416,10 @@ test("each safety check that stops a due continue is recorded with its own reaso
 });
 
 test("a continue that cannot be sent is recorded as failed and leaves no job, from the tick or Resume now", async () => {
-  const { api, resumer } = await setup({ a1: { provider: "codex" }, a2: { provider: "codex" } });
+  const { raw, api, resumer } = await setup({ a1: { provider: "codex" }, a2: { provider: "codex" } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   await resumer.onTurnEnded(turnEnded("a2", "codex", failed(CODEX_LIMIT)), api);
-  overrideSend(api, async () => { throw new Error("socket closed"); });
+  overrideSend(raw, async () => { throw new Error("socket closed"); });
 
   assert.deepEqual(await resumer.resumeNow(api, "a2", await pinOf(store, "a2", "2026-10-06T05:02:00.000Z")), { result: "send_failed" });
   advance(3 * 60 * MINUTE);
@@ -3852,7 +3854,7 @@ test("Resume now cancels on API billing or a changed account", async () => {
 
 test("Resume now cancels a reservation whose provider is off or no longer runs a supported CLI", async () => {
   let selection = DEFAULT_PROVIDER_SETTINGS;
-  const { api, sent, resumer } = await setup(
+  const { raw, api, sent, resumer } = await setup(
     { m1: { provider: "claude-main" }, r1: { provider: "codex-reserve" } },
     { readSettings: async () => selection },
   );
@@ -3860,8 +3862,8 @@ test("Resume now cancels a reservation whose provider is off or no longer runs a
   await resumer.onTurnEnded(turnEnded("r1", "codex-reserve", failed(CODEX_LIMIT)), api);
   const m1 = (await store.list()).find((job) => job.agentId === "m1")!;
   selection = CLAUDE_MAIN_OFF;
-  const config = api.config.get;
-  api.config.get = async () => {
+  const config = raw.config.get;
+  raw.config.get = async () => {
     const current = await config();
     return { ...current, config: { ...current.config, providers: { ...current.config.providers, "codex-reserve": { extends: "pi" } } } } as Awaited<ReturnType<typeof config>>;
   };
@@ -3927,30 +3929,31 @@ test("a tick and Resume now on the same reservation send one continue", async ()
   assert.equal((await recorded()).length, 1);
 });
 
-test("Resume now that loses to a tick reports the continue as sending, or changed once it was sent", async () => {
+// On the attached connection Resume now would hold the send that this test waits for, so it is timed.
+test("Resume now that loses to a tick reports the continue as sending, or changed once it was sent", { timeout: 10_000 }, async () => {
   for (const [name, expected] of [["mid-send", "sending"], ["already sent", "changed"]] as const) {
     clock = START;
-    // The tick reads usage at once; Resume now, called with its own API handle, waits for the tick.
+    // The tick reads usage at once; Resume now, called through its own API handle, waits for the tick.
     let releaseManual!: () => void;
     const manualRead = new Promise<void>((resolve) => { releaseManual = resolve; });
-    let manualApi: ResumerApi | null = null;
-    const { api, sent, resumer } = await setup({ a1: { provider: "codex" } }, {
-      readSubscription: async (caller) => {
-        if (caller === manualApi) await manualRead;
+    let manualApi: Paseo | null = null;
+    const { raw, api, sent, resumer } = await setup({ a1: { provider: "codex" } }, {
+      readSubscription: async ({ paseo }) => {
+        if (paseo === manualApi) await manualRead;
         return ready;
       },
     });
     await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
     let releaseSend!: () => void;
     const sendGate = new Promise<void>((resolve) => { releaseSend = resolve; });
-    overrideSend(api, async (text, original) => {
+    overrideSend(raw, async (text, original) => {
       if (name === "mid-send") await sendGate;
       return original(text);
     });
     clock = new Date(CODEX_DUE);
 
     const before = (await recorded()).length;
-    manualApi = { ...api };
+    manualApi = createPaseoBinder()(raw);
     const manual = resumer.resumeNow(manualApi, "a1", await pinOf(store, "a1", CODEX_DUE));
     const tick = resumer.tick();
     if (name === "already sent") await tick;
@@ -4281,7 +4284,7 @@ test("overload reserves three stages, verifies before each send, and records one
   const modes: unknown[] = [];
   const { resumer, api, sent } = await setup({ a: { provider: "codex" } }, {
     readResumeSettings: async () => ({ ...labs, continuePrompt: "CUSTOM" }),
-    readSubscription: async (_api, _agent, _source, _at, _launch, mode) => {
+    readSubscription: async ({ mode }) => {
       modes.push(mode); return { auth: "subscription", status: "ready", identity: "account" };
     },
   });
@@ -4374,9 +4377,9 @@ test("unknown verification postpones overload without consuming a stage, and dis
 test("Labs is rechecked after usage and never cancels an already claimed send", async () => {
   let settings = labs;
   let duringUsage = async () => {};
-  const { resumer, api, sent } = await setup({ a: { provider: "codex" } }, {
+  const { resumer, raw, api, sent } = await setup({ a: { provider: "codex" } }, {
     readResumeSettings: async () => settings,
-    readSubscription: async (_api, _agent, _source, _at, _launch, mode) => {
+    readSubscription: async ({ mode }) => {
       if (mode !== "identity") await duringUsage();
       return { auth: "subscription", status: "ready" };
     },
@@ -4387,7 +4390,7 @@ test("Labs is rechecked after usage and never cancels an already claimed send", 
   assert.equal(sent.length, 0);
   settings = labs; duringUsage = async () => {};
   await resumer.onTurnEnded(turnEnded("a", "codex", failed(CAPACITY)), api);
-  overrideSend(api, async (text, original) => {
+  overrideSend(raw, async (text, original) => {
     settings = { ...labs, overloadRetry: false };
     await resumer.reconcileOverload();
     assert.equal((await store.list())[0]!.state, "sending");
@@ -4398,10 +4401,10 @@ test("Labs is rechecked after usage and never cancels an already claimed send", 
 });
 
 test("a fast overload failure while send is resolving keeps its next reservation", async () => {
-  const { resumer, api } = await setup({ a: { provider: "codex" } }, { readResumeSettings: async () => labs });
+  const { resumer, raw, api } = await setup({ a: { provider: "codex" } }, { readResumeSettings: async () => labs });
   await resumer.onTurnEnded(turnEnded("a", "codex", failed(CAPACITY)), api);
   const first = (await store.list())[0]!;
-  overrideSend(api, async (text, original) => {
+  overrideSend(raw, async (text, original) => {
     await original(text);
     await resumer.onTurnEnded(turnEnded("a", "codex", failed(CAPACITY)), api);
   });
@@ -4450,7 +4453,7 @@ test("a limit conversion during verification prevents the stale overload claim",
   let replace = false;
   const { resumer, api, sent } = await setup({ a: { provider: "codex" } }, {
     readResumeSettings: async () => labs,
-    readSubscription: async (_api, _agent, _source, _at, _launch, mode) => {
+    readSubscription: async ({ mode }) => {
       if (replace && mode !== "identity") await store.update("a", current => current ? { ...current, kind: undefined, overloadStep: undefined } : undefined);
       return { auth: "subscription", status: "ready" };
     },
@@ -4491,10 +4494,10 @@ test("unreadable resume settings neither make nor cancel overload retries; they 
 });
 
 test("an overload check that cannot read the CLI leaves the turn event Labs off would see", async () => {
-  const { resumer, api } = await setup({ a: { provider: "claude-sub" } }, { readResumeSettings: async () => labs });
+  const { resumer, raw, api } = await setup({ a: { provider: "claude-sub" } }, { readResumeSettings: async () => labs });
   await resumer.onTurnEnded(turnEnded("a", "claude-sub", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT)), api);
   assert.equal((await store.list()).length, 1);
-  api.config.get = async () => { throw Error("daemon config unavailable"); };
+  raw.config.get = async () => { throw Error("daemon config unavailable"); };
   await resumer.onTurnEnded(turnEnded("a", "claude-sub", { kind: "completed" }, claudeNotice("API Error: 529 Overloaded.")), api);
   assert.deepEqual(await store.list(), []);
   assert.equal((await history.list())[0]!.reason, "turn_finished");
@@ -4873,8 +4876,8 @@ test("rememberSession skips caching launch context and automation tokens for sub
     "sub-id": { provider: "codex" },
     "top-id": { provider: "codex" },
   }, {
-    readSubscription: async (_api, agent, _source, _at, launch, _mode, tokens) => {
-      seen.set(agent.id, { launch, tokens });
+    readSubscription: async ({ agent, session }) => {
+      seen.set(agent.id, { launch: session?.launch, tokens: session?.tokens });
       return { auth: "subscription", status: "ready", identity: "account" };
     },
   });
@@ -5142,7 +5145,7 @@ test("delivery cancels with subagent when a parent link is added during the usag
     a1: { provider: "codex", title: "Adopted auto" },
     a2: { provider: "codex", title: "Adopted manual" },
   }, {
-    readSubscription: async (_api, agent, _source, _at, _launch, mode) => {
+    readSubscription: async ({ agent, mode }) => {
       if (mode !== "identity") duringUsage(agent.id);
       return { auth: "subscription", status: "ready", identity: "account" };
     },
@@ -5311,9 +5314,9 @@ for (const phase of ["usage", "prompt"] as const) {
   test(`a same-provider session replacement during ${phase} lookup invalidates delivery`, async () => {
     let replace: (() => void) | undefined;
     const { api, sent, resumer } = await setup({ a1: { provider: "codex" } }, {
-      readSubscription: async (_api, _agent, _source, _at, launch) => {
+      readSubscription: async ({ session }) => {
         if (phase === "usage") replace?.();
-        return launch?.authEnv.OPENAI_API_KEY ? { auth: "api", status: "unknown" } : ready;
+        return session?.launch?.authEnv.OPENAI_API_KEY ? { auth: "api", status: "unknown" } : ready;
       },
       readResumeSettings: async () => {
         if (phase === "prompt") replace?.();
@@ -5433,8 +5436,8 @@ test("a ready result without the pinned account cannot authorize delivery", asyn
 test("an observed close invalidates the current check without losing the previous launch", async () => {
   let close: (() => void) | undefined;
   const { api, resumer, sent } = await setup({ a1: { provider: "codex" } }, {
-    readSubscription: async (_api, _agent, _source, _at, launch) => {
-      assert.equal(launch?.env.CODEX_HOME, dir);
+    readSubscription: async ({ session }) => {
+      assert.equal(session?.launch?.env.CODEX_HOME, dir);
       close?.();
       return ready;
     },
@@ -5548,7 +5551,7 @@ test("a live stop in a session seen on a trusted gateway binds its route and con
   const seen: Array<{ mode: string | undefined; trusted: unknown }> = [];
   const { api, resumer, sent } = await setup({ a1: { provider: "codex" } }, {
     readSettings: async () => gatewaySettings,
-    readSubscription: async (_api, _agent, _source, _at, _launch, mode, _tokens, trusted) => {
+    readSubscription: async ({ mode, trustedGateways: trusted }) => {
       seen.push({ mode, trusted });
       return onGateway("route-a");
     },
@@ -5583,7 +5586,7 @@ test("a session whose configuration cannot be read still opens, and leaves its g
   const { resumer } = await setup({ a1: { provider: "claude" } });
   const open = { ...codexOpen, provider: "claude", cwd: dir };
   for (const get of [() => { throw new Error("no config"); }, async () => { throw new Error("no config"); }]) {
-    await resumer.rememberSession(open, { config: { get } } as never);
+    await resumer.rememberSession(open, createPaseoBinder()({ config: { get } } as unknown as RawPaseo));
   }
 });
 
@@ -5619,7 +5622,7 @@ test("settings that cannot be read while a stop is planned leave its reservation
   let reads = 0, unreadable = false;
   const { api, resumer } = await setup({ a1: { provider: "codex" } }, {
     readSettings: async () => (unreadable && ++reads > 1 ? null : gatewaySettings),
-    readSubscription: async (_api, _agent, _source, _at, _launch, _mode, _tokens, trusted) => trusted ? onGateway("route-a") : { auth: "api", status: "unknown" },
+    readSubscription: async ({ trustedGateways }) => trustedGateways ? onGateway("route-a") : { auth: "api", status: "unknown" },
   });
   void resumer.rememberSession(codexOpen);
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
@@ -5637,8 +5640,8 @@ test("a Claude stop on a provider's gateway is bound by the session that opened 
   const agents = { a1: { provider: "claude", cwd: dir, model: "claude-opus-4-6" } };
   const readSubscription = createSubscriptionReader({ run: async () => { throw new Error("not probed"); } });
   const config = { get: async () => ({ config: { providers: { claude: { env } } } }) } as never;
-  const { api, resumer, sent } = await setup(agents, { readSettings: async () => settings, readSubscription });
-  Object.assign(api, { config });
+  const { raw, api, resumer, sent } = await setup(agents, { readSettings: async () => settings, readSubscription });
+  Object.assign(raw, { config });
   const open = () => resumer.rememberSession({ ...codexOpen, provider: "claude", cwd: dir, env: {} }, api);
   const stop = () => resumer.onTurnEnded(turnEnded("a1", "claude", failed(CODEX_LIMIT)), api);
   await open();
@@ -5650,7 +5653,7 @@ test("a Claude stop on a provider's gateway is bound by the session that opened 
   // After a restart no session is open, so what the reservation saved proves the route it reopens on.
   const saved = await store.list();
   const restarted = await setup(agents, { readSettings: async () => settings, readSubscription });
-  Object.assign(restarted.api, { config });
+  Object.assign(restarted.raw, { config });
   clock = new Date(CODEX_DUE);
   await restarted.resumer.tick();
   assert.equal(restarted.sent.length, 1);
@@ -5760,14 +5763,14 @@ test("a settings file that masked a Claude session's own base URL stops proving 
     const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { claude: { cli: "claude", urls: [...urls] } } };
     await writeFile(project, JSON.stringify({ env: { ANTHROPIC_BASE_URL: GATEWAY_B } }));
     let world = await setup(agents, { readSettings: async () => settings, readSubscription });
-    Object.assign(world.api, { config });
+    Object.assign(world.raw, { config });
     await world.resumer.rememberSession({ ...codexOpen, provider: "claude", cwd: dir, env: { ANTHROPIC_BASE_URL: GATEWAY_A } }, world.api);
     await world.resumer.onTurnEnded(turnEnded("a1", "claude", failed(CODEX_LIMIT)), world.api);
     assert.ok((await store.list())[0]?.identity, "the stop was made on the project's gateway");
     await writeFile(project, "{}");
     if (restart) {
       world = await setup(agents, { readSettings: async () => settings, readSubscription });
-      Object.assign(world.api, { config });
+      Object.assign(world.raw, { config });
     }
     await deliver(world, "auto");
     assert.deepEqual([world.sent.length, (await recorded()).at(-1)], [0, result], `restart: ${restart}`);
@@ -5809,20 +5812,20 @@ for (const mode of ["auto", "manual"] as const) {
       let source = "claude";
       const config = { get: async () => ({ config: { providers: { team: { extends: source, env: { ANTHROPIC_BASE_URL: GATEWAY_A } } } } }) };
       const first = await setup(agents, { readSettings: async () => settings, readSubscription: read });
-      Object.assign(first.api, { config });
+      Object.assign(first.raw, { config });
       await first.resumer.rememberSession({ ...codexOpen, provider, cwd: dir }, first.api);
       await first.resumer.onTurnEnded(turnEnded("a1", provider, failed(CODEX_LIMIT)), first.api);
       assert.ok((await store.list())[0]?.identity);
       if (change === "before usage") source = "codex";
       const world = await setup(agents, {
         readSettings: async () => settings,
-        readSubscription: async (...args) => {
-          const result = await read(...args);
+        readSubscription: async (request) => {
+          const result = await read(request);
           if (change === "after usage") source = "codex";
           return result;
         },
       });
-      Object.assign(world.api, { config });
+      Object.assign(world.raw, { config });
       await deliver(world, mode);
       assert.equal(world.sent.length, change === "never" ? 1 : 0, change);
       if (change !== "never") assert.equal((await recorded()).at(-1), mode === "auto" ? "a1 canceled/provider_changed" : "a1 canceled/provider_changed (manual)");
@@ -5846,7 +5849,7 @@ for (const mode of ["auto", "manual"] as const) {
       await name(GATEWAY_A);
       const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: urls.length ? { claude: { cli: "claude", urls: [...urls] } } : {} };
       const world = await setup({ a1: { provider: "claude", cwd: dir, model: "claude-opus-4-6" } }, { readSubscription, readSettings: async () => settings });
-      Object.assign(world.api, { config: { get: async () => ({ config: { providers: { claude: { env } } } }) } });
+      Object.assign(world.raw, { config: { get: async () => ({ config: { providers: { claude: { env } } } }) } });
       await world.resumer.rememberSession({ ...codexOpen, provider: "claude", cwd: dir }, world.api);
       await world.resumer.onTurnEnded(turnEnded("a1", "claude", failed(CODEX_LIMIT)), world.api);
       assert.equal(!!(await store.list())[0], urls.length > 0, "only a trusted gateway gets a reservation");
@@ -5867,7 +5870,7 @@ async function claudeRoutes() {
   });
   const world = await setup({ a1: { provider, cwd: dir, model: "claude-opus-4-6" } }, { readSubscription, readSettings: async () => settings });
   const config = { get: async () => ({ config: { providers: { claude: { env: { ...env } } } } }) };
-  Object.assign(world.api, { config });
+  Object.assign(world.raw, { config });
   const open = (reason: "create" | "refresh" | "resume") => {
     const request = { ...codexOpen, provider, reason, cwd: dir };
     return world.resumer.rememberSession(request, world.api);
@@ -6023,14 +6026,14 @@ for (const mode of ["auto", "manual"] as const) {
 test("only an interactive parent with its own trusted Codex gateway probes configuration at open", async () => {
   const calls: string[] = [];
   let settings = trustingBoth;
-  const { api, resumer } = await setup({}, {
+  const { raw, api, resumer } = await setup({}, {
     readSettings: async () => settings,
     readCodexConfig: async (command) => {
       calls.push(command);
       return { config: { model_provider: "openai" } };
     },
   });
-  Object.assign(api, { config: { get: async () => ({ config: { providers: {
+  Object.assign(raw, { config: { get: async () => ({ config: { providers: {
     codex: { command: ["custom-codex"] }, other: { extends: "codex" },
   } } }) } });
   const request = { ...codexOpen, cwd: dir, env: { OPENAI_BASE_URL: "" } };
@@ -6060,9 +6063,9 @@ test("a Codex session opens with a config-only request and no provider credentia
   const windows = process.platform === "win32";
   const command = join(dir, windows ? "codex-probe.cmd" : "codex-probe");
   await writeFile(command, windows ? `@"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
-  const { api, resumer } = await setup({}, { readSettings: async () => trustingBoth });
+  const { raw, api, resumer } = await setup({}, { readSettings: async () => trustingBoth });
   const codex = { command: [command], env: { PRIVATE_GATEWAY_KEY: "fixture" } };
-  Object.assign(api, { config: { get: async () => ({ config: { providers: { codex } } }) } });
+  Object.assign(raw, { config: { get: async () => ({ config: { providers: { codex } } }) } });
   await resumer.rememberSession({ ...codexOpen, cwd: dir, env: { OPENAI_BASE_URL: "", CODEX_HOME: dir, CODEX_ACCESS_TOKEN: "fixture" } }, api);
   const [environment, ...methods] = (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   assert.deepEqual(environment, [dir, dir, false, false]);
@@ -6310,7 +6313,7 @@ for (const mode of ["auto", "manual"] as const) {
     });
     let source = "claude";
     const config = { get: async () => ({ config: { providers: { team: { extends: source } } } }) };
-    Object.assign(world.api, { config });
+    Object.assign(world.raw, { config });
     await world.open();
     source = "codex";
     await world.stop();
@@ -6466,7 +6469,7 @@ test("a provider unresolved at opening cannot supply a Codex gateway binding at 
     settings: () => ({ ...trustingBoth, trustedGateways: { team: { cli: "codex", urls: [GATEWAY_A] } } }),
   });
   let providers = {};
-  Object.assign(world.api, { config: { get: async () => ({ config: { providers } }) } });
+  Object.assign(world.raw, { config: { get: async () => ({ config: { providers } }) } });
   await world.open();
   providers = { team: { extends: "codex" } };
   await world.stop();
@@ -6484,9 +6487,9 @@ for (const mode of ["auto", "manual"] as const) {
       if (change === "a Codex session URL") {
         await world.resumer.rememberSession({ ...refresh, env: { OPENAI_BASE_URL: GATEWAY_B } }, world.api);
       } else {
-        const get = world.api.config.get;
-        world.api.config.get = async () => { throw new Error("refresh failed"); };
-        try { await world.open("refresh"); } finally { world.api.config.get = get; }
+        const get = world.raw.config.get;
+        world.raw.config.get = async () => { throw new Error("refresh failed"); };
+        try { await world.open("refresh"); } finally { world.raw.config.get = get; }
         await world.resumer.rememberSession({ ...refresh, provider: "claude" }, world.api);
       }
       await world.open("refresh");
@@ -6525,14 +6528,14 @@ for (const mode of ["auto", "manual"] as const) {
     const config = { get: async () => ({ config: { providers: { team: { extends: source, env } } } }) };
     const options = { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS };
     const first = await codexRoutes(() => "native", options);
-    Object.assign(first.api, { config });
+    Object.assign(first.raw, { config });
     await first.stop();
     assert.ok((await store.list())[0]?.identity);
     source = "claude";
     await first.open();
     source = "codex";
     const restarted = await codexRoutes(() => "native", options);
-    Object.assign(restarted.api, { config });
+    Object.assign(restarted.raw, { config });
     await deliver(restarted, mode);
     assert.equal(restarted.sent.length, 0);
     assert.equal((await store.list())[0]?.state, "pending");
@@ -6547,7 +6550,7 @@ for (const mode of ["auto", "manual"] as const) {
       const config = { get: async () => ({ config: { providers: { team: { extends: source, env } } } }) };
       const start = async () => {
         const world = await codexRoutes(() => "native", { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS });
-        Object.assign(world.api, { config });
+        Object.assign(world.raw, { config });
         return world;
       };
       let world = await start();
@@ -6612,7 +6615,7 @@ for (const mode of ["auto", "manual"] as const) {
             return DEFAULT_RESUME_SETTINGS;
           }
         });
-        Object.assign(world.api, { config });
+        Object.assign(world.raw, { config });
         return world;
       };
       let world = await start();
@@ -6712,7 +6715,7 @@ for (const mode of ["auto", "manual"] as const) {
             return labs;
           },
         });
-        Object.assign(world.api, { config });
+        Object.assign(world.raw, { config });
         await world.open();
         await world.stop();
         if (phase === "pending overload") await interrupt();
@@ -6747,7 +6750,7 @@ for (const mode of ["auto", "manual"] as const) {
           } else if (phase === "schedule") phase = "sample";
           return snapshot;
         } };
-        Object.assign(world.api, { config });
+        Object.assign(world.raw, { config });
         if (opening) await world.open();
         await world.stop();
         const [original] = await store.list();
@@ -6760,7 +6763,7 @@ for (const mode of ["auto", "manual"] as const) {
         assert.equal(phase, "returned");
         assert.equal((await store.list())[0]?.id, original.id, "a stale stop cannot replace the reservation");
         const delivery = restart ? await codexRoutes(() => "native", options) : world;
-        Object.assign(delivery.api, { config });
+        Object.assign(delivery.raw, { config });
         await deliver(delivery, mode);
         assert.equal(delivery.sent.length, expected);
         if (!expected) assert.equal((await store.list())[0]?.state, "pending");
@@ -6774,7 +6777,7 @@ test("an ordinary login can resume on a provider named constructor", async () =>
   const world = await codexRoutes(() => "native", { provider, settings: () => DEFAULT_PROVIDER_SETTINGS });
   const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "" };
   const config = { get: async () => ({ config: { providers: { [provider]: { extends: "codex", env } } } }) };
-  Object.assign(world.api, { config });
+  Object.assign(world.raw, { config });
   await world.open();
   await world.stop();
   await deliver(world, "manual");
@@ -6805,7 +6808,7 @@ for (const mode of ["auto", "manual"] as const) {
           return DEFAULT_RESUME_SETTINGS;
         },
       });
-      Object.assign(world.api, { config });
+      Object.assign(world.raw, { config });
       await world.open();
       await world.stop();
       await deliver(world, mode);
@@ -6876,7 +6879,7 @@ async function pooledCodex(limits: unknown[] = []) {
     }, readCodexConfig: async () => ({ config: config() }),
   });
   const env = { OPENAI_BASE_URL: "", POOL_KEY: "fixture" };
-  Object.assign(world.api, { config: { get: async () => ({ config: { providers: { codex: { env } } } }) } });
+  Object.assign(world.raw, { config: { get: async () => ({ config: { providers: { codex: { env } } } }) } });
   const open = () => world.resumer.rememberSession({ ...codexOpen, cwd: dir, reason: "resume", env: { OPENAI_BASE_URL: "" } }, world.api);
   const revoke = async (restore = false) => {
     const previous = settings;
@@ -6945,11 +6948,11 @@ for (const scan of [true, false]) {
     const env = { CLAUDE_CONFIG_DIR: join(dir, "claude"), ANTHROPIC_BASE_URL: GATEWAY_A };
     const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { claude: { cli: "claude", urls: [GATEWAY_A] } } };
     const agent = { provider: "claude", cwd: dir, model: "claude-opus-4-6" };
-    const { api, resumer } = await setup({ a1: agent }, {
+    const { raw, api, resumer } = await setup({ a1: agent }, {
       readSettings: async () => settings,
       readSubscription: createSubscriptionReader({ run: async () => { throw new Error("unexpected CLI probe"); } }),
     });
-    Object.assign(api, { config: { get: async () => ({ config: { providers: { claude: { env } } } }) } });
+    Object.assign(raw, { config: { get: async () => ({ config: { providers: { claude: { env } } } }) } });
     await resumer.rememberSession({ ...codexOpen, provider: "claude", cwd: dir, env: {} }, api);
     const message = "Claude usage limit reached";
     if (scan) {
@@ -7057,13 +7060,13 @@ for (const provider of ["codex", "claude"] as const) {
       const agent = { provider, cwd: dir };
       let settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { [provider]: { cli: provider, urls: [GATEWAY_A] } } };
       const config = { model_provider: "pool", model_providers: { pool: { base_url: GATEWAY_A } } };
-      const { api, resumer } = await setup({ a1: agent }, {
+      const { raw, api, resumer } = await setup({ a1: agent }, {
         readSettings: async () => settings,
         readSubscription: createSubscriptionReader({ codex: async () => ({ account: null, config: { config } }) }),
         readCodexConfig: async () => ({ config }),
       });
       const env = { OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: GATEWAY_A, CLAUDE_CONFIG_DIR: join(dir, "claude") };
-      Object.assign(api, { config: { get: async () => ({ config: { providers: { [provider]: { env } } } }) } });
+      Object.assign(raw, { config: { get: async () => ({ config: { providers: { [provider]: { env } } } }) } });
       await resumer.rememberSession({ ...codexOpen, cwd: dir, provider, env: {} }, api);
       const update = store.update.bind(store);
       store.update = async (...args) => {

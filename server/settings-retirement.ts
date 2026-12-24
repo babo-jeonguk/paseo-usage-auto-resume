@@ -1,8 +1,7 @@
 import { backgroundOff, canceled, providerOff } from "./decisions";
 import { isProviderOn, type ProviderSettings } from "../shared/settings";
 import { isConnectionClosed } from "./connection";
-import type { PaseoAgent, ResumerApi } from "./paseo-types";
-import { agentOrThrow, paseoResumeReads } from "./resume-reads";
+import type { AgentRead, Paseo } from "./paseo";
 import type { ResumeJob } from "./reservation-row";
 import type { StoredReservations } from "./stored-reservations";
 import { isSubagent } from "./subagent";
@@ -11,9 +10,10 @@ export function createSettingsRetirement(deps: {
   rows: Pick<StoredReservations, "list" | "retire">;
   readSettings: () => Promise<ProviderSettings | null>;
   overloadRetry: () => Promise<boolean | null>;
-  currentApi: () => ResumerApi | null;
+  /** The connection there is by now; the sweep asks for it again before each agent. */
+  currentPaseo: () => Paseo | null;
 }): { reconcileProviders(): Promise<void>; reconcileOverload(): Promise<void>; afterPlan(written: ResumeJob): Promise<void> } {
-  const { rows, readSettings, overloadRetry, currentApi } = deps;
+  const { rows, readSettings, overloadRetry, currentPaseo } = deps;
 
   function log(message: string): void {
     console.log(`[usage-auto-resume] ${message}`);
@@ -53,21 +53,21 @@ export function createSettingsRetirement(deps: {
       await retireProvider(job, settings);
     }
     // Pass 2: the background switch, only once an agent can be read and it is off.
-    if (settings.resumeBackground || !currentApi()) return;
+    if (settings.resumeBackground || !currentPaseo()) return;
     for (const job of jobs) {
       if (job.state !== "pending" || !isProviderOn(job.provider, settings) || job.background !== true) continue;
-      const api = currentApi();
-      if (!api) return;
-      let agent: PaseoAgent | null;
+      const paseo = currentPaseo();
+      if (!paseo) return;
+      let read: AgentRead;
       try {
-        agent = agentOrThrow(await paseoResumeReads(api).agent(job.agentId));
+        read = await paseo.agent(job.agentId);
       } catch (error) {
         // The rest of this pass can read nothing either; leaving the row is safer than guessing.
         if (isConnectionClosed(error)) return log("provider reconciliation stopped: the daemon connection closed");
-        continue;
+        throw error;
       }
       // A live subagent is delivery's to cancel, and an unreadable one says nothing about it.
-      if (agent && isSubagent(agent)) continue;
+      if (read.kind === "unreadable" || (read.agent && isSubagent(read.agent))) continue;
       // The switch may have been turned back on while the agent was read, and a row may have been
       // replaced meanwhile: only the reservation checked above is retired.
       const latest = await readSettings();

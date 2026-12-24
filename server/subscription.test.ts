@@ -3,12 +3,14 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { PaseoAgent, PaseoApi } from "./paseo-types";
+import type { PaseoAgent } from "./paseo-types";
 import { stalledBody } from "./test-responses";
-import { captureLaunch, captureTokens, routed, routeFingerprint } from "./session-launch";
+import type { SessionRoute } from "./session-freshness";
+import { captureLaunch, captureTokens, routed, routeFingerprint, type LaunchContext, type LaunchTokens } from "./session-launch";
 import type { TrustedGateways } from "../shared/settings";
 import { createSubscriptionReader } from "./subscription";
 import { nowhere } from "./test-home";
+import { scriptedPaseo } from "./test-paseo";
 
 const at = new Date("2026-10-16T10:24:00Z");
 const until = "2026-10-16T14:14:22Z";
@@ -21,7 +23,11 @@ const baseUsage = {
   rate_limit_reached_type: { type: "workspace_member_credits_depleted" },
 };
 const agent = (provider: string, selectedModel = model) => ({ id: "a", provider, cwd: nowhere, model: selectedModel }) as PaseoAgent;
-const api = (providers: Record<string, unknown> = {}) => ({ config: { get: async () => ({ config: { providers } }) } }) as unknown as Pick<PaseoApi, "config">;
+const api = (providers: Record<string, unknown> = {}) => scriptedPaseo({ configuration: [{ config: { providers } }] });
+/** A session whose launch, and the token values it opened with, are known. */
+const route = (launch: LaunchContext | undefined, tokens?: LaunchTokens): SessionRoute => ({ launch, tokens });
+/** A session opened with these variables. */
+const opened = (request: Parameters<typeof captureLaunch>[0]) => route(captureLaunch(request));
 const response = (data: unknown) => Promise.resolve(new Response(JSON.stringify(data), { status: 200 }));
 
 /** What a saved ChatGPT login's check says when Codex's usage endpoint answers `usage`. */
@@ -34,7 +40,7 @@ async function savedCodexCheck(t: TestContext, usage: Record<string, unknown>) {
     fetch: () => response({ account_id: "business-workspace", ...usage }),
   });
   // Empty, so a base URL in the shell running the tests does not decide the route.
-  return read(api(), agent("codex"), "codex", at, captureLaunch({ env: { CODEX_HOME: home, OPENAI_BASE_URL: "" } }));
+  return read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: opened({ env: { CODEX_HOME: home, OPENAI_BASE_URL: "" } }) });
 }
 
 /** What a claude.ai login's check says for `selectedModel` when Claude's usage endpoint answers `usage`. */
@@ -45,7 +51,7 @@ function savedClaudeCheck(usage: Record<string, unknown>, selectedModel: string)
     fetch: (url) => response(String(url).endsWith("/profile")
       ? { account: { uuid: "account-a", email: "me@example.invalid" }, organization: { uuid: "org-a" } } : usage),
   });
-  return read(api(), agent("claude", selectedModel), "claude", at, captureLaunch({ env: { ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_BASE_URL: "" } }));
+  return read({ paseo: api(), agent: agent("claude", selectedModel), source: "claude", at, session: opened({ env: { ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_BASE_URL: "" } }) });
 }
 
 test("a workspace out of credits waits for its used-up five-hour window, as the live Team response shows", async (t) => {
@@ -120,7 +126,7 @@ test("a usage answer whose body never arrives ends at the time limit and keeps t
       ? response({ account: { uuid: "account-a", email: "me@example.invalid" }, organization: { uuid: "org-a" } })
       : stalled.answer(options),
   });
-  const pending = read(api(), agent("claude", "claude-opus-4-6"), "claude", at, captureLaunch({ env: { ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_BASE_URL: "" } }));
+  const pending = read({ paseo: api(), agent: agent("claude", "claude-opus-4-6"), source: "claude", at, session: opened({ env: { ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_BASE_URL: "" } }) });
   await stalled.reading;
   t.mock.timers.tick(15_000);
   assert.ok(stalled.aborted(), "the time limit covers the body too");
@@ -132,9 +138,9 @@ test("a usage answer whose body never arrives ends at the time limit and keeps t
 test("custom wrappers and explicit API environments are never probed as subscriptions", async () => {
   let probes = 0;
   const read = createSubscriptionReader({ run: async () => { probes++; throw new Error("must not execute"); } });
-  assert.equal((await read(api({ claude: { command: ["wrapper", "claude"] } }), agent("claude"), "claude", at, captureLaunch({ env: {} }))).auth, "unknown");
+  assert.equal((await read({ paseo: api({ claude: { command: ["wrapper", "claude"] } }), agent: agent("claude"), source: "claude", at, session: opened({ env: {} }) })).auth, "unknown");
   const launch = captureLaunch({ env: { ANTHROPIC_AUTH_TOKEN: "gateway" } });
-  assert.equal((await read(api(), agent("claude"), "claude", at, launch)).auth, "api");
+  assert.equal((await read({ paseo: api(), agent: agent("claude"), source: "claude", at, session: route(launch) })).auth, "api");
   assert.equal(probes, 0);
 });
 
@@ -146,12 +152,12 @@ test("Claude API keys and cloud switches are judged from auth status, which an u
     fetch: async () => { throw new Error("an API route never reads subscription endpoints"); },
   });
   const launch = captureLaunch({ env: { ANTHROPIC_API_KEY: "key", CLAUDE_CODE_OAUTH_TOKEN: SETUP_TOKEN } });
-  assert.equal((await read(api(), agent("claude"), "claude", at, launch)).auth, "api");
+  assert.equal((await read({ paseo: api(), agent: agent("claude"), source: "claude", at, session: route(launch) })).auth, "api");
   report = { loggedIn: true, authMethod: "third_party", apiProvider: "bedrock" };
-  assert.equal((await read(api(), agent("claude"), "claude", at, captureLaunch({ env: { CLAUDE_CODE_USE_BEDROCK: "1" } }))).auth, "api");
+  assert.equal((await read({ paseo: api(), agent: agent("claude"), source: "claude", at, session: opened({ env: { CLAUDE_CODE_USE_BEDROCK: "1" } }) })).auth, "api");
   report = null;
-  assert.deepEqual(await read(api(), agent("claude"), "claude", at, launch), { auth: "unknown", status: "unknown" });
-  await read(api(), agent("claude"), "claude", at, captureLaunch({ env: { CLAUDE_CODE_USE_BEDROCK: "0" } }));
+  assert.deepEqual(await read({ paseo: api(), agent: agent("claude"), source: "claude", at, session: route(launch) }), { auth: "unknown", status: "unknown" });
+  await read({ paseo: api(), agent: agent("claude"), source: "claude", at, session: opened({ env: { CLAUDE_CODE_USE_BEDROCK: "0" } }) });
   assert.equal(envs.at(-1)?.CLAUDE_CODE_USE_BEDROCK, "0", "the CLI sees a switch's own value, so an off value stays off");
 });
 
@@ -161,7 +167,7 @@ test("saved ChatGPT auth cannot override the resolved Codex API provider", async
     codex: async () => ({ account: { account: { type: "chatgpt" } }, config: { config: { model_provider: "custom-api" } }, authStatus: { authMethod: "chatgpt" } }),
     fetch: async () => { fetches++; throw new Error("must not fetch subscription"); },
   });
-  assert.equal((await read(api(), agent("codex"), "codex", at, captureLaunch({ env: {} }))).auth, "api");
+  assert.equal((await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: opened({ env: {} }) })).auth, "api");
   assert.equal(fetches, 0);
 });
 
@@ -182,21 +188,21 @@ test("read-only Codex status and usage bind workspace/model identity without ref
       },
     });
     const launch = captureLaunch({ env: { CODEX_HOME: home } });
-    const bound = await read(api(), agent("codex"), "codex", at, launch, "identity");
+    const bound = await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch), mode: "identity" });
     assert.equal(bound.auth, "subscription");
     assert.equal(bound.status, "unknown", "identity alone is not usage readiness");
     assert.ok(bound.identity);
     assert.equal(fetches, 0, "binding an account must not call the usage endpoint");
-    const first = await read(api(), agent("codex"), "codex", at, launch);
+    const first = await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch) });
     assert.equal(first.identity, bound.identity);
     assert.equal(first.status, "limited");
     payload = { ...baseUsage, model_usage: { [model]: { available: true } } };
-    const recovered = await read(api(), agent("codex"), "codex", at, launch);
+    const recovered = await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch) });
     assert.equal(recovered.status, "ready");
     assert.equal(first.identity, recovered.identity);
-    assert.notEqual((await read(api(), agent("codex", "another-model"), "codex", at, launch)).identity, first.identity);
+    assert.notEqual((await read({ paseo: api(), agent: agent("codex", "another-model"), source: "codex", at, session: route(launch) })).identity, first.identity);
     payload = { ...payload, account_id: "different-workspace" };
-    assert.equal((await read(api(), agent("codex"), "codex", at, launch)).auth, "unknown");
+    assert.equal((await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch) })).auth, "unknown");
     assert.equal(await (await import("node:fs/promises")).readFile(join(home, "auth.json"), "utf8"), auth);
   } finally { await rm(home, { recursive: true, force: true }); }
 });
@@ -213,11 +219,11 @@ test("an uncaptured session is checked as the daemon and provider configuration 
       run: async (_command, _args, options) => JSON.stringify(options.env.ANTHROPIC_API_KEY
         ? { loggedIn: true, authMethod: "api_key", apiProvider: "firstParty" } : { loggedIn: false }),
     });
-    const check = await read(api({ "codex-sub": { extends: "codex", env: { CODEX_HOME: home } } }), agent("codex-sub"), "codex", at);
+    const check = await read({ paseo: api({ "codex-sub": { extends: "codex", env: { CODEX_HOME: home } } }), agent: agent("codex-sub"), source: "codex", at });
     assert.equal(check.auth, "subscription");
     assert.equal(check.status, "limited");
     process.env.ANTHROPIC_API_KEY = "daemon-key";
-    assert.equal((await read(api(), agent("claude"), "claude", at)).auth, "api");
+    assert.equal((await read({ paseo: api(), agent: agent("claude"), source: "claude", at })).auth, "api");
   } finally {
     if (saved === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = saved;
     await rm(home, { recursive: true, force: true });
@@ -227,10 +233,10 @@ test("an uncaptured session is checked as the daemon and provider configuration 
 test("Antigravity never probes agy and returns subscription ready unless an API route env is set", async () => {
   let spawns = 0;
   const read = createSubscriptionReader({ run: async () => { spawns++; throw new Error("must not spawn agy"); } });
-  const configured = { config: { get: async () => ({ config: { providers: { antigravity: { command: ["/opt/agy", "acp"] } } } }) } } as unknown as Parameters<typeof read>[0];
-  assert.deepEqual(await read(configured, agent("antigravity", "gemini-pro"), "antigravity", at, captureLaunch({ env: {} }), "identity"), { auth: "subscription", status: "ready" });
-  assert.deepEqual(await read(configured, agent("antigravity", "gemini-pro"), "antigravity", at, captureLaunch({ env: {} }), "usage"), { auth: "subscription", status: "ready" });
-  assert.equal((await read(api(), agent("antigravity", "gemini-pro"), "antigravity", at, captureLaunch({ env: { GEMINI_API_KEY: "key" } }))).auth, "api");
+  const configured = api({ antigravity: { command: ["/opt/agy", "acp"] } });
+  assert.deepEqual(await read({ paseo: configured, agent: agent("antigravity", "gemini-pro"), source: "antigravity", at, session: opened({ env: {} }), mode: "identity" }), { auth: "subscription", status: "ready" });
+  assert.deepEqual(await read({ paseo: configured, agent: agent("antigravity", "gemini-pro"), source: "antigravity", at, session: opened({ env: {} }), mode: "usage" }), { auth: "subscription", status: "ready" });
+  assert.equal((await read({ paseo: api(), agent: agent("antigravity", "gemini-pro"), source: "antigravity", at, session: opened({ env: { GEMINI_API_KEY: "key" } }) })).auth, "api");
   assert.equal(spawns, 0, "Antigravity never runs agy -p /usage");
 });
 
@@ -248,7 +254,7 @@ test("Codex's login is read from the home it reports, before the inferred one", 
         return response({ ...baseUsage, model_usage: { [model]: { available: true } } });
       },
     });
-    const check = await read(api(), agent("codex"), "codex", at, captureLaunch({ env: { CODEX_HOME: inferred } }));
+    const check = await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: opened({ env: { CODEX_HOME: inferred } }) });
     assert.equal(check.status, "ready");
     assert.deepEqual(tokens, ["Bearer test-token"]);
   } finally {
@@ -264,7 +270,7 @@ test("Claude credentials are looked up where the CLI reports its configuration",
       orgId: "org-a", email: "me@example.invalid", configDirectory: "C:\\Users\\me\\.claude" }),
     readClaudeCredentials: async (_env, configDirectory) => { seen.push(configDirectory); return null; },
   });
-  assert.equal((await read(api(), agent("claude", "claude-sonnet-4-6"), "claude", at)).auth, "unknown");
+  assert.equal((await read({ paseo: api(), agent: agent("claude", "claude-sonnet-4-6"), source: "claude", at })).auth, "unknown");
   assert.deepEqual(seen, ["C:\\Users\\me\\.claude"]);
 });
 
@@ -295,18 +301,18 @@ const setupLaunch = (value = SETUP_TOKEN) => {
 test("a Claude setup token whose scope cannot read the profile follows the notice, bound to that token", async () => {
   const { read, calls } = setupTokenReader(() => new Response(JSON.stringify(scopeDenied), { status: 403 }));
   const { launch, tokens } = setupLaunch();
-  const check = await read(api(), agent("claude", "claude-opus-4-6"), "claude", at, launch, "usage", tokens);
+  const check = await read({ paseo: api(), agent: agent("claude", "claude-opus-4-6"), source: "claude", at, session: route(launch, tokens) });
   assert.equal(check.auth, "subscription");
   assert.equal(check.status, "ready");
   assert.equal(check.windows, undefined);
   assert.ok(check.identity);
   assert.deepEqual(calls, [{ url: "https://api.anthropic.com/api/oauth/profile", authorization: `Bearer ${SETUP_TOKEN}` }],
     "only the profile is requested, with the session's own token");
-  const identity = await read(api(), agent("claude", "claude-opus-4-6"), "claude", at, launch, "identity", tokens);
+  const identity = await read({ paseo: api(), agent: agent("claude", "claude-opus-4-6"), source: "claude", at, session: route(launch, tokens), mode: "identity" });
   assert.equal(identity.identity, check.identity);
   const replaced = setupLaunch("sk-ant-oat01-fixture-replacement");
-  assert.notEqual((await read(api(), agent("claude", "claude-opus-4-6"), "claude", at, replaced.launch, "usage", replaced.tokens)).identity, check.identity);
-  assert.notEqual((await read(api(), agent("claude", "claude-sonnet-4-6"), "claude", at, launch, "usage", tokens)).identity, check.identity);
+  assert.notEqual((await read({ paseo: api(), agent: agent("claude", "claude-opus-4-6"), source: "claude", at, session: replaced })).identity, check.identity);
+  assert.notEqual((await read({ paseo: api(), agent: agent("claude", "claude-sonnet-4-6"), source: "claude", at, session: route(launch, tokens) })).identity, check.identity);
 });
 
 test("a Claude setup token that can read the profile is verified like a claude.ai login", async () => {
@@ -314,7 +320,7 @@ test("a Claude setup token that can read the profile is verified like a claude.a
     ? { account: { uuid: "account-a", email: "someone@example.invalid" }, organization: { uuid: "org-a" } }
     : { five_hour: { utilization: 100, resets_at: until }, seven_day: { utilization: 10 } }), { status: 200 }));
   const { launch, tokens } = setupLaunch();
-  const check = await read(api(), agent("claude", "claude-opus-4-6"), "claude", at, launch, "usage", tokens);
+  const check = await read({ paseo: api(), agent: agent("claude", "claude-opus-4-6"), source: "claude", at, session: route(launch, tokens) });
   assert.equal(check.auth, "subscription");
   assert.equal(check.status, "limited");
   assert.ok(check.identity);
@@ -330,16 +336,16 @@ for (const [label, answer] of [
   test(`a Claude setup token with ${label} is unknown authentication`, async () => {
     const { read } = setupTokenReader(answer);
     const { launch, tokens } = setupLaunch();
-    assert.deepEqual(await read(api(), agent("claude", "claude-opus-4-6"), "claude", at, launch, "usage", tokens), { auth: "unknown", status: "unknown" });
+    assert.deepEqual(await read({ paseo: api(), agent: agent("claude", "claude-opus-4-6"), source: "claude", at, session: route(launch, tokens) }), { auth: "unknown", status: "unknown" });
   });
 }
 
 test("a Claude setup token known only by its flag is unknown authentication, without a request", async () => {
   const { read, calls } = setupTokenReader(() => new Response(JSON.stringify(scopeDenied), { status: 403 }));
   const { launch } = setupLaunch();
-  assert.deepEqual(await read(api(), agent("claude", "claude-opus-4-6"), "claude", at, launch), { auth: "unknown", status: "unknown" });
+  assert.deepEqual(await read({ paseo: api(), agent: agent("claude", "claude-opus-4-6"), source: "claude", at, session: route(launch) }), { auth: "unknown", status: "unknown" });
   const legacy = { env: {}, authEnv: { CLAUDE_CODE_OAUTH_TOKEN: true } };
-  assert.deepEqual(await read(api(), agent("claude", "claude-opus-4-6"), "claude", at, legacy, "usage", { CLAUDE_CODE_OAUTH_TOKEN: SETUP_TOKEN }),
+  assert.deepEqual(await read({ paseo: api(), agent: agent("claude", "claude-opus-4-6"), source: "claude", at, session: route(legacy, { CLAUDE_CODE_OAUTH_TOKEN: SETUP_TOKEN }) }),
     { auth: "unknown", status: "unknown" }, "a saved flag without a fingerprint never accepts a token");
   assert.deepEqual(calls, []);
 });
@@ -381,28 +387,28 @@ test("a Codex access token is planned on the rate limits Codex reads for it, bou
   let snapshot: Record<string, unknown> = {};
   const { read, envs } = accessTokenReader(() => snapshot);
   const { launch, tokens } = accessLaunch();
-  const limited = await read(api(), agent("codex"), "codex", at, launch, "usage", tokens);
+  const limited = await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch, tokens) });
   assert.equal(limited.auth, "subscription");
   assert.equal(limited.status, "limited");
   assert.equal(limited.windows?.find((window) => window.usedPct === 100)?.resetAt, "2026-10-16T14:14:22.000Z");
   assert.ok(limited.identity);
   assert.equal(envs[0]?.CODEX_ACCESS_TOKEN, ACCESS_TOKEN, "Codex attaches the session's own token");
-  assert.equal((await read(api(), agent("codex"), "codex", at, launch, "identity", tokens)).identity, limited.identity);
+  assert.equal((await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch, tokens), mode: "identity" })).identity, limited.identity);
 
   const rotated = accessLaunch("at-fixture-rotated-token");
-  assert.equal((await read(api(), agent("codex"), "codex", at, rotated.launch, "usage", rotated.tokens)).identity, limited.identity,
+  assert.equal((await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: rotated })).identity, limited.identity,
     "rotating the token for the same seat keeps the reservation");
   snapshot = { account: accountRead({ userId: "user-b" }) };
-  assert.notEqual((await read(api(), agent("codex"), "codex", at, launch, "usage", tokens)).identity, limited.identity);
+  assert.notEqual((await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch, tokens) })).identity, limited.identity);
   snapshot = { authStatus: { authMethod: "agentIdentity", authToken: null }, account: accountRead({ workspaceRouting: null }) };
-  assert.equal((await read(api(), agent("codex"), "codex", at, launch, "usage", tokens)).status, "limited", "a legacy agent identity is read the same way");
+  assert.equal((await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch, tokens) })).status, "limited", "a legacy agent identity is read the same way");
 });
 
 test("Codex's explicit usage permission decides when given; otherwise the stopped model's windows do", async () => {
   let snapshot: Record<string, unknown> = {};
   const { read } = accessTokenReader(() => snapshot);
   const { launch, tokens } = accessLaunch();
-  const check = () => read(api(), agent("codex"), "codex", at, launch, "usage", tokens);
+  const check = () => read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch, tokens) });
   snapshot = { rateLimits: rateLimits({ ordinaryUsageAllowed: true }) };
   assert.equal((await check()).status, "ready");
   snapshot = { rateLimits: rateLimits({ ordinaryUsageAllowed: false, rateLimits: { limitId: "codex", primary: { usedPercent: 20, resetsAt: reset(until) }, secondary: null } }) };
@@ -433,7 +439,7 @@ for (const [label, snapshot] of [
   test(`Codex access-token usage with ${label} is unknown`, async () => {
     const { read } = accessTokenReader(() => snapshot);
     const { launch, tokens } = accessLaunch();
-    const check = await read(api(), agent("codex"), "codex", at, launch, "usage", tokens);
+    const check = await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch, tokens) });
     assert.equal(check.status, "unknown");
     assert.notEqual(check.auth, "api");
   });
@@ -484,13 +490,13 @@ test("a running Codex is asked for its login in one session, and for rate limits
   const check = async (replies: Record<number, unknown>, { launch, tokens }: { launch: ReturnType<typeof captureLaunch>; tokens?: ReturnType<typeof captureTokens> }) => {
     const codex = await fakeCodex(t, replies);
     const read = createSubscriptionReader({ fetch: async () => response(baseUsage) });
-    const result = await read(api({ codex: { command: [codex.command] } }), here, "codex", at, launch, "usage", tokens);
+    const result = await read({ paseo: api({ codex: { command: [codex.command] } }), agent: here, source: "codex", at, session: route(launch, tokens) });
     return { result, sent: await codex.sent() };
   };
 
   // The same answers through the injected check give the same reading.
   const access = accessLaunch();
-  const injected = await accessTokenReader(() => ({})).read(api(), agent("codex"), "codex", at, access.launch, "usage", access.tokens);
+  const injected = await accessTokenReader(() => ({})).read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: access });
   assert.equal(injected.status, "limited");
   for (const authMethod of ["personalAccessToken", "agentIdentity"]) {
     const token = await check({ ...answers, 4: { result: { authMethod, authToken: null } } }, access);
@@ -528,25 +534,24 @@ test("Codex's own auth status decides the route; CODEX_API_KEY, which its app-se
     fetch: async () => { throw new Error("must not fetch"); },
   });
   const launch = captureLaunch({ env: { CODEX_API_KEY: "unused-by-app-server", CODEX_HOME: "/nonexistent/codex-home" } });
-  assert.equal((await read(api(), agent("codex"), "codex", at, launch)).auth, "api");
+  assert.equal((await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch) })).auth, "api");
   authStatus = { authMethod: null, authToken: null };
-  assert.equal((await read(api(), agent("codex"), "codex", at, launch)).auth, "unknown");
+  assert.equal((await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch) })).auth, "unknown");
   authStatus = undefined;
-  assert.equal((await read(api(), agent("codex"), "codex", at, launch)).auth, "unknown");
+  assert.equal((await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch) })).auth, "unknown");
   authStatus = { authMethod: "chatgpt", authToken: null };
-  assert.equal((await read(api(), agent("codex"), "codex", at, launch)).auth, "unknown", "a ChatGPT login is read from its saved login, which is absent here");
+  assert.equal((await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch) })).auth, "unknown", "a ChatGPT login is read from its saved login, which is absent here");
   assert.equal(probes, 4);
   const flagOnly = captureLaunch({ env: { CODEX_ACCESS_TOKEN: ACCESS_TOKEN } });
-  assert.deepEqual(await read(api(), agent("codex"), "codex", at, flagOnly), { auth: "unknown", status: "unknown" });
+  assert.deepEqual(await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(flagOnly) }), { auth: "unknown", status: "unknown" });
   assert.equal(probes, 4, "an unavailable token is not probed");
 });
 
 test("a session the plugin never saw is checked with the token its daemon and provider configuration launch it with", async () => {
   const { read, calls } = setupTokenReader(() => new Response(JSON.stringify(scopeDenied), { status: 403 }));
-  const check = await read(api({ "claude-ci": { extends: "claude", env: { CLAUDE_CODE_OAUTH_TOKEN: SETUP_TOKEN } } }),
-    agent("claude-ci", "claude-opus-4-6"), "claude", at);
+  const check = await read({ paseo: api({ "claude-ci": { extends: "claude", env: { CLAUDE_CODE_OAUTH_TOKEN: SETUP_TOKEN } } }), agent: agent("claude-ci", "claude-opus-4-6"), source: "claude", at });
   assert.equal(check.status, "ready");
-  assert.equal(check.identity, (await read(api(), agent("claude", "claude-opus-4-6"), "claude", at, setupLaunch().launch, "usage", setupLaunch().tokens)).identity,
+  assert.equal(check.identity, (await read({ paseo: api(), agent: agent("claude", "claude-opus-4-6"), source: "claude", at, session: setupLaunch() })).identity,
     "bound to that token, as a captured session with it would be");
   assert.equal(calls[0]?.authorization, `Bearer ${SETUP_TOKEN}`);
 });
@@ -570,7 +575,7 @@ test("a saved Codex login keeps its account when usage cannot be read, but not w
     fetch: async () => { calls.push("usage"); return usage(); },
   });
   const launch = await codexLogin(t);
-  const bound = await read(api(), agent("codex"), "codex", at, launch, "identity");
+  const bound = await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch), mode: "identity" });
   assert.deepEqual(calls, ["status"]);
   const cases: Array<[() => Promise<Response>, object]> = [
     [() => Promise.reject(new TypeError("fetch failed")), bound],
@@ -583,7 +588,7 @@ test("a saved Codex login keeps its account when usage cannot be read, but not w
   for (const [answer, expected] of cases) {
     usage = answer;
     calls.length = 0;
-    assert.deepEqual(await read(api(), agent("codex"), "codex", at, launch), expected);
+    assert.deepEqual(await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch) }), expected);
     assert.deepEqual(calls, ["status", "usage"], "nothing is asked twice");
   }
 });
@@ -604,7 +609,7 @@ test("a saved Claude login has an account only once its profile confirms it", as
   });
   const check = async (mode: "identity" | "usage", expected: string[]) => {
     calls.length = 0;
-    const result = await read(api(), agent("claude", "claude-opus-4-6"), "claude", at, captureLaunch({ env: {} }), mode);
+    const result = await read({ paseo: api(), agent: agent("claude", "claude-opus-4-6"), source: "claude", at, session: opened({ env: {} }), mode });
     assert.deepEqual(calls, expected);
     return result;
   };
@@ -629,15 +634,15 @@ test("a closed daemon connection leaves the check as it is, before or after the 
   const launch = await codexLogin(t);
   const closed = CLOSED();
   const same = (error: unknown) => error === closed;
-  const lost = { config: { get: async () => { throw closed; } } } as unknown as Pick<PaseoApi, "config">;
+  const lost = scriptedPaseo({ configuration: [() => { throw closed; }] });
   for (const source of ["codex", "claude", "antigravity", "opencode"] as const) {
-    await assert.rejects(createSubscriptionReader()(lost, agent(source), source, at), same);
+    await assert.rejects(createSubscriptionReader()({ paseo: lost, agent: agent(source), source, at }), same);
   }
   const status = createSubscriptionReader({ codex: async () => { throw closed; }, run: async () => { throw closed; } });
-  await assert.rejects(status(api(), agent("codex"), "codex", at, launch), same);
-  await assert.rejects(status(api(), agent("claude"), "claude", at, captureLaunch({ env: {} })), same);
+  await assert.rejects(status({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch) }), same);
+  await assert.rejects(status({ paseo: api(), agent: agent("claude"), source: "claude", at, session: opened({ env: {} }) }), same);
   const usage = createSubscriptionReader({ codex: async () => codexStatus, fetch: async () => { throw closed; } });
-  await assert.rejects(usage(api(), agent("codex"), "codex", at, launch), same);
+  await assert.rejects(usage({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch) }), same);
 });
 
 test("two checks at once never lend each other an account", async (t) => {
@@ -649,10 +654,10 @@ test("two checks at once never lend each other an account", async (t) => {
     codex: async () => codexStatus,
     fetch: () => new Promise<Response>((_resolve, reject) => { fail = reject; asked(); }),
   });
-  const expected = await read(api(), agent("codex"), "codex", at, first, "identity");
-  const slow = read(api(), agent("codex"), "codex", at, first);
+  const expected = await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(first), mode: "identity" });
+  const slow = read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(first) });
   await waiting;
-  assert.deepEqual(await read(api(), agent("codex"), "codex", at, second), UNBOUND);
+  assert.deepEqual(await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(second) }), UNBOUND);
   fail(new TypeError("fetch failed"));
   assert.deepEqual(await slow, expected);
 });
@@ -660,18 +665,18 @@ test("two checks at once never lend each other an account", async (t) => {
 test("each check answers with its own result, so a note added to one never reaches the next", async () => {
   const read = createSubscriptionReader();
   const gateway = captureLaunch({ env: { OPENAI_BASE_URL: "http://localhost" } });
-  const first = await read(api(), agent("codex"), "codex", at, gateway);
+  const first = await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(gateway) });
   first.identity = "someone";
-  assert.deepEqual(await read(api(), agent("codex"), "codex", at, gateway), { auth: "api", status: "unknown" });
+  assert.deepEqual(await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(gateway) }), { auth: "api", status: "unknown" });
 });
 
 test("a Codex access token names its seat and quota in one native check, whichever is asked", async () => {
   let checks = 0;
   const { read } = accessTokenReader(() => { checks += 1; return {}; });
   const { launch, tokens } = accessLaunch();
-  const identity = await read(api(), agent("codex"), "codex", at, launch, "identity", tokens);
+  const identity = await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch, tokens), mode: "identity" });
   assert.equal(identity.status, "limited");
-  assert.deepEqual(await read(api(), agent("codex"), "codex", at, launch, "usage", tokens), identity);
+  assert.deepEqual(await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch, tokens) }), identity);
   assert.equal(checks, 2);
 });
 
@@ -681,8 +686,8 @@ test("an inherited command with arguments cannot be probed, except by the CLIs t
   const read = createSubscriptionReader({ run: probe, codex: probe, fetch: probe });
   const wrapped = (cli: string) => api({ child: { extends: "parent" }, parent: { extends: cli, command: ["wrapper", cli] } });
   const gateway = captureLaunch({ env: { OPENAI_BASE_URL: "http://localhost", ANTHROPIC_BASE_URL: "http://localhost" } });
-  for (const cli of ["codex", "claude"] as const) assert.deepEqual(await read(wrapped(cli), agent("child"), cli, at, gateway), UNBOUND);
-  assert.deepEqual(await read(wrapped("antigravity"), agent("child"), "antigravity", at, gateway), { auth: "subscription", status: "ready" });
+  for (const cli of ["codex", "claude"] as const) assert.deepEqual(await read({ paseo: wrapped(cli), agent: agent("child"), source: cli, at, session: route(gateway) }), UNBOUND);
+  assert.deepEqual(await read({ paseo: wrapped("antigravity"), agent: agent("child"), source: "antigravity", at, session: route(gateway) }), { auth: "subscription", status: "ready" });
   assert.equal(probes, 0);
 });
 
@@ -711,8 +716,7 @@ async function claudeGateway(t: TestContext) {
     home, probes: () => probes,
     /** The check for a provider configured with `url`, in a session opened as `launch`. */
     check: (url: string | undefined, launch: ReturnType<typeof captureLaunch> | undefined, trusted: TrustedGateways | undefined, mode: "identity" | "usage" = "usage", env: Record<string, string> = {}, who: PaseoAgent = claude) =>
-      read(api({ claude: { env: { CLAUDE_CONFIG_DIR: home, ANTHROPIC_AUTH_TOKEN: "fixture-gateway-key", ...(url === undefined ? { ANTHROPIC_BASE_URL: "" } : { ANTHROPIC_BASE_URL: url }), ...env } } }),
-        { ...who, cwd: home }, "claude", at, launch, mode, undefined, trusted),
+      read({ paseo: api({ claude: { env: { CLAUDE_CONFIG_DIR: home, ANTHROPIC_AUTH_TOKEN: "fixture-gateway-key", ...(url === undefined ? { ANTHROPIC_BASE_URL: "" } : { ANTHROPIC_BASE_URL: url }), ...env } } }), agent: { ...who, cwd: home }, source: "claude", at, session: route(launch), mode, trustedGateways: trusted }),
   };
 }
 
@@ -738,15 +742,14 @@ test("without trust for this provider and URL a base URL stays API billing", asy
     assert.deepEqual(await g.check(GATEWAY, openedOn(GATEWAY), trusted), { auth: "api", status: "unknown" }, JSON.stringify(trusted));
   }
   const bedrock = createSubscriptionReader({ run: async () => JSON.stringify({ loggedIn: true, authMethod: "third_party", apiProvider: "bedrock" }) });
-  assert.equal((await bedrock(api({ claude: { env: { CLAUDE_CONFIG_DIR: g.home, ANTHROPIC_BASE_URL: GATEWAY, CLAUDE_CODE_USE_BEDROCK: "1" } } }), { ...agent("claude", OPUS), cwd: g.home },
-    "claude", at, openedOn(null), "usage", undefined, trust("claude", "claude", GATEWAY))).auth, "api");
+  assert.equal((await bedrock({ paseo: api({ claude: { env: { CLAUDE_CONFIG_DIR: g.home, ANTHROPIC_BASE_URL: GATEWAY, CLAUDE_CODE_USE_BEDROCK: "1" } } }), agent: { ...agent("claude", OPUS), cwd: g.home }, source: "claude", at, session: route(openedOn(null)), mode: "usage", trustedGateways: trust("claude", "claude", GATEWAY) })).auth, "api");
 });
 
 test("a profile built on a trusted Claude provider does not inherit its trust", async (t) => {
   const home = await claudeHome(t);
   const read = createSubscriptionReader();
   const config = api({ claude: { env: { CLAUDE_CONFIG_DIR: home, ANTHROPIC_BASE_URL: GATEWAY } }, "claude-sub": { extends: "claude" } });
-  const check = (provider: string) => read(config, { ...agent(provider, OPUS), cwd: home }, "claude", at, openedOn(GATEWAY), "usage", undefined, trust("claude", "claude", GATEWAY));
+  const check = (provider: string) => read({ paseo: config, agent: { ...agent(provider, OPUS), cwd: home }, source: "claude", at, session: route(openedOn(GATEWAY)), mode: "usage", trustedGateways: trust("claude", "claude", GATEWAY) });
   assert.equal((await check("claude")).status, "ready");
   assert.equal((await check("claude-sub")).auth, "api");
 });
@@ -817,7 +820,7 @@ test("a trusted Codex gateway reads codex-lb pooled usage with its configured ke
   });
   const config = api({ codex: { env: { CODEX_LB_API_KEY: "fixture-gateway-key" } }, "codex-sub": { extends: "codex" } });
   const check = (mode: "identity" | "usage", who = agent("codex"), trusted: TrustedGateways | undefined = trust("codex", "codex", CODEX_LB)) =>
-    read(config, who, "codex", at, captureLaunch({ env: {} }), mode, undefined, trusted);
+    read({ paseo: config, agent: who, source: "codex", at, session: opened({ env: {} }), mode, trustedGateways: trusted });
   const identity = await check("identity");
   assert.ok(identity.identity);
   assert.deepEqual(identity, { auth: "subscription", status: "unknown", identity: identity.identity, gateway: identity.identity });
@@ -838,7 +841,7 @@ test("a trusted Codex gateway reads codex-lb pooled usage with its configured ke
 
 test("removing trust is API billing whatever login Codex reports, while an unreadable configuration waits", async () => {
   const check = (codex: () => Promise<never> | ReturnType<ReturnType<typeof codexGateway>>, trusted?: TrustedGateways) =>
-    createSubscriptionReader({ codex })(api(), agent("codex"), "codex", at, captureLaunch({ env: {} }), "usage", undefined, trusted);
+    createSubscriptionReader({ codex })({ paseo: api(), agent: agent("codex"), source: "codex", at, session: opened({ env: {} }), trustedGateways: trusted });
   for (const authMethod of ["chatgpt", "personalAccessToken", null, "something-new"]) {
     const codex = codexGateway("https://gateway.example/api", { authMethod });
     assert.equal((await check(codex, trust("codex", "codex", "https://gateway.example/api"))).status, "ready", String(authMethod));
@@ -855,7 +858,7 @@ test("a trusted gateway without readable usage or key still follows the notice",
   const check = (base: string, envKey: string | undefined, env: Record<string, string>) => createSubscriptionReader({
     codex: codexGateway(base, { envKey }),
     fetch: async () => { fetches++; return new Response("unavailable", { status: 503 }); },
-  })(api({ codex: { env } }), agent("codex"), "codex", at, captureLaunch({ env: {} }), "usage", undefined, trust("codex", "codex", base));
+  })({ paseo: api({ codex: { env } }), agent: agent("codex"), source: "codex", at, session: opened({ env: {} }), trustedGateways: trust("codex", "codex", base) });
   for (const [base, envKey, env, expected] of [
     ["https://gateway.example/api", "GATEWAY_KEY", { GATEWAY_KEY: "fixture-key" }, 0],
     [CODEX_LB, undefined, {}, 0], [CODEX_LB, "CODEX_LB_API_KEY", {}, 0],
@@ -873,7 +876,7 @@ test("a Codex gateway is one base URL under one model provider name", async () =
   const trusted = trust("codex", "codex", GATEWAY);
   const check = async (provider: string) => (await createSubscriptionReader({
     codex: async () => ({ account: {}, config: { config: { model_provider: provider, model_providers: { [provider]: { base_url: GATEWAY } } } } }),
-  })(api(), agent("codex"), "codex", at, captureLaunch({ env: { OPENAI_BASE_URL: "" } }), "usage", undefined, trusted)).identity;
+  })({ paseo: api(), agent: agent("codex"), source: "codex", at, session: opened({ env: { OPENAI_BASE_URL: "" } }), trustedGateways: trusted })).identity;
   assert.ok(await check("one"));
   assert.equal(await check("one"), await check("one"));
   assert.notEqual(await check("one"), await check("two"));
@@ -882,7 +885,7 @@ test("a Codex gateway is one base URL under one model provider name", async () =
 test("a Claude session seen opening on a base URL is not a login after its trust and configuration are gone", async () => {
   const read = createSubscriptionReader({ run: async () => { throw new Error("not probed"); } });
   const launch = routed(captureLaunch({ env: { ANTHROPIC_BASE_URL: "", ANTHROPIC_AUTH_TOKEN: "" } }), routeFingerprint(GATEWAY));
-  assert.equal((await read(api(), agent("claude", OPUS), "claude", at, launch)).auth, "api");
+  assert.equal((await read({ paseo: api(), agent: agent("claude", OPUS), source: "claude", at, session: route(launch) })).auth, "api");
 });
 
 test("a gateway only Claude's settings files name is not taken for a login by a provider that trusts one", async (t) => {
@@ -909,7 +912,7 @@ test("a gateway only Claude's settings files name is API billing until it is tru
 test("a base URL set for Codex's built-in provider is never a native login, nor a gateway", async () => {
   const check = (config: Record<string, unknown>, trusted?: TrustedGateways) => createSubscriptionReader({
     codex: async () => ({ account: { account: { type: "chatgpt" } }, config: { config }, authStatus: { authMethod: "chatgpt" } }),
-  })(api(), agent("codex"), "codex", at, captureLaunch({ env: { OPENAI_BASE_URL: "" } }), "usage", undefined, trusted);
+  })({ paseo: api(), agent: agent("codex"), source: "codex", at, session: opened({ env: { OPENAI_BASE_URL: "" } }), trustedGateways: trusted });
   // Codex 0.179.0 reports `openai_base_url` beside the provider, sends requests there, and ignores
   // a `base_url` under `model_providers.openai`.
   const topLevel = { model_provider: "openai", openai_base_url: GATEWAY };
@@ -926,7 +929,7 @@ test("a Codex configuration that leaves its own service in any way is no native 
   const check = (config: Record<string, unknown>, authMethod: string | undefined) => createSubscriptionReader({
     codex: async () => ({ ...codexStatus, config: { config }, authStatus: authMethod && { authMethod } }),
     fetch: () => { fetches += 1; return response(baseUsage); },
-  })(api(), agent("codex"), "codex", at, launch);
+  })({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch) });
   const builtin = (fields: Record<string, unknown>) => ({ model_providers: { openai: fields } });
   for (const config of [
     // Values Codex would not write still leave the native login unproven.

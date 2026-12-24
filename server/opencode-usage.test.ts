@@ -8,10 +8,12 @@ import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { createOpenCodeUsageReader } from "./opencode-usage";
 import { captureLaunch } from "./session-launch";
 import { createSubscriptionReader } from "./subscription";
-import { createResumer, type ResumerApi } from "./resumer";
+import { createResumer } from "./resumer";
 import { createJobStore } from "./store";
-import type { PaseoAgent, PaseoApi } from "./paseo-types";
+import type { PaseoAgent } from "./paseo-types";
 import { stalledBody } from "./test-responses";
+import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
+import { scriptedPaseo } from "./test-paseo";
 import { GRACE_MS } from "../shared/schedule";
 
 const GO_URL = "https://opencode.ai/zen/go/v1/usage";
@@ -817,10 +819,10 @@ test("the subscription reader sends OpenCode agents to the OpenCode reader with 
   data.message(SESSION, "idle", 10, LIVE_FREE_IDLE);
   const f = fakes();
   const read = createSubscriptionReader({ run: f.run, fetch: f.fetch as typeof fetch });
-  const api = { config: { get: async () => ({ config: { providers: {} } }) } } as unknown as Pick<PaseoApi, "config">;
+  const paseo = scriptedPaseo({ configuration: [{ config: { providers: {} } }] });
   const agent = { id: "a", provider: "opencode", cwd: "/tmp", model: FREE_MODEL,
     runtimeInfo: { provider: "opencode", sessionId: SESSION, model: FREE_MODEL } } as unknown as PaseoAgent;
-  const check = await read(api, agent, "opencode", at, captureLaunch({ env: { XDG_DATA_HOME: data.xdg } }));
+  const check = await read({ paseo, agent, source: "opencode", at, session: { launch: captureLaunch({ env: { XDG_DATA_HOME: data.xdg } }), tokens: undefined } });
   assert.equal(check.status, "limited");
   assert.equal(check.windows?.[0]?.resetAt, LIVE_FREE_RESET);
 });
@@ -846,7 +848,7 @@ async function scenario(
     activeTurn: null, pendingPermissions: [], attentionReason: null, archivedAt: null,
     runtimeInfo: { provider: "opencode", sessionId: SESSION, model },
   } as unknown as PaseoAgent;
-  const api = {
+  const api = createPaseoBinder()({
     workspaces: { ref: () => ({ refresh: async () => null }) },
     config: { get: async () => ({ config: { providers: { opencode: { env: { XDG_DATA_HOME: data.xdg } } } } }) },
     agents: {
@@ -860,7 +862,7 @@ async function scenario(
         ] }) },
       }),
     },
-  } as unknown as ResumerApi;
+  } as unknown as RawPaseo);
   const f = fakes(() => state.body);
   const fetchImpl = customFetch ?? ((url: string, options?: RequestInit) => f.fetch(url, options));
   const read = createSubscriptionReader({ run: f.run, fetch: (async (url: string, options?: RequestInit) => { state.fetches++; return fetchImpl(url, options); }) as typeof fetch });

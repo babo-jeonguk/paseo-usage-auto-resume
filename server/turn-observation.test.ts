@@ -6,12 +6,13 @@ import { test, type TestContext } from "node:test";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { PluginHookEvents, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import { createHistoryStore } from "./history";
-import type { PaseoAgent, ResumerApi } from "./paseo-types";
+import type { AgentTimelineEntry, PaseoAgent } from "./paseo-types";
 import { createSessionFreshness } from "./session-freshness";
 import type { ResumeJob } from "./reservation-row";
 import { createJobStore } from "./store";
 import { createStoredReservations } from "./stored-reservations";
 import { createLiveTurns, type LivePermit, type LiveStopOpportunity } from "./turn-observation";
+import { scriptedPaseo, unreadable, type PaseoScript } from "./test-paseo";
 
 // One ended turn, from the hook to its settlement: what it reads and in which order, what it
 // settles on its own, and what it lets a stop plan.
@@ -22,9 +23,10 @@ const LIMIT = "You've hit your limit · resets 3pm (Asia/Seoul)", LIMIT_RESET = 
 const LATER_LIMIT = "You've hit your limit · resets 5pm (Asia/Seoul)", LATER_RESET = new Date("2026-10-06T08:00:00.000Z");
 const OVERLOAD = "API Error: 529 Overloaded";
 const CLOSED = () => new Error("Daemon client closed");
-const UNREADABLE = () => Promise.reject(new Error("agent file is busy"));
+const UNREADABLE = unreadable();
 const completed: PluginTurnOutcome = { kind: "completed" };
 
+type AgentStep = NonNullable<PaseoScript["agent"]>[number];
 type Rows = Array<{ item: AgentTimelineItem; turnId?: string }>;
 type Step<T> = T | (() => T | Promise<T>);
 const take = async <T>(step: Step<T>): Promise<T> => (typeof step === "function" ? await (step as () => T | Promise<T>)() : step);
@@ -53,7 +55,7 @@ const notification: Rows = [
 
 interface World {
   /** One entry per agent read; the last one repeats. */
-  agents?: Array<Step<PaseoAgent | null>>;
+  agents?: PaseoScript["agent"];
   tails?: Array<Step<Rows>>;
   labs?: Step<boolean | null>;
   /** Runs when the provider settings are read, to fail that read. */
@@ -74,36 +76,25 @@ async function world(t: TestContext, row: ResumeJob | null, script: World = {}) 
   const history = createHistoryStore({ path: join(dir, "history.json"), now: () => NOW, onChange: () => { trace.push("history"); } });
   if (row) await store.update("a1", () => row);
   trace.length = 0;
-  const agents = [...(script.agents ?? [agent()])], tails = [...(script.tails ?? [tail("Done.")])];
-  const next = <T>(steps: T[]): T => (steps.length > 1 ? steps.shift()! : steps[0]!);
-  const api = {
-    config: { get: async () => { trace.push("cli"); await script.cli?.(); return { config: { providers: {} } }; } },
-    agents: {
-      ref: () => ({
-        refresh: async () => { trace.push("agent"); const found = await take(next(agents)); return found && { agent: found, project: null }; },
-        timeline: {
-          refetch: async () => {
-            trace.push("tail");
-            return { error: null, entries: (await take(next(tails))).map((entry, seqStart) => ({ ...entry, seqStart, timestamp: T0 })) };
-          },
-        },
-      }),
-    },
-  } as unknown as ResumerApi;
+  const paseo = scriptedPaseo({
+    configuration: [async () => { await script.cli?.(); return { config: { providers: {} } }; }],
+    agent: script.agents ?? [agent()],
+    tail: (script.tails ?? [tail("Done.")]).map((rows) => async () => (await take(rows)).map((entry, seqStart) => ({ ...entry, seqStart, timestamp: T0 }) as AgentTimelineEntry)),
+  }, (call) => { trace.push(call); });
   const sessions = createSessionFreshness();
   const admit = async (offer: LiveStopOpportunity) => { permits.push(await offer.admit("claude")); };
   const turns = createLiveTurns({
     sessions, now: () => NOW,
     rows: createStoredReservations({ store, history, now: () => NOW, random: () => 0 }),
     overloadRetry: async () => { trace.push("labs"); return take(script.labs === undefined ? false : script.labs); },
-    consider: async (_api, offer) => { trace.push("consider"); offers.push(offer); await (script.consider ?? admit)(offer); },
+    consider: async (_paseo, offer) => { trace.push("consider"); offers.push(offer); await (script.consider ?? admit)(offer); },
   });
   return {
     trace, said, offers, permits, store, sessions, admit,
     ended: (outcome: PluginTurnOutcome = completed, fields: { parentAgentId?: string; turnId?: string | null } = {}) => turns.ended({
       agent: { id: "a1", workspaceId: "w", parentAgentId: fields.parentAgentId ?? null, provider: "claude", cwd: "/repo", title: null, metadata: {}, background: false },
       turnId: fields.turnId === undefined ? "turn-1" : fields.turnId, outcome,
-    } as PluginHookEvents["agent.turn.after"], api),
+    } as PluginHookEvents["agent.turn.after"], paseo),
     row: async () => (await store.list())[0] ?? null,
     results: async () => (await history.list()).map(({ outcome, reason }) => `${outcome}/${reason}`),
   };
@@ -185,7 +176,7 @@ test("a stop is offered with what the turn saw, and its permit holds until the s
 });
 
 test("what a stop may still plan is read once, last, and refused when the turn or agent moved on", async (t) => {
-  const cases: Array<[name: string, last: Step<PaseoAgent | null>, tagged: boolean, lastTail: Rows | null, admitted: boolean]> = [
+  const cases: Array<[name: string, last: AgentStep, tagged: boolean, lastTail: Rows | null, admitted: boolean]> = [
     ["unchanged", agent(), true, null, true],
     ["unreadable, turn known", UNREADABLE, true, null, false],
     ["unreadable, turn unknown", UNREADABLE, false, null, true],
@@ -331,7 +322,7 @@ test("a finish proven late needs the turn's start and its whole closing message;
 
 test("a turn proven ordinary late ends its own reservation once, whatever became of the session", async (t) => {
   for (const asked of [true, false]) {
-    const run = async (row: ResumeJob | null, final: Rows, last: Step<PaseoAgent | null> = agent(), during: (w: Awaited<ReturnType<typeof world>>) => void | Promise<void> = () => {}) => {
+    const run = async (row: ResumeJob | null, final: Rows, last: AgentStep = agent(), during: (w: Awaited<ReturnType<typeof world>>) => void | Promise<void> = () => {}) => {
       const w = await world(t, row, {
         agents: [agent(), agent(), last], tails: [tail(LIMIT), final],
         consider: async (offer) => { await during(w); if (asked) await w.admit(offer); },

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import type { PaseoAgent } from "./paseo-types";
-import { createResumer, type ResumerApi } from "./resumer";
+import { createResumer } from "./resumer";
 import { createJobStore } from "./store";
 import { pinOf } from "./test-pins";
 import { captureLaunch } from "./session-launch";
@@ -14,6 +14,8 @@ import { createClaudeCredentialReader } from "./claude-credentials";
 import type { UsageSource } from "../shared/settings";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { nowhere } from "./test-home";
+import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
+import { scriptedPaseo } from "./test-paseo";
 
 const START = "2026-10-18T00:00:00.000Z";
 const SESSION = "2026-10-18T05:00:00.000Z";
@@ -64,7 +66,7 @@ async function harness(t: TestContext, source: UsageSource, plan: string) {
     id: "same-agent", provider, cwd: dir, model, status: "idle", updatedAt: START,
     lastUserMessageAt: START, activeTurn: null, pendingPermissions: [], attentionReason: null, archivedAt: null,
   } as unknown as PaseoAgent;
-  const api = {
+  const api = createPaseoBinder()({
     workspaces: { ref: () => ({ refresh: async () => null }) },
     config: { get: async () => ({ config: { providers: {
       [provider]: { extends: `${source}-base` },
@@ -78,7 +80,7 @@ async function harness(t: TestContext, source: UsageSource, plan: string) {
         timeline: { refetch: async () => ({ error: null, entries: [{ item: { type: "user_message", text: "Continue the fixture task" }, seqStart: 0 }] }) },
       }),
     },
-  } as unknown as ResumerApi;
+  } as unknown as RawPaseo);
   const read = createSubscriptionReader({
     readClaudeCredentials: createClaudeCredentialReader({ platform: "linux" }),
     codex: async (_command, _args, options) => {
@@ -309,8 +311,8 @@ for (const [source, keys] of API_ROUTES) for (const key of keys) {
   test(`${source} synthetic: ${key} excludes subscription resume before any probe`, async () => {
     const fail = async (): Promise<never> => { throw new Error("probe must not run"); };
     const read = createSubscriptionReader({ run: fail, codex: fail, fetch: fail });
-    const api = { config: { get: async () => ({ config: { providers: {} } }) } } as unknown as ResumerApi;
-    const check = await read(api, { provider: source, cwd: nowhere } as PaseoAgent, source, new Date(START), captureLaunch({ env: { [key]: "fixture" } }));
+    const paseo = scriptedPaseo({ configuration: [{ config: { providers: {} } }] });
+    const check = await read({ paseo, agent: { provider: source, cwd: nowhere } as PaseoAgent, source, at: new Date(START), session: { launch: captureLaunch({ env: { [key]: "fixture" } }), tokens: undefined } });
     assert.deepEqual(check, { auth: "api", status: "unknown" });
   });
 }

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { HistoryEntry } from "../shared/rpc";
-import type { ResumerApi } from "./paseo-types";
+import type { AgentRead } from "./paseo";
+import { createPaseoBinder } from "./paseo-adapter";
 import { createReservationLists } from "./reservation-lists";
+import type { PaseoAgent } from "./paseo-types";
 import type { ResumeJob } from "./reservation-row";
+import { rawPaseo, scriptedPaseo, unreadable } from "./test-paseo";
 
 // The two lists as a screen asks for them: which source names each field, what a missing agent
 // costs, and what fails the whole request.
@@ -26,32 +29,27 @@ type Step<T> = () => T | Promise<T>;
 function world(options: {
   jobs?: ResumeJob[]; entries?: HistoryEntry[];
   /** An agent not named here is gone. */
-  agents?: Record<string, Step<Live>>;
-  labels?: Step<Array<{ provider: string; label?: string }>>;
-  background?: (id: string) => Promise<boolean>;
+  agents?: Record<string, Step<Live | AgentRead>>;
+  labels?: Step<Map<string, string>>;
+  background?: Step<boolean>;
 }) {
   const trace: string[] = [];
   const read = <T>(name: string, value: T) => async () => { trace.push(name); await null; trace.push(`${name} read`); return value; };
-  const api = {
-    providers: { snapshot: async () => { trace.push("labels"); return { entries: await (options.labels?.() ?? []) }; } },
-    agents: {
-      ref: (id: string) => ({
-        refresh: async () => {
-          trace.push(`agent ${id}`);
-          const live = await options.agents?.[id]?.();
-          if (!live) return null;
-          const { project = null, ...agent } = live;
-          return { agent: { id, title: null, archivedAt: null, ...agent }, project };
-        },
-      }),
-    },
-  } as unknown as ResumerApi;
+  const paseo = scriptedPaseo({
+    labels: [() => options.labels?.() ?? new Map()],
+    agent: [async (id) => {
+      const answer = await options.agents?.[id]?.();
+      if (!answer || "kind" in answer) return answer ?? null;
+      const { project = null, ...live } = answer;
+      return { kind: "found", agent: { id, title: null, archivedAt: null, ...live } as unknown as PaseoAgent, project };
+    }],
+    isBackground: [(agent) => options.background?.() ?? !!agent.background],
+  }, (call, id) => { trace.push(id ? `${call} ${id}` : call); });
   const lists = createReservationLists({
     rows: { list: read("jobs", options.jobs ?? []) },
     history: { list: read("history", options.entries ?? []) },
-    isBackground: async (_api, agent) => { trace.push(`background ${agent.id}`); return options.background?.(agent.id) ?? !!agent.background; },
   });
-  return { trace, scheduled: () => lists.listScheduled(api), history: () => lists.listHistory(api) };
+  return { trace, scheduled: () => lists.listScheduled(paseo), history: () => lists.listHistory(paseo) };
 }
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -64,7 +62,7 @@ test("a reservation row takes its schedule from the store and its name and place
       job("front", { dueAt: "2026-10-06T10:00:00.000Z" }),
     ],
     agents: { front: () => ({ background: true }), late: () => ({ title: "  Fix login ", workspaceId: "w1", background: false, project: { projectName: "app", workspaceName: "main" } }) },
-    labels: () => [{ provider: "codex", label: " Codex Work " }],
+    labels: () => new Map([["codex", "Codex Work"]]),
   });
   const [front, ...others] = (await w.scheduled()).reverse();
   assert.deepEqual([front?.agentId, front?.background], ["front", false]);
@@ -103,18 +101,16 @@ test("a result keeps what was recorded and takes its title and place from the ag
   assert.deepEqual(w.trace.filter((step) => step.startsWith("agent")), ["agent a1", "agent gone", "agent blank"], "each agent is read once");
 });
 
-test("a provider without a readable, nonblank label in Paseo leaves the row without one", async () => {
-  for (const labels of [() => [], () => [{ provider: "codex" }], () => [{ provider: "codex", label: "  " }], () => { throw new Error("daemon busy"); }]) {
-    const w = world({ jobs: [job("a1")], entries: [entry("a1")], agents: { a1: () => ({}) }, labels });
-    for (const rows of [await w.scheduled(), await w.history()]) {
-      assert.deepEqual(rows.map((row) => [row.agentId, row.provider, "providerLabel" in row]), [["a1", "codex", false]]);
-    }
+test("a provider without a name in Paseo leaves the row without one", async () => {
+  const w = world({ jobs: [job("a1")], entries: [entry("a1")], agents: { a1: () => ({}) }, labels: () => new Map([["claude", "Claude"]]) });
+  for (const rows of [await w.scheduled(), await w.history()]) {
+    assert.deepEqual(rows.map((row) => [row.agentId, row.provider, "providerLabel" in row]), [["a1", "codex", false]]);
   }
 });
 
 test("each request names providers as Paseo does then, also in a result whose agent is gone", async () => {
   let label = "Codex Work";
-  const w = world({ jobs: [job("a1")], entries: [entry("gone", { title: "Kept title" })], agents: { a1: () => ({}) }, labels: () => [{ provider: "codex", label }] });
+  const w = world({ jobs: [job("a1")], entries: [entry("gone", { title: "Kept title" })], agents: { a1: () => ({}) }, labels: () => new Map([["codex", label]]) });
   for (label of ["Codex Work", "Codex Home"]) {
     assert.deepEqual((await w.scheduled()).map((row) => row.providerLabel), [label]);
     assert.deepEqual((await w.history()).map((row) => [row.provider, row.providerLabel, row.title, row.workspaceId]), [["codex", label, "Kept title", null]]);
@@ -125,7 +121,7 @@ test("an agent that cannot be read loses its details, like one that is gone, and
   const errors = t.mock.method(console, "error", () => {});
   const w = world({
     jobs: [job("a1"), job("a2", { background: undefined })], entries: [entry("a1", { title: "Kept" })],
-    agents: { a1: () => { throw new Error("agent file is busy"); }, a2: () => ({ title: "Fine", background: true }) },
+    agents: { a1: () => unreadable(), a2: () => ({ title: "Fine", background: true }) },
   });
   assert.deepEqual((await w.scheduled()).map(({ agentId, title, background }) => [agentId, title, background]), [["a1", null, false], ["a2", "Fine", true]]);
   assert.deepEqual((await w.history()).map(({ title, workspaceId }) => [title, workspaceId]), [["Kept", null]]);
@@ -145,7 +141,7 @@ test("a closed connection fails the request, whichever read meets it, and leaves
       "labels, with no rows": world({ labels: closed }),
       "every read": world({ ...rows, labels: closed, agents: { a1: closed, a2: closed } }),
       "one agent": world({ ...rows, agents: { ...agents, a2: closed } }),
-      "the background flag": world({ ...rows, agents, background: async () => closed() }),
+      "the background flag": world({ ...rows, agents, background: closed }),
     })) {
       await assert.rejects(w.scheduled(), (error) => error === CLOSED, `scheduled: ${name}`);
       await assert.rejects(w.history(), (error) => error === CLOSED, `history: ${name}`);
@@ -158,10 +154,30 @@ test("a closed connection fails the request, whichever read meets it, and leaves
   assert.deepEqual(unhandled.map(String), []);
 });
 
+test("of two connection errors the request fails with the one that came first, from two promise turns apart", async () => {
+  const agentLost = new Error("Daemon client closed"), labelsLost = new Error("Transport not connected: socket lost");
+  for (const list of ["listScheduled", "listHistory"] as const) {
+    for (const first of [agentLost, labelsLost]) {
+      const fail = new Map<Error, () => void>();
+      const lost = (error: Error) => () => new Promise((_, reject) => { fail.set(error, () => reject(error)); });
+      const paseo = createPaseoBinder()(rawPaseo({ agent: lost(agentLost), providers: lost(labelsLost) }));
+      const lists = createReservationLists({ rows: { list: async () => [job("a1")] }, history: { list: async () => [entry("a1")] } });
+      const failed = assert.rejects(lists[list](paseo), (error) => error === first, `${list}: ${first.message}`);
+      await settled();
+      fail.get(first)!();
+      // An agent's error passes two more joins than the labels'; one turn more, and it would lose here.
+      await null;
+      await null;
+      fail.get(first === agentLost ? labelsLost : agentLost)!();
+      await failed;
+    }
+  }
+});
+
 test("the stored rows are read first; only a legacy reservation's background waits for the labels", async () => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  const labels = async () => { await gate; return [{ provider: "codex", label: "Codex" }]; };
+  const labels = async () => { await gate; return new Map([["codex", "Codex"]]); };
   const agents = { a1: () => ({}) };
 
   const scheduled = world({ jobs: [job("a1", { background: undefined })], agents, labels });
@@ -179,9 +195,11 @@ test("the stored rows are read first; only a legacy reservation's background wai
 });
 
 test("a store that cannot be read fails its own list before Paseo is asked", async () => {
-  const api = new Proxy({}, { get: () => { throw new Error("Paseo was asked"); } }) as ResumerApi;
+  const asked: string[] = [];
+  const paseo = scriptedPaseo({}, (call) => { asked.push(call); });
   const broken = async () => { throw new Error("EIO"); };
-  const lists = createReservationLists({ rows: { list: broken }, history: { list: broken }, isBackground: async () => false });
-  await assert.rejects(lists.listScheduled(api), /EIO/);
-  await assert.rejects(lists.listHistory(api), /EIO/);
+  const lists = createReservationLists({ rows: { list: broken }, history: { list: broken } });
+  await assert.rejects(lists.listScheduled(paseo), /EIO/);
+  await assert.rejects(lists.listHistory(paseo), /EIO/);
+  assert.deepEqual(asked, []);
 });

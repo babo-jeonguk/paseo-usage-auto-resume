@@ -1,7 +1,5 @@
-import type { PaseoApi } from "./paseo-types";
+import type { DaemonConfig } from "./paseo";
 import { USAGE_SOURCES, type UsageSource } from "../shared/settings";
-
-export type DaemonConfig = Awaited<ReturnType<PaseoApi["config"]["get"]>>["config"];
 
 type ProviderEntry = {
   extends?: string;

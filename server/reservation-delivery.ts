@@ -1,15 +1,14 @@
 import type { ResumeNowResult, Waiting } from "../shared/rpc";
-import { isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways, type UsageSource } from "../shared/settings";
+import { isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
+import type { SubscriptionReader } from "./account-request";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, CLI_CHANGED, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
-import { isConnectionClosed } from "./connection";
 import { continuePrompt } from "./continue-prompt";
 import type { GatewayTrust, ProviderTrust } from "./gateway-trust";
-import type { GatewayContext } from "./native-check";
-import { titleOf, type AgentTimelineEntry, type PaseoAgent, type ResumerApi } from "./paseo-types";
+import type { AgentRead, Paseo } from "./paseo";
+import { titleOf, type AgentTimelineEntry, type PaseoAgent } from "./paseo-types";
 import { cliFor } from "./provider-config";
 import { autoDelay, onGateway, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
-import { agentOrThrow, paseoResumeReads } from "./resume-reads";
-import type { AssessedRoute, AtWrite, SessionFreshness, SessionRoute } from "./session-freshness";
+import type { AssessedRoute, AtWrite, SessionFreshness } from "./session-freshness";
 import type { StoredReservations } from "./stored-reservations";
 import type { ResumeJob } from "./reservation-row";
 import { isSubagent } from "./subagent";
@@ -18,17 +17,6 @@ type Mode = "auto" | "manual";
 
 type AutoResult = ResumeNowResult | { result: "skipped" } | { result: "postponed" };
 
-type InspectSubscription = (
-  api: ResumerApi,
-  agent: PaseoAgent,
-  source: UsageSource,
-  at: Date,
-  route: SessionRoute,
-  mode?: "identity" | "usage",
-  trustedGateways?: TrustedGateways,
-  gatewayContext?: GatewayContext,
-) => Promise<SubscriptionCheck>;
-
 type UsageDecision =
   | { kind: "go" }
   | { kind: "cancel"; outcome: Cancellation }
@@ -36,8 +24,8 @@ type UsageDecision =
   | { kind: "postpone"; renewsAt: Date | null; waiting: Waiting; usedUp: boolean };
 
 interface ReservationDelivery {
-  attempt(job: ResumeJob, api: ResumerApi, at: Date, mode: "auto"): Promise<AutoResult>;
-  attempt(job: ResumeJob, api: ResumerApi, at: Date, mode: "manual"): Promise<ResumeNowResult>;
+  attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "auto"): Promise<AutoResult>;
+  attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "manual"): Promise<ResumeNowResult>;
 }
 
 // The account and usage decision, kept separate from the reads that feed it.
@@ -100,15 +88,20 @@ function promptRecordedAfter(timeline: readonly AgentTimelineEntry[], since: str
   return timeline.some(({ item, timestamp }) => item.type === "user_message" && !!item.clientMessageId && Date.parse(timestamp) > after);
 }
 
+/** The agent, or null when it is gone; one that cannot be read fails the attempt with what kept it from being read. */
+function agentOrThrow(read: AgentRead): PaseoAgent | null {
+  if (read.kind === "unreadable") throw read.cause;
+  return read.agent;
+}
+
 export function createReservationDelivery(deps: {
   rows: StoredReservations;
   sessions: SessionFreshness;
   trust: GatewayTrust;
   readResumeSettings: () => Promise<ResumeSettings | null>;
-  inspect: InspectSubscription;
-  isBackground: (api: ResumerApi, agent: PaseoAgent) => Promise<boolean>;
+  readSubscription: SubscriptionReader;
 }): ReservationDelivery {
-  const { rows, sessions, trust, readResumeSettings, inspect, isBackground } = deps;
+  const { rows, sessions, trust, readResumeSettings, readSubscription } = deps;
   /** The settings where a failed read must not end the attempt: it counts as unreadable, which allows nothing. */
   const readSettingsOrUnreadable = async (): Promise<ProviderSettings | null> => {
     try { return await trust.read(); }
@@ -129,9 +122,9 @@ export function createReservationDelivery(deps: {
    * and the send. Resume now differs where the table says. Only the tick skips or postpones, so
    * each mode gets its own result type.
    */
-  function attempt(job: ResumeJob, api: ResumerApi, at: Date, mode: "auto"): Promise<AutoResult>;
-  function attempt(job: ResumeJob, api: ResumerApi, at: Date, mode: "manual"): Promise<ResumeNowResult>;
-  async function attempt(job: ResumeJob, api: ResumerApi, at: Date, mode: Mode): Promise<AutoResult> {
+  function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "auto"): Promise<AutoResult>;
+  function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "manual"): Promise<ResumeNowResult>;
+  async function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: Mode): Promise<AutoResult> {
     const manual = mode === "manual";
     // Its results say Resume now caused them; the tick's carry no trigger.
     const trigger = manual ? "manual" : undefined;
@@ -171,7 +164,7 @@ export function createReservationDelivery(deps: {
       if (agent && isSubagent(agent)) return cancel({ ...subagentCanceled(), title });
       if (!settings.resumeBackground) {
         if (job.background === true) return cancel({ ...backgroundOff(), title });
-        if (agent && (await isBackground(api, agent))) return cancel({ ...backgroundOff(), title });
+        if (agent && (await paseo.isBackground(agent))) return cancel({ ...backgroundOff(), title });
       }
       const gate = agentGate(job, agent, mode, source);
       if (gate && typeof gate === "object") return cancel({ ...gate, title });
@@ -193,22 +186,24 @@ export function createReservationDelivery(deps: {
     if ("result" in first) return first;
     const { settings } = first;
     // The CLI behind the job's provider: a provider whose CLI no longer resumes its agents cancels.
-    const source = cliFor((await api.config.get()).config, job.provider);
+    const source = cliFor((await paseo.configuration()).config, job.provider);
     if (!source) return cancel(canceled("unsupported_cli", `${job.provider} no longer runs Claude, Codex, Antigravity, or OpenCode`));
     if (job.cli && job.cli !== source) return cancel(CLI_CHANGED);
     const observation = sessions.begin(job.agentId);
-    const preAgent = agentOrThrow(await paseoResumeReads(api).agent(job.agentId));
+    const preAgent = agentOrThrow(await paseo.agent(job.agentId));
     observation.bindFirst(preAgent);
     const title = preAgent && titleOf(preAgent);
     const agent = await liveCheck(preAgent, settings, source, title);
     if ("result" in agent) return agent;
     if (!observation.current()) return stale();
     // Early inspection-derived results must not outlive a runtime session replacement either.
-    const earlySessionValid = () => observation.beforeEarlyResult(job.provider, () => paseoResumeReads(api).agent(job.agentId));
+    const earlySessionValid = () => observation.beforeEarlyResult(job.provider, () => paseo.agent(job.agentId));
     const session = await observation.settledRoute(job.provider, job, source);
     if (!observation.current()) return stale();
-    const check = await inspect(api, agent, source, at, session, undefined, settings.trustedGateways,
-      { for: "delivery", identity: job.identity, holds: () => first.unchanged() && session.holds() });
+    const check = await readSubscription({
+      paseo, agent, source, at, session, trustedGateways: settings.trustedGateways,
+      gatewayContext: { for: "delivery", identity: job.identity, holds: () => first.unchanged() && session.holds() },
+    });
     if (!observation.current()) return stale();
     // An attempt that may no longer send: its unchanged pending row is canceled when its gateway's
     // trust is gone, and otherwise, or while the settings cannot be read, left as it is.
@@ -251,14 +246,14 @@ export function createReservationDelivery(deps: {
     // the agent record lost. On Paseo 0.18 and earlier, reading the timeline loads a closed agent,
     // which the continue would reopen anyway. One that cannot be read leaves the agent's message
     // time to decide.
-    if (job.stoppedAt && promptRecordedAfter(await paseoResumeReads(api).tail(job.agentId), job.stoppedAt)) {
+    if (job.stoppedAt && promptRecordedAfter(await paseo.tail(job.agentId), job.stoppedAt)) {
       return cancel({ ...NEW_MESSAGE, title });
     }
     // The usage lookup takes seconds, and Paseo's send unarchives an agent, clears its permission
     // requests and replaces a running turn, so the agent and the switches are read once more just
     // before the claim. The agent is read first, then the provider settings and the workspace's
     // background flag, and Labs last, so a switch turned off during any of them is seen.
-    const latestAgent = agentOrThrow(await paseoResumeReads(api).agent(job.agentId));
+    const latestAgent = agentOrThrow(await paseo.agent(job.agentId));
     const latestTitle = (latestAgent && titleOf(latestAgent)) ?? title;
     const latestRead = await providerGate(latestTitle);
     if ("result" in latestRead) return latestRead;
@@ -269,7 +264,7 @@ export function createReservationDelivery(deps: {
     // A gateway's trust and route can change without a session event, so both are checked against the
     // settings just read.
     if (onGateway(check)) {
-      const latest = await inspect(api, rechecked, source, at, session, "identity", latestRead.settings.trustedGateways);
+      const latest = await readSubscription({ paseo, agent: rechecked, source, at, session, mode: "identity", trustedGateways: latestRead.settings.trustedGateways });
       if (!observation.current()) return stale();
       // That check takes seconds too, so whatever it found is decided with the trust there is now.
       // Trust that changed without losing this gateway, even back again, leaves the reservation for
@@ -311,14 +306,11 @@ export function createReservationDelivery(deps: {
       await rows.finish(ticket, { kind: "restore" });
       return withdraw(latestTitle);
     }
-    try {
-      // A turn that starts after the last check is steered, not replaced, where the provider can.
-      await api.agents.ref(job.agentId).send(continuePrompt({ custom, note, kind: job.kind }), { activeTurnBehavior: "steer" });
-    } catch (error) {
-      // A send cut by the daemon closing may already have gone, and its claim is what the next
-      // start's recover() drops as interrupted. Only a real send failure is reported as one.
-      if (isConnectionClosed(error)) throw error;
-      await rows.finish(ticket, { kind: "failed", title: latestTitle, trigger, cause: error });
+    // A send cut by the daemon closing rejects here and keeps its claim, which the next start's
+    // recover() drops as interrupted: the continue may already have gone.
+    const send = await paseo.sendContinue(job.agentId, continuePrompt({ custom, note, kind: job.kind }));
+    if (!send.sent) {
+      await rows.finish(ticket, { kind: "failed", title: latestTitle, trigger, cause: send.cause });
       return { result: "send_failed" };
     }
     await rows.finish(ticket, { kind: "sent", title: latestTitle, trigger });

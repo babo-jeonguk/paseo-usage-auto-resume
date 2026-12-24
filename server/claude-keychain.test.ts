@@ -4,21 +4,24 @@ import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import type { PaseoAgent, PaseoApi } from "./paseo-types";
+import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
+import type { PaseoAgent } from "./paseo-types";
 import { captureLaunch } from "./session-launch";
 import { createSubscriptionReader } from "./subscription";
 import { createClaudeCredentialReader } from "./claude-credentials";
-import { createResumer, type ResumerApi } from "./resumer";
+import { createResumer } from "./resumer";
 import { createJobStore } from "./store";
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { nowhere } from "./test-home";
+import { scriptedPaseo } from "./test-paseo";
 
 const NOW = new Date("2026-10-20T00:00:00Z");
 const authEnv = Object.fromEntries(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"].map(key => [key, ""]));
 const api = { config: { get: async () => ({ config: { providers: { claude: { env: authEnv } } } }) },
-  workspaces: { ref: () => ({ refresh: async () => null }) } } as unknown as Pick<PaseoApi, "config" | "workspaces">;
+  workspaces: { ref: () => ({ refresh: async () => null }) } } as unknown as RawPaseo;
+const paseo = createPaseoBinder()(api);
 /** An agent timeline whose latest turn ended with `notice`. */
 const timelineOf = (notice: string) => ({ refetch: async () => ({ error: null, entries: [{ item: { type: "assistant_message", text: notice }, seqStart: 0 }] }) });
 const agent = { id: "fixture-agent", provider: "claude", cwd: nowhere, model: "claude-opus-4-6" } as PaseoAgent;
@@ -39,7 +42,7 @@ test("a macOS Claude subscription reaches account and usage verification", async
         ? { account: { uuid: "fixture-account", email: "fixture@example.invalid" }, organization: { uuid: "fixture-org" } }
         : { five_hour: { utilization: 10, resets_at: "2026-10-20T05:00:00Z" } }),
     };
-    const result = await createSubscriptionReader(options)(api, agent, "claude", NOW);
+    const result = await createSubscriptionReader(options)({ paseo, agent, source: "claude", at: NOW });
     assert.equal(result.auth, "subscription");
     assert.equal(result.status, "ready");
     assert.ok(result.identity);
@@ -87,10 +90,10 @@ for (const plan of ["pro", "max", "team"]) for (const window of ["five", "week"]
       status: "idle", lastUserMessageAt: null, pendingPermissions: [], activeTurn: null, attentionReason: null, archivedAt: null };
     const sent: string[] = [];
     const notice = `You've hit your limit. Resets at ${new Date(reset).toISOString()}`;
-    const host = { config: { get: async () => ({ config: { providers: { claude: { env } } } }) },
+    const host = createPaseoBinder()({ config: { get: async () => ({ config: { providers: { claude: { env } } } }) },
       workspaces: { ref: () => ({ refresh: async () => null }) },
       agents: { list: async () => ({ entries: [] }), ref: () => ({ refresh: async () => ({ agent: nativeAgent, project: null }),
-        send: async (text: string) => { sent.push(text); }, timeline: timelineOf(notice) }) } } as unknown as ResumerApi;
+        send: async (text: string) => { sent.push(text); }, timeline: timelineOf(notice) }) } } as unknown as RawPaseo);
     const store = createJobStore(join(home, "jobs.json"));
     const make = () => createResumer({ store: createJobStore(join(home, "jobs.json")), now: () => new Date(clock), readSubscription: read });
     const resumer = make();
@@ -134,17 +137,17 @@ for (const failure of ["locked", "missing", "denied", "timeout", "malformed", "e
         return Response.json({ account: { uuid: "other-account", email: "other@example.invalid" }, organization: { uuid: "other-org" } });
       },
     });
-    const result = await read(api, agent, "claude", NOW);
+    const result = await read({ paseo, agent, source: "claude", at: NOW });
     assert.equal(result.auth, "unknown");
     assert.equal(result.status, "unknown");
     assert.equal(requests, failure === "wrong-profile" ? 1 : 0);
     let clock = NOW.getTime();
     const sent: string[] = [];
     const nativeAgent = { ...agent, status: "idle", lastUserMessageAt: null, pendingPermissions: [], activeTurn: null, attentionReason: null, archivedAt: null };
-    const host = { ...api, agents: { list: async () => ({ entries: [] }), ref: () => ({
+    const host = createPaseoBinder()({ ...api, agents: { list: async () => ({ entries: [] }), ref: () => ({
       refresh: async () => ({ agent: nativeAgent, project: null }), send: async (text: string) => { sent.push(text); },
       timeline: timelineOf("You've hit your limit. Resets in 1 hour."),
-    }) } } as unknown as ResumerApi;
+    }) } } as unknown as RawPaseo);
     const store = createJobStore(join(home, "jobs.json"));
     const resumer = createResumer({ store, now: () => new Date(clock), readSubscription: read });
     await resumer.onTurnEnded({ agent: { id: agent.id, provider: "claude", workspaceId: null, parentAgentId: null, cwd: nowhere, title: null, metadata: {}, background: false }, turnId: "fixture-turn",
@@ -173,9 +176,9 @@ test("macOS: a locked Keychain can use the matching profile's fallback file", as
         : { five_hour: { utilization: 10 } });
     },
   });
-  const selected = { config: { get: async () => ({ config: { providers: { claude: {
+  const selected = scriptedPaseo({ configuration: [{ config: { providers: { claude: {
     env: { ...authEnv, CLAUDE_CONFIG_DIR: home, CLAUDE_SECURESTORAGE_CONFIG_DIR: home },
-  } } } }) } } as unknown as Pick<PaseoApi, "config">;
-  assert.equal((await read(selected, agent, "claude", NOW)).status, "ready");
+  } } } }] });
+  assert.equal((await read({ paseo: selected, agent, source: "claude", at: NOW })).status, "ready");
   assert.equal(await readFile(file, "utf8"), saved);
 });

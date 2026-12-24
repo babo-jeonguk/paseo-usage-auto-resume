@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { DaemonConfig } from "./provider-config";
+import type { DaemonConfig } from "./paseo";
 import { fingerprint, routeFingerprint } from "./session-launch";
 import { claudeBaseUrl, codexLbUsage, codexLbUsageUrl, codexRoute, MANAGED_SETTINGS, openedClaudeRoute } from "./trusted-gateway";
 

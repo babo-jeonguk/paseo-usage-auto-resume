@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSessionFreshness, eligibleFor } from "./session-freshness";
 import { captureLaunch, captureTokens, routed, type LaunchContext } from "./session-launch";
-import type { AgentRead } from "./resume-reads";
+import type { AgentRead } from "./paseo";
 import type { PaseoAgent } from "./paseo-types";
 
 // Whether what one operation observed about an agent's session still holds when it acts on it.
@@ -141,11 +141,11 @@ test("a guard from against() reads the epoch when called, so an open after it wa
 test("admission refuses a missing, archived or switched agent and treats unreadable by the caller's rule", () => {
   const fresh = createSessionFreshness();
   const op = fresh.begin("a1");
-  assert.equal(op.admit("codex", { kind: "missing" }, "allow"), null);
+  assert.equal(op.admit("codex", { kind: "missing", agent: null }, "allow"), null);
   assert.equal(op.admit("codex", found(agent({ archivedAt: "2026-10-06T00:00:00.000Z" } as Partial<PaseoAgent>)), "allow"), null);
   assert.equal(op.admit("codex", found(agent({ provider: "claude" } as Partial<PaseoAgent>)), "allow"), null);
-  assert.equal(op.admit("codex", { kind: "unreadable", cause: new Error("x") }, "deny"), null);
-  assert.equal(typeof op.admit("codex", { kind: "unreadable", cause: new Error("x") }, "allow"), "function");
+  assert.equal(op.admit("codex", { kind: "unreadable", agent: null, cause: new Error("x") }, "deny"), null);
+  assert.equal(typeof op.admit("codex", { kind: "unreadable", agent: null, cause: new Error("x") }, "allow"), "function");
   assert.equal(typeof op.admit("codex", found(agent()), "deny"), "function");
 });
 
@@ -183,8 +183,8 @@ test("with a bound ID, an early result rereads once and needs a readable, eligib
     [found(agent({ sessionId: "s2" })), false],
     [found(agent({ sessionId: "s1", provider: "claude" } as Partial<PaseoAgent>)), false],
     [found(agent({ sessionId: "s1", archivedAt: "2026-10-06T00:00:00.000Z" } as Partial<PaseoAgent>)), false],
-    [{ kind: "missing" }, false],
-    [{ kind: "unreadable", cause: new Error("x") }, false],
+    [{ kind: "missing", agent: null }, false],
+    [{ kind: "unreadable", agent: null, cause: new Error("x") }, false],
   ];
   for (const [result, expected] of cases) {
     const fresh = createSessionFreshness();

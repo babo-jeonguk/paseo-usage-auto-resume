@@ -67,9 +67,9 @@ async function check(homes: { HOME: string; USERPROFILE: string }, provider: Rec
   requests.length = 0;
   try {
     const read = createSubscriptionReader({ fetch: fixtureFetch });
-    const api = { config: { get: async () => ({ config: { providers: { [tool!]: provider } } }) } };
+    const paseo = { configuration: async () => ({ config: { providers: { [tool!]: provider } } }) };
     const agent = { id: "native-agent", provider: tool, cwd: root, model: tool === "claude" ? "claude-sonnet-4-6" : "gpt-5.5" } as unknown as PaseoAgent;
-    return await read(api as never, agent, tool!, new Date(), undefined, "usage");
+    return await read({ paseo, agent, source: tool!, at: new Date() });
   } finally {
     for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
   }
