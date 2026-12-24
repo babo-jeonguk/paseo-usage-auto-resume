@@ -31,6 +31,8 @@ const job = (fields: Partial<ResumeJob> = {}): ResumeJob => ({
 });
 const says = (text: string): AgentTimelineItem[] => [{ type: "user_message", text: "Go" }, { type: "assistant_message", text }];
 
+const DUE = { dueAt: "2026-10-06T02:59:00.000Z", resetAt: "2026-10-06T02:50:00.000Z" };
+
 interface World {
   /** Agents by ID, in the order Paseo lists them. */
   agents?: Record<string, Record<string, unknown>>;
@@ -40,6 +42,13 @@ interface World {
   resume?: Partial<ResumeSettings>;
   rows?: ResumeJob[];
 }
+
+const ROUTE = routeFingerprint(GATEWAY);
+/** A due reservation on a trusted gateway: the longest way to a send, for the tick and Resume now alike. */
+const ON_GATEWAY: World = {
+  agents: { a1: { provider: "claude", model: "m" } }, env: { ANTHROPIC_BASE_URL: GATEWAY }, settings: { trustedGateways: { claude: { cli: "claude", urls: [GATEWAY] } } },
+  rows: [job({ provider: "claude", cli: "claude", ...DUE, model: "m", identity: trustedGatewayIdentity("claude", GATEWAY, "m"), gatewayUrl: ROUTE, launch: { env: {}, authEnv: {}, route: ROUTE } })],
+};
 
 async function world(t: TestContext, given: World = {}) {
   const dir = await mkdtemp(join(tmpdir(), "usage-auto-resume-calls-"));
@@ -78,7 +87,8 @@ async function world(t: TestContext, given: World = {}) {
     } as unknown as RawPaseo);
   };
   const files = createJobStore(join(dir, "jobs.json"));
-  for (const row of given.rows ?? []) await files.update(row.agentId, () => row);
+  const save = async (rows: ResumeJob[] = []) => { for (const row of rows) await files.update(row.agentId, () => row); };
+  await save(given.rows);
   const hooks: { prompt?: () => void } = {};
   const resumer = createResumer({
     now: () => NOW, random: () => 0.5,
@@ -96,7 +106,7 @@ async function world(t: TestContext, given: World = {}) {
     }),
     readCodexConfig: async () => { trace.push("codex config"); return { config: { model_provider: "openai" } }; },
   });
-  return { trace, errors, resumer, host, hooks, rows: () => files.list(), clear: () => { trace.length = 0; } };
+  return { trace, errors, resumer, host, hooks, save, rows: () => files.list(), clear: () => { trace.length = 0; } };
 }
 const ended = (id: string, provider: string, outcome: PluginHookEvents["agent.turn.after"]["outcome"]) => ({
   agent: { id, workspaceId: "w1", parentAgentId: null, provider, cwd: "/repo", title: null, metadata: {}, background: false }, turnId: null, outcome,
@@ -189,17 +199,32 @@ test("a workspace that cannot be read is reported once for the plugin's lifetime
   assert.deepEqual(w.errors, ["[usage-auto-resume] could not read workspace w1; using the agent's own background flag Error: workspace is busy"]);
 });
 
+test("Resume now asks and sends only over the connection it came with, and a tick only over the attached one", async (t) => {
+  const attempt = (on: string) => [
+    "rows", "settings", `${on}config`, `${on}agent a1`, `${on}workspace w1`, `${on}config`, `${on}${TAIL("a1")}`,
+    `${on}agent a1`, "settings", `${on}workspace w1`, `${on}config`, "settings",
+    "write a1", "resume settings", "settings", `${on}${SEND("a1")}`, "write a1", "history",
+  ];
+  for (const [name, run] of [
+    ["own ", async (w, pin) => assert.deepEqual(await w.resumer.resumeNow(w.host("own "), "a1", pin), { result: "sent" })],
+    ["attached ", (w) => w.resumer.tick()],
+  ] as Array<[name: string, run: (w: Awaited<ReturnType<typeof world>>, pin: { id: string; dueAt: string }) => Promise<unknown>]>) {
+    const w = await world(t, { ...ON_GATEWAY, rows: [] });
+    await w.resumer.attach(w.host("attached "));
+    await w.save(ON_GATEWAY.rows);
+    const [row] = await w.rows();
+    w.clear();
+    await run(w, { id: row!.id, dueAt: row!.dueAt });
+    assert.deepEqual(w.trace, attempt(name), name);
+    assert.equal((await w.rows())[0]!.state, "sent", name);
+  }
+});
+
 test("nothing runs between the last permission and the send: what takes it away first stops the continue", async (t) => {
-  const due = { dueAt: "2026-10-06T02:59:00.000Z", resetAt: "2026-10-06T02:50:00.000Z" };
-  const trustedGateways = { claude: { cli: "claude" as const, urls: [GATEWAY] } };
-  const route = routeFingerprint(GATEWAY);
   type Lose = (resumer: Awaited<ReturnType<typeof world>>["resumer"]) => void;
   const cases: Array<[name: string, given: World, lose: Lose]> = [
-    ["the session closes", { agents: { a1: { provider: "antigravity" } }, rows: [job({ provider: "antigravity", ...due })] }, (resumer) => resumer.sessionClosed("a1")],
-    ["the gateway is no longer trusted", {
-      agents: { a1: { provider: "claude", model: "m" } }, env: { ANTHROPIC_BASE_URL: GATEWAY }, settings: { trustedGateways },
-      rows: [job({ provider: "claude", cli: "claude", ...due, model: "m", identity: trustedGatewayIdentity("claude", GATEWAY, "m"), gatewayUrl: route, launch: { env: {}, authEnv: {}, route } })],
-    }, (resumer) => resumer.providerSettingsChanged(DEFAULT_PROVIDER_SETTINGS)],
+    ["the session closes", { agents: { a1: { provider: "antigravity" } }, rows: [job({ provider: "antigravity", ...DUE })] }, (resumer) => resumer.sessionClosed("a1")],
+    ["the gateway is no longer trusted", ON_GATEWAY, (resumer) => resumer.providerSettingsChanged(DEFAULT_PROVIDER_SETTINGS)],
   ];
   for (const [name, given, lose] of cases) {
     const outcomes = new Set<string>();

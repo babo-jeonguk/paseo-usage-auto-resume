@@ -62,16 +62,17 @@ export function createPaseoBinder(): (raw: RawPaseo) => Paseo {
     }),
     providers: () => raw.providers.snapshot(),
     async labels() {
+      let snapshot;
       try {
-        const { entries } = await raw.providers.snapshot();
-        return new Map(entries.flatMap(({ provider, label }) => {
-          const name = label?.trim();
-          return name ? [[provider, name] as const] : [];
-        }));
+        snapshot = await raw.providers.snapshot();
       } catch (error) {
         throwIfConnectionClosed(error);
         return new Map();
       }
+      return new Map(snapshot.entries.flatMap(({ provider, label }) => {
+        const name = label?.trim();
+        return name ? [[provider, name] as const] : [];
+      }));
     },
     async sendContinue(agentId, text) {
       try {

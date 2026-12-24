@@ -8,6 +8,7 @@ import { continuePrompt } from "./continue-prompt";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings, type TrustedGateways } from "../shared/settings";
 import { createGatewayTrust } from "./gateway-trust";
 import { createHistoryStore } from "./history";
+import type { AccountRequest } from "./account-request";
 import type { SendResult } from "./paseo";
 import type { AgentTimelineEntry, PaseoAgent } from "./paseo-types";
 import type { SubscriptionCheck } from "./quota";
@@ -60,7 +61,7 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
   t.mock.method(console, "log", () => {});
   t.mock.method(console, "error", () => {});
   const trace: string[] = [];
-  const asked: Array<{ mode?: "identity" | "usage"; trustedGateways?: TrustedGateways }> = [];
+  const asked: AccountRequest[] = [];
   const sent: string[] = [];
   const store = createJobStore(join(dir, "jobs.json"), () => { trace.push("jobs"); });
   const history = createHistoryStore({ path: join(dir, "history.json"), now: () => AT, onChange: () => { trace.push("history"); } });
@@ -96,14 +97,14 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
   const delivery = createReservationDelivery({
     rows: queued, sessions, trust,
     readResumeSettings: async () => { trace.push("resume"); return take(script.resume === undefined ? labs() : script.resume); },
-    readSubscription: async ({ mode, trustedGateways }) => {
+    readSubscription: async (request) => {
       trace.push("usage");
-      asked.push({ mode, trustedGateways });
+      asked.push(request);
       return take(script.usage ?? check());
     },
   });
   return {
-    trace, sent, store, sessions, rows, asked,
+    trace, sent, store, sessions, rows, asked, paseo,
     settingsChanged: (settings: ProviderSettings | null) => trust.observe(settings),
     beforeClaim: (run: () => void) => { claiming = run; },
     onFinish: (run: NonNullable<typeof finishing>) => { finishing = run; },
@@ -368,11 +369,24 @@ test("a trusted gateway's route is checked again just before the claim", async (
   for (const [label, second, auto, manual] of cases) for (const mode of ["auto", "manual"] as const) {
     let checks = 0;
     const row = job({ identity: "route-a" });
-    const w = await world(t, row, { provider: provider({ trustedGateways }), usage: () => (++checks === 1 ? gateway("route-a") : second) });
+    const first = agent(), rechecked = agent();
+    const w = await world(t, row, { provider: provider({ trustedGateways }), agents: [first, rechecked], usage: () => (++checks === 1 ? gateway("route-a") : second) });
     const outcome = await w.attempt(mode);
     assert.deepEqual(outcome, mode === "auto" ? auto : manual, `${label} (${mode})`);
     assert.equal(w.sent.length, outcome.result === "sent" ? 1 : 0, label);
-    assert.deepEqual(w.asked, [{ mode: undefined, trustedGateways }, { mode: "identity", trustedGateways }], label);
+    const [before, again] = w.asked;
+    const { session, gatewayContext } = before!;
+    assert.ok(session && gatewayContext, label);
+    const asked = { paseo: w.paseo, source: "codex", at: AT, session, trustedGateways };
+    assert.deepEqual(w.asked, [
+      { ...asked, agent: first, gatewayContext: { for: "delivery", identity: "route-a", holds: gatewayContext.holds } },
+      { ...asked, agent: rechecked, mode: "identity" },
+    ], label);
+    assert.ok(before!.agent === first && again!.agent === rechecked && again!.session === session, `${label}: the agent as last read, in the same session`);
+    // Asked when it is needed, not when the check began.
+    assert.equal(gatewayContext.holds(), true, label);
+    w.settingsChanged(provider());
+    assert.equal(gatewayContext.holds(), false, label);
     if (outcome.result === "postponed" || outcome.result === "unverified") assert.deepEqual(plain(await w.row()), plain(row), "nothing is decided");
   }
 });

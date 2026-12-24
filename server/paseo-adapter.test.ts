@@ -12,20 +12,25 @@ const lost = () => Object.assign(new Error("lost"), { name: "DaemonConnectionErr
 const LIST = { filter: { statuses: ["idle", "error", "closed"], includeBackground: true }, sort: [{ key: "updated_at", direction: "desc" }], page: { limit: 200 } };
 
 type Answer = () => unknown;
-/** Paseo's API with one answer per method, and every call it got with its arguments. */
+/** Paseo's API with one answer per method, and every call it got with its arguments. A method taken off its object fails. */
 function host(answers: { refresh?: Answer; refetch?: Answer; send?: Answer; list?: Answer; workspace?: Answer; config?: Answer; snapshot?: Answer } = {}) {
   const calls: unknown[][] = [];
-  const call = (name: string, answer: Answer | undefined) => async (...args: unknown[]) => { calls.push([name, ...args]); return answer?.(); };
+  const call = (name: string, answer: Answer | undefined) => async function (this: { whole?: true } | undefined, ...args: unknown[]) {
+    if (!this?.whole) throw new Error(`${name} was called on its own`);
+    calls.push([name, ...args]);
+    return answer?.();
+  };
+  const whole = true;
   const raw = {
     agents: {
-      list: call("list", answers.list),
+      whole, list: call("list", answers.list),
       ref: (id: string) => ({
-        refresh: call(`refresh ${id}`, answers.refresh), send: call(`send ${id}`, answers.send), timeline: { refetch: call(`refetch ${id}`, answers.refetch) },
+        whole, refresh: call(`refresh ${id}`, answers.refresh), send: call(`send ${id}`, answers.send), timeline: { whole, refetch: call(`refetch ${id}`, answers.refetch) },
       }),
     },
-    workspaces: { ref: (id: string) => ({ refresh: call(`workspace ${id}`, answers.workspace) }) },
-    config: { get: call("config", answers.config) },
-    providers: { snapshot: call("snapshot", answers.snapshot) },
+    workspaces: { ref: (id: string) => ({ whole, refresh: call(`workspace ${id}`, answers.workspace) }) },
+    config: { whole, get: call("config", answers.config) },
+    providers: { whole, snapshot: call("snapshot", answers.snapshot) },
   } as unknown as RawPaseo;
   return { raw, calls };
 }
@@ -38,7 +43,7 @@ async function quietly<T>(run: () => Promise<T>): Promise<{ value: T; logged: un
   try { return { value: await run(), logged }; } finally { console.error = original; }
 }
 
-test("each agent read observes the agent and its project, its absence, or the ordinary error it hit", async () => {
+test("each agent read asks again and observes the agent and its project, its absence, or the ordinary error it hit", async () => {
   const failure = { not: "an Error" };
   const project = { projectName: "app", workspaceName: "main" };
   const answers: Array<[Answer, unknown]> = [
@@ -47,13 +52,17 @@ test("each agent read observes the agent and its project, its absence, or the or
     [() => null, { kind: "missing", agent: null }],
     [fails(failure), { kind: "unreadable", agent: null, cause: failure }],
   ];
-  for (const [refresh, read] of answers) {
-    const { raw, calls } = host({ refresh });
-    const answer = await createPaseoBinder()(raw).agent("a1");
+  // One connection throughout: an answer that was kept from an earlier read would show here.
+  let refresh: Answer = () => undefined;
+  const { raw, calls } = host({ refresh: () => refresh() });
+  const paseo = createPaseoBinder()(raw);
+  for (const [index, [next, read]] of answers.entries()) {
+    refresh = next;
+    const answer = await paseo.agent("a1");
     assert.deepEqual(answer, read);
     if (answer.kind === "found") assert.equal(answer.agent, AGENT);
     if (answer.kind === "unreadable") assert.equal(answer.cause, failure);
-    assert.deepEqual(calls, [["refresh a1"]], "asked once");
+    assert.deepEqual(calls, Array(index + 1).fill(["refresh a1"]), "asked once more");
   }
 });
 
@@ -137,9 +146,11 @@ test("the configuration, the agents to scan and the providers are Paseo's answer
 });
 
 test("labels are the nonblank names, and none when Paseo cannot give them", async () => {
-  const entries = [{ provider: "codex", label: " Codex Work " }, { provider: "claude", label: "  " }, { provider: "other" }, { provider: "none", label: null }];
+  const entries = [{ provider: "codex", label: " Codex Work " }, { provider: "claude", label: "  " }, { provider: "other" }, { provider: "none", label: null }, { provider: "mine", label: "First" }, { provider: "mine", label: "Last" }];
   const named = await quietly(() => createPaseoBinder()(host({ snapshot: () => ({ entries }) }).raw).labels());
-  assert.deepEqual([[...named.value], named.logged], [[["codex", "Codex Work"]], []]);
+  assert.deepEqual([[...named.value], named.logged], [[["codex", "Codex Work"], ["mine", "Last"]], []]);
+  const empty = await quietly(() => createPaseoBinder()(host({ snapshot: () => ({ entries: [] }) }).raw).labels());
+  assert.deepEqual([[...empty.value], empty.logged], [[], []]);
   const failed = await quietly(() => createPaseoBinder()(host({ snapshot: fails(new Error("busy")) }).raw).labels());
   assert.deepEqual([[...failed.value], failed.logged], [[], []]);
 });
