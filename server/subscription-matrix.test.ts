@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import type { PaseoAgent } from "./paseo-types";
-import { createResumer, type ResumerApi } from "./resumer";
+import { createResumer } from "./resumer";
 import { createJobStore } from "./store";
 import { pinOf } from "./test-pins";
 import { captureLaunch } from "./session-launch";
@@ -14,6 +14,7 @@ import { createClaudeCredentialReader } from "./claude-credentials";
 import type { UsageSource } from "../shared/settings";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { nowhere } from "./test-home";
+import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
 
 const START = "2026-10-18T00:00:00.000Z";
 const SESSION = "2026-10-18T05:00:00.000Z";
@@ -64,7 +65,7 @@ async function harness(t: TestContext, source: UsageSource, plan: string) {
     id: "same-agent", provider, cwd: dir, model, status: "idle", updatedAt: START,
     lastUserMessageAt: START, activeTurn: null, pendingPermissions: [], attentionReason: null, archivedAt: null,
   } as unknown as PaseoAgent;
-  const api = {
+  const api = createPaseoBinder()({
     workspaces: { ref: () => ({ refresh: async () => null }) },
     config: { get: async () => ({ config: { providers: {
       [provider]: { extends: `${source}-base` },
@@ -78,7 +79,7 @@ async function harness(t: TestContext, source: UsageSource, plan: string) {
         timeline: { refetch: async () => ({ error: null, entries: [{ item: { type: "user_message", text: "Continue the fixture task" }, seqStart: 0 }] }) },
       }),
     },
-  } as unknown as ResumerApi;
+  } as unknown as RawPaseo);
   const read = createSubscriptionReader({
     readClaudeCredentials: createClaudeCredentialReader({ platform: "linux" }),
     codex: async (_command, _args, options) => {

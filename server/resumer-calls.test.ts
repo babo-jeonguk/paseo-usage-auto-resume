@@ -8,11 +8,12 @@ import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings } from "../shared/settings";
 import { createHistoryStore } from "./history";
 import type { ResumeJob } from "./reservation-row";
-import { createResumer, type ResumerApi } from "./resumer";
+import { createResumer } from "./resumer";
 import { createJobStore } from "./store";
 import { createSubscriptionReader } from "./subscription";
 import { routeFingerprint } from "./session-launch";
 import { trustedGatewayIdentity } from "./trusted-gateway";
+import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
 
 // Whole flows against Paseo's own API: every call they make on it, in one order with the settings,
 // the stored rows and the account checks. A read that is added, dropped or moved can let a continue
@@ -52,9 +53,10 @@ async function world(t: TestContext, given: World = {}) {
     id, status: "idle", title: null, workspaceId: "w1", updatedAt: STOPPED, lastUserMessageAt: PROMPTED, activeTurn: null,
     pendingPermissions: [], attentionReason: null, archivedAt: null, labels: {}, ...agents[id],
   });
+  const bind = createPaseoBinder();
   const host = (name = "") => {
     const call = (step: string) => { trace.push(name + step); };
-    return {
+    return bind({
       agents: {
         list: async (query: unknown) => { call(`list ${JSON.stringify(query)}`); return { entries: Object.keys(agents).map((id) => ({ agent: snapshot(id), project: null })) }; },
         ref: (id: string) => ({
@@ -73,7 +75,7 @@ async function world(t: TestContext, given: World = {}) {
         return { config: { providers: { codex: { env }, claude: { env }, antigravity: { env } } } };
       } },
       providers: { snapshot: async () => { call("providers"); return { entries: [] }; } },
-    } as unknown as ResumerApi;
+    } as unknown as RawPaseo);
   };
   const files = createJobStore(join(dir, "jobs.json"));
   for (const row of given.rows ?? []) await files.update(row.agentId, () => row);

@@ -1,5 +1,4 @@
 import type { Paseo } from "./paseo";
-import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
 import { subscriptionModel, titleOf, type AgentTimelineEntry, type AgentTimelineItem, type PaseoAgent } from "./paseo-types";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
@@ -29,7 +28,6 @@ import { isSubagent } from "./subagent";
 import { createSessionFreshness, type Observation, type SessionRoute } from "./session-freshness";
 import { createReservationLists } from "./reservation-lists";
 
-export type { RawPaseo as ResumerApi } from "./paseo-adapter";
 
 /** Startup scan looks at agents active this recently; older stops are left to the user. */
 const SCAN_WINDOW_MS = 12 * 3_600_000;
@@ -468,25 +466,23 @@ export function createResumer(options: {
   /** `ready` for a start or a hook, which goes on without it: whatever needs it tries again. */
   const recover = (): Promise<void> => ready().catch(dropFailed);
 
-  const bind = createPaseoBinder();
   return {
-    rememberSession: (request: Parameters<typeof rememberSession>[0], raw?: Pick<RawPaseo, "config">) => rememberSession(request, raw && bind(raw as RawPaseo)),
+    rememberSession,
     sessionClosed,
-    attach: (raw: RawPaseo) => attach(bind(raw)),
-    onTurnEnded: (event: Parameters<typeof liveTurns.ended>[0], raw: RawPaseo) => liveTurns.ended(event, bind(raw)),
-    onTurnStarted: (agent: Parameters<typeof onTurnStarted>[0], raw: RawPaseo) => onTurnStarted(agent, bind(raw)),
+    attach,
+    onTurnEnded: liveTurns.ended,
+    onTurnStarted,
     forget,
     tick,
     recover,
-    scan: (raw: RawPaseo) => scan(bind(raw)),
+    scan,
     scanIfAttached,
-    listScheduled: (raw: RawPaseo) => lists.listScheduled(bind(raw)),
-    listHistory: (raw: RawPaseo) => lists.listHistory(bind(raw)),
+    ...lists,
     setEnabled: rows.setEnabled,
     setAllEnabled: rows.setAllEnabled,
     reschedule: rows.reschedule,
     setNote: rows.setNote,
-    resumeNow: (raw: RawPaseo, agentId: string, pin: Required<Pin>) => resumeNow(bind(raw), agentId, pin),
+    resumeNow,
     providerSettingsChanged,
     reconcileProviders: settingsRetirement.reconcileProviders,
     reconcileOverload: settingsRetirement.reconcileOverload,

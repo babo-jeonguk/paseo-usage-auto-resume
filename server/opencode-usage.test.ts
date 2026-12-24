@@ -8,10 +8,11 @@ import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { createOpenCodeUsageReader } from "./opencode-usage";
 import { captureLaunch } from "./session-launch";
 import { createSubscriptionReader } from "./subscription";
-import { createResumer, type ResumerApi } from "./resumer";
+import { createResumer } from "./resumer";
 import { createJobStore } from "./store";
 import type { PaseoAgent } from "./paseo-types";
 import { stalledBody } from "./test-responses";
+import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
 import { GRACE_MS } from "../shared/schedule";
 
 const GO_URL = "https://opencode.ai/zen/go/v1/usage";
@@ -846,7 +847,7 @@ async function scenario(
     activeTurn: null, pendingPermissions: [], attentionReason: null, archivedAt: null,
     runtimeInfo: { provider: "opencode", sessionId: SESSION, model },
   } as unknown as PaseoAgent;
-  const api = {
+  const api = createPaseoBinder()({
     workspaces: { ref: () => ({ refresh: async () => null }) },
     config: { get: async () => ({ config: { providers: { opencode: { env: { XDG_DATA_HOME: data.xdg } } } } }) },
     agents: {
@@ -860,7 +861,7 @@ async function scenario(
         ] }) },
       }),
     },
-  } as unknown as ResumerApi;
+  } as unknown as RawPaseo);
   const f = fakes(() => state.body);
   const fetchImpl = customFetch ?? ((url: string, options?: RequestInit) => f.fetch(url, options));
   const read = createSubscriptionReader({ run: f.run, fetch: (async (url: string, options?: RequestInit) => { state.fetches++; return fetchImpl(url, options); }) as typeof fetch });

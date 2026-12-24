@@ -18,8 +18,9 @@ const fixtureReader = async (_api: unknown, _agent: unknown, source: string) => 
   out = out.replace(/store: createJobStore\([^)]*\),/, (match) => `${match}\n    readSubscription: fixtureReader as never,`);
   out = out.replace(/(?:server\.addHook\("agent\.turn\.after",\s*async|server\.on\("agent\.turn_ended",)\s*\(event, \{ paseo \}\) => \{/, (match) =>
     `${match}\n      console.log("[usage-auto-resume] e2e-probe turn_ended agent=" + event.agent.id + " outcome=" + event.outcome.kind + " timeline.length=" + (Array.isArray((event as { timeline?: unknown[] }).timeline) ? (event as { timeline: unknown[] }).timeline.length : "absent"));`);
-  out = out.replace('void resumer.onTurnEnded(event, paseo).catch(report);',
-    'console.log("[usage-auto-resume] e2e-outcome " + JSON.stringify({ agentId: event.agent.id, outcome: event.outcome }));\n      void resumer.onTurnEnded(event, paseo).catch(report);');
+  // Entries up to v1.4.6 pass the hook's API; later ones pass what they bound it to.
+  out = out.replace(/void resumer\.onTurnEnded\(event, (?:paseo|host)\)\.catch\(report\);/, (match) =>
+    `console.log("[usage-auto-resume] e2e-outcome " + JSON.stringify({ agentId: event.agent.id, outcome: event.outcome }));\n      ${match}`);
   if (!['readSubscription: fixtureReader', 'e2e-probe', 'e2e-outcome'].every((marker) => out.includes(marker))) throw new Error('entry patch failed');
   return out;
 }

@@ -5,12 +5,13 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import type { PaseoAgent } from "./paseo-types";
-import { createResumer, type ResumerApi } from "./resumer";
+import { createResumer } from "./resumer";
 import { createSubscriptionReader } from "./subscription";
 import { createClaudeCredentialReader } from "./claude-credentials";
 import { createHash } from "node:crypto";
 import { createJobStore } from "./store";
 import { pinOf } from "./test-pins";
+import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings, type UsageSource } from "../shared/settings";
 import { reservationStateLine, summaryLabels } from "../client/reservation-labels";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
@@ -107,7 +108,7 @@ async function scenario(t: TestContext, profile: Profile, limit: "five" | "week"
     "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_GEMINI_BASE_URL",
   ].map(key => [key, ""]));
-  const api = {
+  const api = createPaseoBinder()({
     workspaces: { ref: () => ({ refresh: async () => null }) },
     config: { get: async () => ({ config: { providers: {
       [provider]: { extends: `${source}-base` },
@@ -124,7 +125,7 @@ async function scenario(t: TestContext, profile: Profile, limit: "five" | "week"
       }),
       create: () => { throw new Error("must never create a replacement agent"); },
     },
-  } as unknown as ResumerApi;
+  } as unknown as RawPaseo);
   const readSubscription = createSubscriptionReader({
     readClaudeCredentials: createClaudeCredentialReader({ platform: "darwin", runSecurity: async (args) => {
       keychainReads++;
