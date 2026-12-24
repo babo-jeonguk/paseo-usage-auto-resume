@@ -101,3 +101,31 @@ export async function gatewaySettings(page, provider, url, shot, settingsDir) {
   assert.equal(await page.getByText(changed, { exact: true }).count(), 0);
   await empty.click();
 }
+
+// The provider has no detected or saved address. Advanced is the only way to add its first gateway.
+export async function manualGateway(page, provider, shot) {
+  const button = name => page.getByRole('button', { name, exact: true });
+  const advanced = button('Trusted gateways');
+  const empty = button('Trusted gateways for ' + provider);
+  const saved = button('Trusted gateways (1) for ' + provider);
+  const url = 'https://manual.example/tenant/v1';
+  await page.getByRole('switch', { name: provider, exact: true }).waitFor();
+  assert.equal(await empty.count(), 0, 'a provider without a gateway has no disclosure');
+  assert.equal(await advanced.getAttribute('aria-expanded'), 'false');
+  await advanced.click();
+  await button('Manage gateways for ' + provider).click();
+  await shot('ui-gateway-advanced');
+  await button('Add gateway for ' + provider).click();
+  await page.getByLabel('Trusted gateway base URL for ' + provider, { exact: true }).fill(url);
+  await button('Trust ' + url + ' for ' + provider).click();
+  assert.equal(await saved.count(), 0);
+  await button('Confirm trust for ' + url + ' for ' + provider).click();
+  await saved.waitFor();
+  await advanced.click();
+  await saved.click();
+  await page.getByLabel('Trusted gateway ' + url, { exact: true }).waitFor();
+  await button('Gateway actions for ' + url + ' for ' + provider).click();
+  await button('Remove trust for ' + url + ' for ' + provider).click();
+  await saved.waitFor({ state: 'detached' });
+  assert.equal(await empty.count(), 0);
+}

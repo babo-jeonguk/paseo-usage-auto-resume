@@ -141,6 +141,7 @@ const agyCmd = (bin) => {
 if (suites.includes('claude')) {
   providers.claude = { ...withCmd(args.claude), env: claudeEnv('claude-cfg') };
   providers['claude-sub'] = { extends: 'claude', label: 'Claude Sub', ...withCmd(args.claude), env: claudeEnv('claude-sub-cfg') };
+  if (UI) providers['claude-manual'] = { extends: 'claude', label: 'Claude Manual', env: { ANTHROPIC_BASE_URL: '' } };
 }
 if (suites.includes('codex')) {
   await mkdir(codexHome, { recursive: true });
