@@ -22,13 +22,17 @@ const typedText = () => {
 function open(given: Given = {}, draft = typedText()) {
   let local: Local = startGatewayEdit();
   const props = { configured: null as string | null, urls: [] as readonly string[], saving: false, ...given };
-  const saves: Array<{ urls: string[]; message: string; settle(saved: boolean): void; fail(error: Error): void }> = [];
+  /** Every save, with the list its render's `onSave` came with and whether a menu was open as it started. */
+  const saves: Array<{ urls: string[]; message: string; from: readonly string[]; menuOpen: boolean; settle(saved: boolean): void; fail(error: Error): void }> = [];
   /** Settles what an earlier render invalidated before anything is shown, as React repeats a render. */
   const show = (): Shown => {
+    const from = props.urls;
     for (let pass = 0; pass < 5; pass += 1) {
       const inputs: Inputs = {
         ...props, label: "Work", draft: draft.get(), onDraft: draft.set, setLocal: (next) => { local = next; },
-        onSave: (urls, message) => new Promise((resolve, reject) => { saves.push({ urls, message, settle: resolve, fail: reject }); }),
+        onSave: (urls, message) => new Promise((resolve, reject) => {
+          saves.push({ urls, message, from, menuOpen: local?.kind === "menu", settle: resolve, fail: reject });
+        }),
       };
       const render = gatewayEdit(local, inputs);
       if (render.kind === "show") return render.panel;
@@ -208,12 +212,17 @@ test("an address trusted elsewhere meanwhile is no longer asked about", () => {
 
 test("a save belongs to the list it was pressed with, and clears only what it saved", async () => {
   const draft = typedText();
-  const panel = open({ urls: [A] }, draft);
+  const before = [A];
+  const panel = open({ urls: before }, draft);
   panel.adding().press();
   panel.type(B).ask.press();
-  const failed = panel.confirming()[0]!.confirm.press();
-  panel.give({ urls: [A, C], saving: true });
+  // Drawn before the list changed and pressed after: the save goes to the settings it was drawn from, which refuse it.
+  const drawn = panel.confirming()[0]!.confirm;
+  panel.give({ urls: [A, C] });
+  const failed = drawn.press();
   assert.deepEqual(panel.saves[0]!.urls, [A, B]);
+  assert.equal(panel.saves[0]!.from, before);
+  panel.give({ saving: true });
   const { confirm, cancel } = panel.confirming()[0]!;
   assert.deepEqual([confirm.disabled, cancel.disabled, panel.typing().editable, panel.show().cancelOnEscape], [true, true, false, null]);
   await confirm.press();
@@ -254,7 +263,7 @@ test("removing closes the menu at once and never brings it back", async () => {
   assert.deepEqual([panel.row(B).menu !== null, panel.row(A).menu], [true, null]);
   panel.row(B).menu!.remove!.press();
   assert.equal(panel.row(B).menu, null);
-  assert.deepEqual(panel.saves.map(({ urls, message }) => ({ urls, message })), [{ urls: [A, C], message: "Trusted gateway removed for Work" }]);
+  assert.deepEqual(panel.saves.map(({ urls, message, menuOpen }) => ({ urls, message, menuOpen })), [{ urls: [A, C], message: "Trusted gateway removed for Work", menuOpen: false }]);
   panel.saves[0]!.settle(false);
   await Promise.resolve();
   assert.deepEqual([panel.row(B).menu, draft.get()], [null, B]);
