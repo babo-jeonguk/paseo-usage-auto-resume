@@ -96,7 +96,8 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
     const claim = rows.claim(...args);
     await ahead;
     return claim;
-  } };
+  }, finish: async (ticket, end) => { finishing?.(end); return rows.finish(ticket, end); } };
+  let finishing: ((end: Parameters<typeof rows.finish>[1]) => void) | undefined;
   const trust = createGatewayTrust(async () => {
     trace.push("provider");
     const settings = await take(script.provider === undefined ? provider() : script.provider);
@@ -117,6 +118,7 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
     trace, sent, store, sessions, rows, inspectCalls,
     settingsChanged: (settings: ProviderSettings | null) => trust.observe(settings),
     beforeClaim: (run: () => void) => { claiming = run; },
+    onFinish: (run: NonNullable<typeof finishing>) => { finishing = run; },
     attempt: (mode: "auto" | "manual") => mode === "auto" ? delivery.attempt(row, api, AT, "auto") : delivery.attempt(row, api, AT, "manual"),
     row: async () => (await store.list())[0] ?? null,
     results: async () => (await history.list()).map((entry) => `${entry.outcome}${entry.reason ? `/${entry.reason}` : ""}${entry.trigger ? ` (${entry.trigger})` : ""}`),
@@ -325,6 +327,16 @@ test("a send that fails removes the row and is recorded; one cut by the daemon c
   await assert.rejects(cut.attempt("auto"), /Daemon client closed/);
   assert.equal((await cut.row())!.state, "sending");
   assert.deepEqual(await cut.results(), []);
+});
+
+test("a continue that went out is never taken for a failed one, whatever becomes of recording it", async (t) => {
+  const w = await world(t, job());
+  const ends: string[] = [];
+  w.onFinish((end) => { ends.push(end.kind); throw new Error("disk full"); });
+  await assert.rejects(w.attempt("auto"), /disk full/);
+  assert.deepEqual([w.sent.length, ends], [1, ["sent"]]);
+  assert.equal((await w.row())!.state, "sending", "the next start drops it instead of sending again");
+  assert.deepEqual(await w.results(), []);
 });
 
 test("two attempts at one reservation send one continue", async (t) => {
