@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
-import { continuePrompt } from "../shared/prompt";
+import { continuePrompt } from "./continue-prompt";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings, type TrustedGateways } from "../shared/settings";
 import { createGatewayTrust } from "./gateway-trust";
 import { createHistoryStore } from "./history";

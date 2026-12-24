@@ -190,6 +190,23 @@ test("capacity stages keep pending jobs, advance only after sending, and share t
   }
 });
 
+test("each capacity stage waits from its own failure, with a jitter drawn once", () => {
+  const stages: Array<[minutes: number, at: string]> = [
+    [3, "2026-10-30T00:00:00.000Z"], [10, "2026-10-30T01:00:00.000Z"], [25, "2026-10-30T02:00:00.000Z"],
+  ];
+  for (const random of [0, 0.5, 1]) {
+    let previous: ResumeJob | null = null;
+    for (const [index, [minutes, at]] of stages.entries()) {
+      let draws = 0;
+      const next: ResumeJob = written(replanOverload(previous, { ...reset, at: new Date(at) }, () => { draws += 1; return random; }));
+      assert.equal(next.overloadStep, index + 1);
+      assert.equal(Date.parse(next.dueAt) - Date.parse(at), Math.round(minutes * 60_000 * (0.8 + 0.4 * random)));
+      assert.equal(draws, 1);
+      previous = { ...next, state: "sent" };
+    }
+  }
+});
+
 test("a pending overload becomes a limit without consuming a continue and preserves user choices", () => {
   const pending = { ...written(replanOverload(null, reset, () => 0.5)), note: "remember", enabled: false, userChosenTime: true as const, dueAt: "2026-10-06T09:00:00.000Z" };
   const next = written(replan(pending, reset));

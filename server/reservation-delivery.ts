@@ -1,8 +1,8 @@
 import type { ResumeNowResult, Waiting } from "../shared/rpc";
-import { continuePrompt } from "../shared/prompt";
 import { isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways, type UsageSource } from "../shared/settings";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, CLI_CHANGED, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { isConnectionClosed } from "./connection";
+import { continuePrompt } from "./continue-prompt";
 import type { GatewayTrust, ProviderTrust } from "./gateway-trust";
 import type { GatewayContext } from "./native-check";
 import { titleOf, type AgentTimelineEntry, type PaseoAgent, type ResumerApi } from "./paseo-types";

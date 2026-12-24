@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
+import { continuePrompt } from "./continue-prompt";
 import { detectLimitStop } from "./limit";
 import { detectOverloadStop } from "./overload";
 import type { AgentTimelineEntry, AgentTimelineItem } from "./paseo-types";
@@ -67,4 +68,18 @@ test("an unnamed provider row interrupts the closing message of an exact turn; a
   assert.equal(overloaded(plugin, [null, plugin]), true);
   assert.equal(overloaded({ type: "reasoning", text: "Hm." }), false);
   assert.equal(overloaded(plugin, ["turn-1", { type: "reasoning", text: "Hm." }]), false);
+});
+
+test("neither built-in prompt, nor an answer that quotes it, reads as another stop", () => {
+  for (const text of [continuePrompt({ custom: null }), continuePrompt({ custom: null, kind: "overload" })]) {
+    assert.doesNotMatch(text, /overload|capacity|529|503|limit|quota|error/i);
+    for (const summary of [text, `I followed these instructions: ${text}`]) {
+      const timeline = [{ type: "assistant_message" as const, text: summary }];
+      for (const outcome of [{ kind: "completed" as const }, { kind: "failed" as const, error: { message: summary } }]) {
+        const turn = latestPromptEvidence(outcome, timeline);
+        assert.equal(detectLimitStop(turn, new Date()), null);
+        for (const source of ["codex", "claude", "antigravity"] as const) assert.equal(detectOverloadStop(turn, source), false);
+      }
+    }
+  }
 });
