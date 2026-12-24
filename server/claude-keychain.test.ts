@@ -14,6 +14,7 @@ import { createJobStore } from "./store";
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { nowhere } from "./test-home";
+import { scriptedPaseo } from "./test-paseo";
 
 const NOW = new Date("2026-10-20T00:00:00Z");
 const authEnv = Object.fromEntries(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
@@ -41,7 +42,7 @@ test("a macOS Claude subscription reaches account and usage verification", async
         ? { account: { uuid: "fixture-account", email: "fixture@example.invalid" }, organization: { uuid: "fixture-org" } }
         : { five_hour: { utilization: 10, resets_at: "2026-10-20T05:00:00Z" } }),
     };
-    const result = await createSubscriptionReader(options)(paseo, agent, "claude", NOW);
+    const result = await createSubscriptionReader(options)({ paseo, agent, source: "claude", at: NOW });
     assert.equal(result.auth, "subscription");
     assert.equal(result.status, "ready");
     assert.ok(result.identity);
@@ -136,7 +137,7 @@ for (const failure of ["locked", "missing", "denied", "timeout", "malformed", "e
         return Response.json({ account: { uuid: "other-account", email: "other@example.invalid" }, organization: { uuid: "other-org" } });
       },
     });
-    const result = await read(paseo, agent, "claude", NOW);
+    const result = await read({ paseo, agent, source: "claude", at: NOW });
     assert.equal(result.auth, "unknown");
     assert.equal(result.status, "unknown");
     assert.equal(requests, failure === "wrong-profile" ? 1 : 0);
@@ -175,9 +176,9 @@ test("macOS: a locked Keychain can use the matching profile's fallback file", as
         : { five_hour: { utilization: 10 } });
     },
   });
-  const selected = { configuration: async () => ({ config: { providers: { claude: {
+  const selected = scriptedPaseo({ configuration: [{ config: { providers: { claude: {
     env: { ...authEnv, CLAUDE_CONFIG_DIR: home, CLAUDE_SECURESTORAGE_CONFIG_DIR: home },
-  } } } }) };
-  assert.equal((await read(selected, agent, "claude", NOW)).status, "ready");
+  } } } }] });
+  assert.equal((await read({ paseo: selected, agent, source: "claude", at: NOW })).status, "ready");
   assert.equal(await readFile(file, "utf8"), saved);
 });

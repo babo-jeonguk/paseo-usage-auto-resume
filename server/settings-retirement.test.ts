@@ -5,11 +5,13 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings } from "../shared/settings";
 import { createHistoryStore } from "./history";
-import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
+import type { AgentRead } from "./paseo";
+import type { PaseoAgent } from "./paseo-types";
 import { createSettingsRetirement } from "./settings-retirement";
 import type { ResumeJob } from "./reservation-row";
 import { createJobStore } from "./store";
 import { createStoredReservations } from "./stored-reservations";
+import { scriptedPaseo, unreadable } from "./test-paseo";
 
 const AT = "2026-10-06T03:00:00.000Z";
 const row = (agentId: string, extra: Partial<ResumeJob> = {}): ResumeJob => ({
@@ -22,7 +24,7 @@ const settings = (extra: Partial<ProviderSettings> = {}): ProviderSettings => ({
 async function fixture(t: TestContext, jobs: ResumeJob[], given: {
   settings?: () => ProviderSettings | null;
   labs?: boolean | null;
-  agent?: (agentId: string) => unknown;
+  agent?: (agentId: string) => PaseoAgent | AgentRead | null;
   /** Runs after the rows were listed, as a concurrent change would. */
   afterList?: () => Promise<unknown>;
 }) {
@@ -34,7 +36,7 @@ async function fixture(t: TestContext, jobs: ResumeJob[], given: {
   const history = createHistoryStore({ path: join(dir, "history.json"), now: () => new Date(AT) });
   for (const job of jobs) await store.update(job.agentId, () => job);
   const rows = createStoredReservations({ store, history, random: Math.random, now: () => new Date(AT) });
-  const connection = (name = "") => createPaseoBinder()({ agents: { ref: (agentId: string) => ({ refresh: async () => { reads.push(name + agentId); return given.agent?.(agentId); } }) } } as unknown as RawPaseo);
+  const connection = (name = "") => scriptedPaseo({ agent: [(agentId) => given.agent?.(agentId) ?? null] }, (_call, agentId) => { reads.push(name + agentId); });
   let paseo = connection();
   const retirement = createSettingsRetirement({
     rows: { ...rows, list: async () => { const listed = await rows.list(); await given.afterList?.(); return listed; } },
@@ -51,7 +53,7 @@ async function fixture(t: TestContext, jobs: ResumeJob[], given: {
 }
 
 test("a sweep judges a disabled provider without an agent, and background agents one by one until the daemon closes", async (t) => {
-  const found = (labels = {}) => ({ agent: { labels } });
+  const found = (labels = {}) => ({ labels }) as PaseoAgent;
   const f = await fixture(t, [
     row("missing", { background: true }), row("unreadable", { background: true }), row("subagent", { background: true }),
     row("live", { background: true }), row("foreground"), row("closed", { background: true }), row("after", { background: true }),
@@ -59,7 +61,7 @@ test("a sweep judges a disabled provider without an agent, and background agents
   ], {
     settings: () => settings({ disabledProviders: ["claude"], resumeBackground: false }),
     agent: (agentId) => {
-      if (agentId === "unreadable") throw new Error("try later");
+      if (agentId === "unreadable") return unreadable();
       if (agentId === "closed") throw new Error("Daemon client closed");
       return agentId === "missing" ? null : found(agentId === "subagent" ? { "paseo.parent-agent-id": "parent" } : {});
     },

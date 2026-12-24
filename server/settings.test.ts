@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { DaemonConfig } from "./paseo";
 import { cliFor } from "./provider-config";
 import { discoverProviders } from "./providers";
+import { scriptedPaseo } from "./test-paseo";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, PROMPT_MAX_CHARS, providerSettings, ProviderSettingsSchema, ResumeSettingsSchema } from "../shared/settings";
 
 
@@ -20,7 +21,7 @@ test("every provider is on until it is turned off", () => {
 test("Better Paseo Antigravity has its own switch and a matching prefix alone does not enable a profile", async () => {
   const plugin = "better-paseo-antigravity";
   const entries = ["antigravity", plugin, plugin + "-work"].map((provider) => ({ provider }));
-  const found = await discoverProviders({ configuration: async () => ({ config: { providers: {} } }), providers: async () => ({ entries }) });
+  const found = await discoverProviders(scriptedPaseo({ configuration: [{ config: { providers: {} } }], providers: [{ entries }] }));
   assert.deepEqual(found.map(({ id, cli }) => [id, cli]), [["antigravity", "antigravity"], [plugin, "antigravity"]]);
   for (const { id } of found) {
     assert.equal(isProviderOn(id, DEFAULT_PROVIDER_SETTINGS), true);

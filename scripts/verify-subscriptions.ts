@@ -65,7 +65,7 @@ async function main() {
       },
     });
     const model = source === "codex" ? "gpt-6-astra" : source === "claude" ? "claude-opus-4-6" : "gemini-pro";
-    const check = await read(paseo, { id: "read-only-verification", provider, cwd: process.cwd(), model } as PaseoAgent, source, new Date());
+    const check = await read({ paseo, agent: { id: "read-only-verification", provider, cwd: process.cwd(), model } as PaseoAgent, source, at: new Date() });
     if (process.argv.includes("--expect-verified") && (!check.identity || check.auth !== "subscription" || check.status === "unknown")) verificationFailed = true;
     results.push({ provider, source, model, auth: check.auth, status: check.status,
       identityVerified: !!check.identity, windows: check.windows, nativeStatus, observedPlan, credentialState, requests,

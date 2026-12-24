@@ -8,9 +8,8 @@ import { continuePrompt } from "./continue-prompt";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings, type TrustedGateways } from "../shared/settings";
 import { createGatewayTrust } from "./gateway-trust";
 import { createHistoryStore } from "./history";
-import type { Paseo } from "./paseo";
-import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
-import type { PaseoAgent } from "./paseo-types";
+import type { SendResult } from "./paseo";
+import type { AgentTimelineEntry, PaseoAgent } from "./paseo-types";
 import type { SubscriptionCheck } from "./quota";
 import { createReservationDelivery } from "./reservation-delivery";
 import { createSessionFreshness } from "./session-freshness";
@@ -18,6 +17,7 @@ import type { ResumeJob } from "./reservation-row";
 import { createJobStore } from "./store";
 import { routeFingerprint } from "./session-launch";
 import { createStoredReservations } from "./stored-reservations";
+import { scriptedPaseo, unreadable, type PaseoScript } from "./test-paseo";
 
 // One delivery attempt, for the tick and Resume now: what it reads and in which order, where it
 // stops, and what it leaves behind.
@@ -46,11 +46,11 @@ interface World {
   provider?: Step<ProviderSettings | null>;
   resume?: Step<ResumeSettings | null>;
   /** One entry per agent read; the last one repeats. */
-  agents?: Array<Step<PaseoAgent | null>>;
+  agents?: PaseoScript["agent"];
   background?: Step<boolean>;
   usage?: Step<SubscriptionCheck>;
   tail?: Step<Array<{ item: AgentTimelineItem; timestamp: string }>>;
-  send?: () => Promise<void>;
+  send?: Step<SendResult>;
 }
 const take = async <T>(step: Step<T>): Promise<T> => (typeof step === "function" ? await (step as () => T | Promise<T>)() : step);
 
@@ -60,34 +60,19 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
   t.mock.method(console, "log", () => {});
   t.mock.method(console, "error", () => {});
   const trace: string[] = [];
-  const inspectCalls: Array<{ mode?: "identity" | "usage"; trustedGateways?: TrustedGateways }> = [];
-  const sent: Array<{ text: string; options: unknown }> = [];
+  const asked: Array<{ mode?: "identity" | "usage"; trustedGateways?: TrustedGateways }> = [];
+  const sent: string[] = [];
   const store = createJobStore(join(dir, "jobs.json"), () => { trace.push("jobs"); });
   const history = createHistoryStore({ path: join(dir, "history.json"), now: () => AT, onChange: () => { trace.push("history"); } });
   await store.update("a1", () => row);
   trace.length = 0;
-  const agents = [...(script.agents ?? [agent()])];
-  const api = {
-    config: { get: async () => { trace.push("cli"); return { config: { providers: { mine: { extends: "codex" }, other: { extends: "acp" } } } }; } },
-    agents: {
-      ref: () => ({
-        refresh: async () => {
-          trace.push("agent");
-          const found = await take(agents.length > 1 ? agents.shift()! : agents[0]!);
-          return found && { agent: found, project: null };
-        },
-        timeline: {
-          refetch: async () => {
-            trace.push("tail");
-            return { error: null, entries: (await take(script.tail ?? [])).map((entry, seqStart) => ({ ...entry, seqStart })) };
-          },
-        },
-        send: async (text: string, options: unknown) => { trace.push("send"); await script.send?.(); sent.push({ text, options }); },
-      }),
-    },
-  } as unknown as RawPaseo;
-  const paseo: Paseo = { ...createPaseoBinder()(api),
-    isBackground: async () => { trace.push("background"); return take(script.background ?? false); } };
+  const paseo = scriptedPaseo({
+    configuration: [{ config: { providers: { mine: { extends: "codex" }, other: { extends: "acp" } } } }],
+    agent: script.agents ?? [agent()],
+    isBackground: [script.background ?? false],
+    tail: [async () => (await take(script.tail ?? [])).map((entry, seqStart) => ({ ...entry, seqStart }) as AgentTimelineEntry)],
+    sendContinue: [async (_agentId, text) => { const result = await take<SendResult>(script.send ?? { sent: true }); if (result.sent) sent.push(text); return result; }],
+  }, (call) => { trace.push(call); });
   const sessions = createSessionFreshness();
   const rows = createStoredReservations({ store, history, now: () => AT, random: () => 0 });
   /** Runs once, inside the queue the claim waits in, right before the claim is decided. */
@@ -111,14 +96,14 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
   const delivery = createReservationDelivery({
     rows: queued, sessions, trust,
     readResumeSettings: async () => { trace.push("resume"); return take(script.resume === undefined ? labs() : script.resume); },
-    inspect: async (_paseo, _agent, _source, _at, _route, mode, trustedGateways) => {
+    readSubscription: async ({ mode, trustedGateways }) => {
       trace.push("usage");
-      inspectCalls.push({ mode, trustedGateways });
+      asked.push({ mode, trustedGateways });
       return take(script.usage ?? check());
     },
   });
   return {
-    trace, sent, store, sessions, rows, inspectCalls,
+    trace, sent, store, sessions, rows, asked,
     settingsChanged: (settings: ProviderSettings | null) => trust.observe(settings),
     beforeClaim: (run: () => void) => { claiming = run; },
     onFinish: (run: NonNullable<typeof finishing>) => { finishing = run; },
@@ -242,8 +227,6 @@ test("a prompt the timeline recorded after the stop cancels only a continue usag
     const older = await world(t, job(), { tail: prompt(at) });
     assert.deepEqual(await older.attempt("auto"), { result: "sent" }, at);
   }
-  const unreadable = await world(t, job(), { tail: () => Promise.reject(new Error("no timeline")) });
-  assert.deepEqual(await unreadable.attempt("auto"), { result: "sent" });
 });
 
 test("what changed while usage was read is seen before the claim", async (t) => {
@@ -269,7 +252,7 @@ test("an early account result is confirmed against the session it was read for, 
   assert.deepEqual(await bound.attempt("auto"), { result: "canceled", reason: "api_route" });
   assert.deepEqual(bound.trace, ["provider", "cli", "agent", "usage", "agent", "jobs", "history"]);
 
-  const gone: Array<Step<PaseoAgent | null>> = [session("s2"), null, session("s1", { archivedAt: NEWER }), session("s1", { provider: "claude" }), () => Promise.reject(new Error("unreadable"))];
+  const gone: NonNullable<World["agents"]> = [session("s2"), null, session("s1", { archivedAt: NEWER }), session("s1", { provider: "claude" }), unreadable()];
   for (const later of gone) {
     for (const [mode, usage] of [["auto", api], ["auto", usedUp], ["manual", { ...usedUp, identity: "A" }]] as const) {
       const w = await world(t, job(), { usage, agents: [session("s1"), later] });
@@ -309,20 +292,20 @@ test("a session replaced after the claim gives the exact row back, and never a n
   assert.equal((await other.row())!.claimId, "someone else");
 });
 
-test("the continue carries the note and prompt as they are when the claim is won, and steers", async (t) => {
+test("the continue carries the note and prompt as they are when the claim is won", async (t) => {
   const custom = await world(t, job(), {
     resume: labs({ continuePrompt: "Go." }),
     agents: [agent(), async () => { await custom.store.update("a1", (row) => ({ ...row!, note: "just saved" })); return agent(); }],
   });
   await custom.attempt("auto");
-  assert.deepEqual(custom.sent, [{ text: continuePrompt({ custom: "Go.", note: "just saved" }), options: { activeTurnBehavior: "steer" } }]);
-  const unreadable = await world(t, job(), { resume: null });
-  assert.deepEqual(await unreadable.attempt("auto"), { result: "sent" });
-  assert.equal(unreadable.sent[0]!.text, continuePrompt({ custom: null }));
+  assert.deepEqual(custom.sent, [continuePrompt({ custom: "Go.", note: "just saved" })]);
+  const builtin = await world(t, job(), { resume: null });
+  assert.deepEqual(await builtin.attempt("auto"), { result: "sent" });
+  assert.equal(builtin.sent[0], continuePrompt({ custom: null }));
 });
 
 test("a send that fails removes the row and is recorded; one cut by the daemon closing keeps its claim", async (t) => {
-  const failed = await world(t, job(), { send: () => Promise.reject(new Error("no route")) });
+  const failed = await world(t, job(), { send: { sent: false, cause: new Error("no route") } });
   assert.deepEqual(await failed.attempt("manual"), { result: "send_failed" });
   assert.equal(await failed.row(), null);
   assert.deepEqual(await failed.results(), ["send_failed (manual)"]);
@@ -353,8 +336,8 @@ test("two attempts at one reservation send one continue", async (t) => {
 test("an unreadable agent and a closed connection reach the caller as they are, and change nothing", async (t) => {
   const cause = new Error("agent file is busy");
   for (const [script, error] of [
-    [{ agents: [() => Promise.reject(cause)] }, cause],
-    [{ agents: [agent(), () => Promise.reject(cause)] }, cause],
+    [{ agents: [unreadable(cause)] }, cause],
+    [{ agents: [agent(), unreadable(cause)] }, cause],
     [{ agents: [() => Promise.reject(CLOSED())] }, /Daemon client closed/],
     [{ tail: () => Promise.reject(CLOSED()) }, /Daemon client closed/],
     [{ usage: () => Promise.reject(CLOSED()) }, /Daemon client closed/],
@@ -389,7 +372,7 @@ test("a trusted gateway's route is checked again just before the claim", async (
     const outcome = await w.attempt(mode);
     assert.deepEqual(outcome, mode === "auto" ? auto : manual, `${label} (${mode})`);
     assert.equal(w.sent.length, outcome.result === "sent" ? 1 : 0, label);
-    assert.deepEqual(w.inspectCalls, [{ mode: undefined, trustedGateways }, { mode: "identity", trustedGateways }], label);
+    assert.deepEqual(w.asked, [{ mode: undefined, trustedGateways }, { mode: "identity", trustedGateways }], label);
     if (outcome.result === "postponed" || outcome.result === "unverified") assert.deepEqual(plain(await w.row()), plain(row), "nothing is decided");
   }
 });

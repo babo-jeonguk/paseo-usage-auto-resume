@@ -15,6 +15,7 @@ import type { UsageSource } from "../shared/settings";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { nowhere } from "./test-home";
 import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
+import { scriptedPaseo } from "./test-paseo";
 
 const START = "2026-10-18T00:00:00.000Z";
 const SESSION = "2026-10-18T05:00:00.000Z";
@@ -310,8 +311,8 @@ for (const [source, keys] of API_ROUTES) for (const key of keys) {
   test(`${source} synthetic: ${key} excludes subscription resume before any probe`, async () => {
     const fail = async (): Promise<never> => { throw new Error("probe must not run"); };
     const read = createSubscriptionReader({ run: fail, codex: fail, fetch: fail });
-    const api = { configuration: async () => ({ config: { providers: {} } }) };
-    const check = await read(api, { provider: source, cwd: nowhere } as PaseoAgent, source, new Date(START), captureLaunch({ env: { [key]: "fixture" } }));
+    const paseo = scriptedPaseo({ configuration: [{ config: { providers: {} } }] });
+    const check = await read({ paseo, agent: { provider: source, cwd: nowhere } as PaseoAgent, source, at: new Date(START), session: { launch: captureLaunch({ env: { [key]: "fixture" } }), tokens: undefined } });
     assert.deepEqual(check, { auth: "api", status: "unknown" });
   });
 }

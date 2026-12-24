@@ -1,3 +1,4 @@
+import type { SubscriptionReader } from "./account-request";
 import type { Paseo } from "./paseo";
 import { subscriptionModel, titleOf, type AgentTimelineEntry, type AgentTimelineItem, type PaseoAgent } from "./paseo-types";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
@@ -14,20 +15,18 @@ import type { ResumeNowResult } from "../shared/rpc";
 import type { HistoryStore } from "./history";
 import type { ResumeJob } from "./reservation-row";
 import type { JobStore } from "./store";
-import { createSubscriptionReader, type SubscriptionReader } from "./subscription";
-import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways, type UsageSource } from "../shared/settings";
+import { createSubscriptionReader } from "./subscription";
+import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
 import { cliFor } from "./provider-config";
 import { createGatewayTrust } from "./gateway-trust";
 import { readCodexConfig } from "./codex-usage";
-import type { GatewayContext } from "./native-check";
 import { openedClaudeRoute, openedCodexRoute, type CodexConfigReader } from "./trusted-gateway";
 import { routeUrl, UNREAD_ROUTE } from "./session-launch";
 import { onGateway, unknownCheck } from "./quota";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
-import { createSessionFreshness, type Observation, type SessionRoute } from "./session-freshness";
+import { createSessionFreshness, type Observation } from "./session-freshness";
 import { createReservationLists } from "./reservation-lists";
-
 
 /** Startup scan looks at agents active this recently; older stops are left to the user. */
 const SCAN_WINDOW_MS = 12 * 3_600_000;
@@ -100,9 +99,9 @@ export function createResumer(options: {
   const settingsRetirement = createSettingsRetirement({ rows, readSettings, overloadRetry, currentPaseo: () => attached });
   let ticking = false;
   const sessions = createSessionFreshness(options.store.conflicts, rows.reroute);
-  const readSubscription = options.readSubscription ?? createSubscriptionReader();
-  const inspect = async (paseo: Paseo, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens, uncertain }: SessionRoute, mode?: "identity" | "usage", trustedGateways?: TrustedGateways, gatewayContext?: GatewayContext) => {
-    try { return await readSubscription(paseo, agent, source, at, uncertain ? { ...(launch ?? { env: {}, authEnv: {} }), uncertain } : launch, mode, tokens, trustedGateways, gatewayContext); }
+  const readAccount = options.readSubscription ?? createSubscriptionReader();
+  const readSubscription: SubscriptionReader = async (request) => {
+    try { return await readAccount(request); }
     catch (error) {
       // An unreadable account is that check's fallback; a closed connection says nothing about it.
       throwIfConnectionClosed(error);
@@ -115,7 +114,7 @@ export function createResumer(options: {
     trust.observe(settings);
   }
 
-  const delivery = createReservationDelivery({ rows, sessions, trust, readResumeSettings, inspect });
+  const delivery = createReservationDelivery({ rows, sessions, trust, readResumeSettings, readSubscription });
   const liveTurns = createLiveTurns({ rows, sessions, now, overloadRetry, consider: considerLiveStop });
   const lists = createReservationLists({ rows, history });
 
@@ -223,8 +222,10 @@ export function createResumer(options: {
     if (!read) return;
     const { settings } = read;
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
-    const check = await inspect(paseo, agent, source, at, session, stated || overload ? "identity" : "usage", settings.trustedGateways,
-      { for: "planning", observed, holds: () => read.unchanged() && session.holds() });
+    const check = await readSubscription({
+      paseo, agent, source, at, session, mode: stated || overload ? "identity" : "usage", trustedGateways: settings.trustedGateways,
+      gatewayContext: { for: "planning", observed, holds: () => read.unchanged() && session.holds() },
+    });
     // The stop belongs to the CLI it happened on, which the provider no longer runs, so nothing is
     // planned; a live stop read under two CLIs leaves in doubt which one its session runs.
     if (check.cliChanged) {

@@ -16,7 +16,8 @@ import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettin
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { continuePrompt } from "./continue-prompt";
 import { discoverProviders } from "./providers";
-import { createSubscriptionReader, type SubscriptionReader } from "./subscription";
+import type { SubscriptionReader } from "./account-request";
+import { createSubscriptionReader } from "./subscription";
 import { unknownCheck, type SubscriptionCheck } from "./quota";
 
 const START = new Date("2026-10-06T03:00:00.000Z");
@@ -241,7 +242,7 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
       },
     },
   } as unknown as RawPaseo;
-  const readSubscription: SubscriptionReader = options.readSubscription ?? (async (_api, agent, source, _at, _launch, mode) => {
+  const readSubscription: SubscriptionReader = options.readSubscription ?? (async ({ agent, source, mode }) => {
     // Antigravity has no account or quota probe; non-API routes follow the limit notice.
     if (source === "antigravity") return { auth: "subscription", status: "ready" };
     const email = await signedInAs(raw, agent.provider);
@@ -1422,8 +1423,8 @@ test("a stop that finds API billing keeps the session it checked, so a later sto
   // first stop finds API billing, and its next stop must find the same route.
   const launches: Array<Record<string, boolean> | undefined> = [];
   const { api, resumer } = await setup({ m1: { provider: "claude" } }, {
-    readSubscription: async (_api, _agent, _source, _at, launch) => {
-      launches.push(launch?.authEnv);
+    readSubscription: async ({ session }) => {
+      launches.push(session?.launch?.authEnv);
       return { auth: "api", status: "unknown" };
     },
   });
@@ -1454,8 +1455,8 @@ test("an account check never uses the session or saved launch of a provider the 
   // profile has its own CODEX_HOME.
   const launches: Array<string | undefined> = [];
   const { api, resumer } = await setup({ a1: { provider: "codex-reserve" } }, {
-    readSubscription: async (_api, _agent, _source, _at, launch) => {
-      launches.push(launch?.env.CODEX_HOME);
+    readSubscription: async ({ session }) => {
+      launches.push(session?.launch?.env.CODEX_HOME);
       return { auth: "subscription", status: "unknown", identity: "codex:reserve@example.com" };
     },
   });
@@ -1475,8 +1476,8 @@ test("a stop that finds API billing keeps the session the agent opened on the pr
   const launches: Array<string | undefined> = [];
   let route: "api" | "subscription" = "api";
   const { api, resumer, agents } = await setup({ a1: { provider: "codex" } }, {
-    readSubscription: async (_api, agent, _source, _at, launch) => {
-      if (agent.provider === "codex-reserve") launches.push(launch?.env.CODEX_HOME);
+    readSubscription: async ({ agent, session }) => {
+      if (agent.provider === "codex-reserve") launches.push(session?.launch?.env.CODEX_HOME);
       return route === "api" ? { auth: "api", status: "unknown" } : { auth: "subscription", status: "unknown", identity: "codex:reserve@example.com" };
     },
   });
@@ -3937,8 +3938,8 @@ test("Resume now that loses to a tick reports the continue as sending, or change
     const manualRead = new Promise<void>((resolve) => { releaseManual = resolve; });
     let manualApi: Paseo | null = null;
     const { raw, api, sent, resumer } = await setup({ a1: { provider: "codex" } }, {
-      readSubscription: async (caller) => {
-        if (caller === manualApi) await manualRead;
+      readSubscription: async ({ paseo }) => {
+        if (paseo === manualApi) await manualRead;
         return ready;
       },
     });
@@ -4283,7 +4284,7 @@ test("overload reserves three stages, verifies before each send, and records one
   const modes: unknown[] = [];
   const { resumer, api, sent } = await setup({ a: { provider: "codex" } }, {
     readResumeSettings: async () => ({ ...labs, continuePrompt: "CUSTOM" }),
-    readSubscription: async (_api, _agent, _source, _at, _launch, mode) => {
+    readSubscription: async ({ mode }) => {
       modes.push(mode); return { auth: "subscription", status: "ready", identity: "account" };
     },
   });
@@ -4378,7 +4379,7 @@ test("Labs is rechecked after usage and never cancels an already claimed send", 
   let duringUsage = async () => {};
   const { resumer, raw, api, sent } = await setup({ a: { provider: "codex" } }, {
     readResumeSettings: async () => settings,
-    readSubscription: async (_api, _agent, _source, _at, _launch, mode) => {
+    readSubscription: async ({ mode }) => {
       if (mode !== "identity") await duringUsage();
       return { auth: "subscription", status: "ready" };
     },
@@ -4452,7 +4453,7 @@ test("a limit conversion during verification prevents the stale overload claim",
   let replace = false;
   const { resumer, api, sent } = await setup({ a: { provider: "codex" } }, {
     readResumeSettings: async () => labs,
-    readSubscription: async (_api, _agent, _source, _at, _launch, mode) => {
+    readSubscription: async ({ mode }) => {
       if (replace && mode !== "identity") await store.update("a", current => current ? { ...current, kind: undefined, overloadStep: undefined } : undefined);
       return { auth: "subscription", status: "ready" };
     },
@@ -4875,8 +4876,8 @@ test("rememberSession skips caching launch context and automation tokens for sub
     "sub-id": { provider: "codex" },
     "top-id": { provider: "codex" },
   }, {
-    readSubscription: async (_api, agent, _source, _at, launch, _mode, tokens) => {
-      seen.set(agent.id, { launch, tokens });
+    readSubscription: async ({ agent, session }) => {
+      seen.set(agent.id, { launch: session?.launch, tokens: session?.tokens });
       return { auth: "subscription", status: "ready", identity: "account" };
     },
   });
@@ -5144,7 +5145,7 @@ test("delivery cancels with subagent when a parent link is added during the usag
     a1: { provider: "codex", title: "Adopted auto" },
     a2: { provider: "codex", title: "Adopted manual" },
   }, {
-    readSubscription: async (_api, agent, _source, _at, _launch, mode) => {
+    readSubscription: async ({ agent, mode }) => {
       if (mode !== "identity") duringUsage(agent.id);
       return { auth: "subscription", status: "ready", identity: "account" };
     },
@@ -5313,9 +5314,9 @@ for (const phase of ["usage", "prompt"] as const) {
   test(`a same-provider session replacement during ${phase} lookup invalidates delivery`, async () => {
     let replace: (() => void) | undefined;
     const { api, sent, resumer } = await setup({ a1: { provider: "codex" } }, {
-      readSubscription: async (_api, _agent, _source, _at, launch) => {
+      readSubscription: async ({ session }) => {
         if (phase === "usage") replace?.();
-        return launch?.authEnv.OPENAI_API_KEY ? { auth: "api", status: "unknown" } : ready;
+        return session?.launch?.authEnv.OPENAI_API_KEY ? { auth: "api", status: "unknown" } : ready;
       },
       readResumeSettings: async () => {
         if (phase === "prompt") replace?.();
@@ -5435,8 +5436,8 @@ test("a ready result without the pinned account cannot authorize delivery", asyn
 test("an observed close invalidates the current check without losing the previous launch", async () => {
   let close: (() => void) | undefined;
   const { api, resumer, sent } = await setup({ a1: { provider: "codex" } }, {
-    readSubscription: async (_api, _agent, _source, _at, launch) => {
-      assert.equal(launch?.env.CODEX_HOME, dir);
+    readSubscription: async ({ session }) => {
+      assert.equal(session?.launch?.env.CODEX_HOME, dir);
       close?.();
       return ready;
     },
@@ -5550,7 +5551,7 @@ test("a live stop in a session seen on a trusted gateway binds its route and con
   const seen: Array<{ mode: string | undefined; trusted: unknown }> = [];
   const { api, resumer, sent } = await setup({ a1: { provider: "codex" } }, {
     readSettings: async () => gatewaySettings,
-    readSubscription: async (_api, _agent, _source, _at, _launch, mode, _tokens, trusted) => {
+    readSubscription: async ({ mode, trustedGateways: trusted }) => {
       seen.push({ mode, trusted });
       return onGateway("route-a");
     },
@@ -5621,7 +5622,7 @@ test("settings that cannot be read while a stop is planned leave its reservation
   let reads = 0, unreadable = false;
   const { api, resumer } = await setup({ a1: { provider: "codex" } }, {
     readSettings: async () => (unreadable && ++reads > 1 ? null : gatewaySettings),
-    readSubscription: async (_api, _agent, _source, _at, _launch, _mode, _tokens, trusted) => trusted ? onGateway("route-a") : { auth: "api", status: "unknown" },
+    readSubscription: async ({ trustedGateways }) => trustedGateways ? onGateway("route-a") : { auth: "api", status: "unknown" },
   });
   void resumer.rememberSession(codexOpen);
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
@@ -5818,8 +5819,8 @@ for (const mode of ["auto", "manual"] as const) {
       if (change === "before usage") source = "codex";
       const world = await setup(agents, {
         readSettings: async () => settings,
-        readSubscription: async (...args) => {
-          const result = await read(...args);
+        readSubscription: async (request) => {
+          const result = await read(request);
           if (change === "after usage") source = "codex";
           return result;
         },

@@ -1,14 +1,14 @@
 import type { ResumeNowResult, Waiting } from "../shared/rpc";
-import { isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways, type UsageSource } from "../shared/settings";
+import { isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
+import type { SubscriptionReader } from "./account-request";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, CLI_CHANGED, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { continuePrompt } from "./continue-prompt";
 import type { GatewayTrust, ProviderTrust } from "./gateway-trust";
-import type { GatewayContext } from "./native-check";
 import type { AgentRead, Paseo } from "./paseo";
 import { titleOf, type AgentTimelineEntry, type PaseoAgent } from "./paseo-types";
 import { cliFor } from "./provider-config";
 import { autoDelay, onGateway, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
-import type { AssessedRoute, AtWrite, SessionFreshness, SessionRoute } from "./session-freshness";
+import type { AssessedRoute, AtWrite, SessionFreshness } from "./session-freshness";
 import type { StoredReservations } from "./stored-reservations";
 import type { ResumeJob } from "./reservation-row";
 import { isSubagent } from "./subagent";
@@ -16,17 +16,6 @@ import { isSubagent } from "./subagent";
 type Mode = "auto" | "manual";
 
 type AutoResult = ResumeNowResult | { result: "skipped" } | { result: "postponed" };
-
-type InspectSubscription = (
-  paseo: Paseo,
-  agent: PaseoAgent,
-  source: UsageSource,
-  at: Date,
-  route: SessionRoute,
-  mode?: "identity" | "usage",
-  trustedGateways?: TrustedGateways,
-  gatewayContext?: GatewayContext,
-) => Promise<SubscriptionCheck>;
 
 type UsageDecision =
   | { kind: "go" }
@@ -110,9 +99,9 @@ export function createReservationDelivery(deps: {
   sessions: SessionFreshness;
   trust: GatewayTrust;
   readResumeSettings: () => Promise<ResumeSettings | null>;
-  inspect: InspectSubscription;
+  readSubscription: SubscriptionReader;
 }): ReservationDelivery {
-  const { rows, sessions, trust, readResumeSettings, inspect } = deps;
+  const { rows, sessions, trust, readResumeSettings, readSubscription } = deps;
   /** The settings where a failed read must not end the attempt: it counts as unreadable, which allows nothing. */
   const readSettingsOrUnreadable = async (): Promise<ProviderSettings | null> => {
     try { return await trust.read(); }
@@ -211,8 +200,10 @@ export function createReservationDelivery(deps: {
     const earlySessionValid = () => observation.beforeEarlyResult(job.provider, () => paseo.agent(job.agentId));
     const session = await observation.settledRoute(job.provider, job, source);
     if (!observation.current()) return stale();
-    const check = await inspect(paseo, agent, source, at, session, undefined, settings.trustedGateways,
-      { for: "delivery", identity: job.identity, holds: () => first.unchanged() && session.holds() });
+    const check = await readSubscription({
+      paseo, agent, source, at, session, trustedGateways: settings.trustedGateways,
+      gatewayContext: { for: "delivery", identity: job.identity, holds: () => first.unchanged() && session.holds() },
+    });
     if (!observation.current()) return stale();
     // An attempt that may no longer send: its unchanged pending row is canceled when its gateway's
     // trust is gone, and otherwise, or while the settings cannot be read, left as it is.
@@ -273,7 +264,7 @@ export function createReservationDelivery(deps: {
     // A gateway's trust and route can change without a session event, so both are checked against the
     // settings just read.
     if (onGateway(check)) {
-      const latest = await inspect(paseo, rechecked, source, at, session, "identity", latestRead.settings.trustedGateways);
+      const latest = await readSubscription({ paseo, agent: rechecked, source, at, session, mode: "identity", trustedGateways: latestRead.settings.trustedGateways });
       if (!observation.current()) return stale();
       // That check takes seconds too, so whatever it found is decided with the trust there is now.
       // Trust that changed without losing this gateway, even back again, leaves the reservation for

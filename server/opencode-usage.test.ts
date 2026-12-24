@@ -13,6 +13,7 @@ import { createJobStore } from "./store";
 import type { PaseoAgent } from "./paseo-types";
 import { stalledBody } from "./test-responses";
 import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
+import { scriptedPaseo } from "./test-paseo";
 import { GRACE_MS } from "../shared/schedule";
 
 const GO_URL = "https://opencode.ai/zen/go/v1/usage";
@@ -818,10 +819,10 @@ test("the subscription reader sends OpenCode agents to the OpenCode reader with 
   data.message(SESSION, "idle", 10, LIVE_FREE_IDLE);
   const f = fakes();
   const read = createSubscriptionReader({ run: f.run, fetch: f.fetch as typeof fetch });
-  const api = { configuration: async () => ({ config: { providers: {} } }) };
+  const paseo = scriptedPaseo({ configuration: [{ config: { providers: {} } }] });
   const agent = { id: "a", provider: "opencode", cwd: "/tmp", model: FREE_MODEL,
     runtimeInfo: { provider: "opencode", sessionId: SESSION, model: FREE_MODEL } } as unknown as PaseoAgent;
-  const check = await read(api, agent, "opencode", at, captureLaunch({ env: { XDG_DATA_HOME: data.xdg } }));
+  const check = await read({ paseo, agent, source: "opencode", at, session: { launch: captureLaunch({ env: { XDG_DATA_HOME: data.xdg } }), tokens: undefined } });
   assert.equal(check.status, "limited");
   assert.equal(check.windows?.[0]?.resetAt, LIVE_FREE_RESET);
 });

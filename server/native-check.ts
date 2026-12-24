@@ -1,24 +1,14 @@
 import { createHash } from "node:crypto";
+import type { AccountRequest, CheckMode } from "./account-request";
 import { isExhausted, type QuotaWindow, type SubscriptionCheck } from "./quota";
 import { throwIfConnectionClosed } from "./connection";
 import { record, timedRead } from "./usage-read";
 
-export type CheckMode = "identity" | "usage";
-/** What a check is for, which decides how far it may go with a trusted gateway. A check without one stands alone. */
-export type GatewayContext = {
-  /** Whether the trust and the session the check began with still hold, asked right before a gateway's usage is. */
-  holds: () => boolean;
-} & (
-  /** Scheduling a stop: `observed` when it was seen live in a session seen opening on its provider. */
-  | { for: "planning"; observed: boolean }
-  /** Delivering a reservation bound to `identity`, undefined when its stop verified no account or route. */
-  | { for: "delivery"; identity: string | undefined }
-);
-export type NativeRequest = {
+/** One native check, resolved from an account request and the configuration read for it. */
+export type NativeRequest = Pick<AccountRequest, "at" | "gatewayContext"> & {
   binary: string;
   options: { cwd: string; env: NodeJS.ProcessEnv };
   model: string | undefined;
-  at: Date;
   mode: CheckMode;
   /** Gateway base URLs the user trusts for this agent's provider. */
   trusted: readonly string[];
@@ -28,7 +18,6 @@ export type NativeRequest = {
   uncertain?: boolean;
   /** Fingerprint of the base URL a Claude session brought itself, which `env` may only mark as present. */
   ownUrl?: string;
-  gatewayContext?: GatewayContext;
 };
 export type NativeCheck = (request: NativeRequest) => Promise<SubscriptionCheck>;
 

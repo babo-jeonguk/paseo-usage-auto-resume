@@ -5,14 +5,15 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { cliHome } from "./cli-launch";
 import { discoverGateway, discoverProviders } from "./providers";
+import { scriptedPaseo } from "./test-paseo";
 
 // What the Settings screen learns about each provider, including the account it signs in as.
 
 type Entry = { provider: string; label?: string; enabled?: boolean };
-const discover = (entries: Entry[], providers: Record<string, unknown>) => discoverProviders({
-  configuration: async () => ({ config: { providers } }),
-  providers: async () => ({ entries }),
-});
+const discover = (entries: Entry[], providers: Record<string, unknown>) => discoverProviders(scriptedPaseo({
+  configuration: [{ config: { providers } }],
+  providers: [{ entries }],
+}));
 
 const jwt = (claims: Record<string, unknown>) => ["header", Buffer.from(JSON.stringify(claims)).toString("base64url"), "signature"].join(".");
 const profile = (email: string) => ({ "https://api.openai.com/profile": { email } });
@@ -94,14 +95,14 @@ test("expanding one provider suggests only a usable Claude environment URL and n
     ["https://pool.example/?", null],
     ["https://pool.example/#", null],
   ] as const) {
-    const api = {
-      configuration: async () => ({ config: { providers: {
+    const paseo = scriptedPaseo({
+      configuration: [{ config: { providers: {
         work: { extends: "claude", env: { ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: "secret",
           CLAUDE_CODE_USE_BEDROCK: "", CLAUDE_CODE_USE_VERTEX: "", CLAUDE_CODE_USE_FOUNDRY: "" } },
-      } } }),
-      providers: async () => ({ entries: [{ provider: "work" }] }),
-    };
-    assert.deepEqual(await discoverGateway(api, { id: "work", cli: "claude" }), { url: expected });
+      } } }],
+      providers: [{ entries: [{ provider: "work" }] }],
+    });
+    assert.deepEqual(await discoverGateway(paseo, { id: "work", cli: "claude" }), { url: expected });
   }
 });
 
@@ -112,25 +113,25 @@ test("a gateway only the user's Claude settings file names is suggested, under t
     ["https://pool.example/fixture-only-credential/v1", null],
   ] as const) {
     const directory = await home.text("claude-settings", "settings.json", JSON.stringify({ env: { ANTHROPIC_BASE_URL: url } }));
-    const api = {
-      configuration: async () => ({ config: { providers: { work: { extends: "claude", env: { CLAUDE_CONFIG_DIR: directory, ANTHROPIC_BASE_URL: "" } } } } }),
-      providers: async () => ({ entries: [{ provider: "work" }] }),
-    };
-    assert.deepEqual(await discoverGateway(api, { id: "work", cli: "claude" }), { url: expected });
+    const paseo = scriptedPaseo({
+      configuration: [{ config: { providers: { work: { extends: "claude", env: { CLAUDE_CONFIG_DIR: directory, ANTHROPIC_BASE_URL: "" } } } } }],
+      providers: [{ entries: [{ provider: "work" }] }],
+    });
+    assert.deepEqual(await discoverGateway(paseo, { id: "work", cli: "claude" }), { url: expected });
   }
 });
 
 test("Codex suggests only the selected custom provider's URL without sharing its secrets", async (t) => {
   const home = await homes(t);
-  const api = {
-    configuration: async () => ({ config: { providers: { work: { extends: "codex", env: {
+  const paseo = scriptedPaseo({
+    configuration: [{ config: { providers: { work: { extends: "codex", env: {
       CODEX_HOME: home.missing, OPENAI_BASE_URL: "", WORK_KEY: "secret",
-    } } } } }),
-    providers: async () => ({ entries: [{ provider: "work" }] }),
-  };
+    } } } } }],
+    providers: [{ entries: [{ provider: "work" }] }],
+  });
   const input = { id: "work", cli: "codex" } as const;
   let sentKey: string | undefined, cwd: string | undefined;
-  const result = await discoverGateway(api, input, async (_cmd, _args, options) => {
+  const result = await discoverGateway(paseo, input, async (_cmd, _args, options) => {
     sentKey = options.env?.WORK_KEY;
     cwd = options.cwd;
     return { config: { model_provider: "pool", model_providers: {
@@ -141,10 +142,10 @@ test("Codex suggests only the selected custom provider's URL without sharing its
   assert.deepEqual(result, { url: "https://pool.example/backend-api/codex" });
   assert.equal(sentKey, undefined);
   assert.equal(cwd, cliHome(process.env), "outside any project");
-  assert.deepEqual(await discoverGateway(api, input, async () => ({
+  assert.deepEqual(await discoverGateway(paseo, input, async () => ({
     config: { model_provider: "pool", model_providers: { pool: { base_url: "https://pool.example/private/backend-api/codex" } } },
   })), { url: null });
-  assert.deepEqual(await discoverGateway(api, input, async () => ({
+  assert.deepEqual(await discoverGateway(paseo, input, async () => ({
     config: { model_provider: "openai", model_providers: { openai: { base_url: "https://unsupported.example" } } },
   })), { url: null });
 });
@@ -157,11 +158,11 @@ test("gateway discovery skips a stale provider selection, a command with argumen
     [[{ provider: "work" }], { extends: "codex", command: ["codex", "--profile", "other"] }],
     [[{ provider: "work" }], { extends: "codex", env: { OPENAI_BASE_URL: "https://override.example" } }],
   ] as const) {
-    const api = {
-      configuration: async () => ({ config: { providers: { work: profile } } }),
-      providers: async () => ({ entries }),
-    };
-    const result = await discoverGateway(api, { id: "work", cli: "codex" }, async (cmd) => {
+    const paseo = scriptedPaseo({
+      configuration: [{ config: { providers: { work: profile } } }],
+      providers: [{ entries }],
+    });
+    const result = await discoverGateway(paseo, { id: "work", cli: "codex" }, async (cmd) => {
       launched.push(cmd);
       return {};
     });
@@ -172,13 +173,13 @@ test("gateway discovery skips a stale provider selection, a command with argumen
 
 test("discovery never suggests a URL containing the provider's authentication token in its path", async () => {
   const token = "fixture-only-credential";
-  const api = {
-    configuration: async () => ({ config: { providers: { claude: { env: {
+  const paseo = scriptedPaseo({
+    configuration: [{ config: { providers: { claude: { env: {
       ANTHROPIC_BASE_URL: "https://pool.example/" + token + "/v1",
       ANTHROPIC_AUTH_TOKEN: token,
       CLAUDE_CODE_USE_BEDROCK: "", CLAUDE_CODE_USE_VERTEX: "", CLAUDE_CODE_USE_FOUNDRY: "",
-    } } } } }),
-    providers: async () => ({ entries: [{ provider: "claude" }] }),
-  };
-  assert.deepEqual(await discoverGateway(api, { id: "claude", cli: "claude" }), { url: null });
+    } } } } }],
+    providers: [{ entries: [{ provider: "claude" }] }],
+  });
+  assert.deepEqual(await discoverGateway(paseo, { id: "claude", cli: "claude" }), { url: null });
 });

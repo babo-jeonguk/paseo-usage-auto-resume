@@ -8,7 +8,10 @@ export function patchEntry(source, controlFile) {
   let out = source.replace('import { createResumer } from "./server/resumer";', `import { createResumer } from "./server/resumer";
 import { readFileSync } from "node:fs";
 // E2E fixture: the account/usage check reads ${JSON.stringify(controlFile)}; everything else is the real entry.
-const fixtureReader = async (_api: unknown, _agent: unknown, source: string) => {
+// A resumer asks with one request; up to v1.4.6 it passed the CLI as the third argument.
+const fixtureReader = async (request: { source?: string }, _agent?: unknown, third?: string) => {
+  const source = third ?? request.source;
+  if (!source) throw new Error("e2e fixture: the account check names no CLI");
   const f = JSON.parse(readFileSync(${JSON.stringify(controlFile)}, "utf8"));
   if (source === "antigravity") return { auth: "subscription", status: "ready" } as const;
   if (f.usage === "limited") return { auth: "subscription", status: "limited", identity: "fixture", windows: [{ id: "five_hour", usedPct: 100, resetAt: f.until ?? null }] } as const;
