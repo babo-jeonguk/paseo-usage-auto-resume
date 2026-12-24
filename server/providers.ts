@@ -5,9 +5,10 @@ import type { DaemonConfig, Paseo } from "./paseo";
 import { accountDirectoryOverride, cliFor, providerLaunch } from "./provider-config";
 import type { DiscoveredProvider } from "../shared/rpc";
 import { GATEWAY_URL_MAX_CHARS, normalizeGatewayUrl, type TrustedGatewayCli, type UsageSource } from "../shared/settings";
+import { claudeBaseUrl } from "./claude-route";
 import { readCodexConfig } from "./codex-app-server";
 import { throwIfConnectionClosed } from "./connection";
-import { claudeBaseUrl, codexBaseUrl, type CodexConfigReader } from "./trusted-gateway";
+import { codexBaseUrl, type CodexConfigReader } from "./codex-route";
 
 type ProvidersPaseo = Pick<Paseo, "configuration" | "providers">;
 

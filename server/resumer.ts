@@ -20,7 +20,8 @@ import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type 
 import { cliFor } from "./provider-config";
 import { createGatewayTrust } from "./gateway-trust";
 import { readCodexConfig } from "./codex-app-server";
-import { openedClaudeRoute, openedCodexRoute, type CodexConfigReader } from "./trusted-gateway";
+import { openedClaudeRoute } from "./claude-route";
+import { openedCodexRoute, type CodexConfigReader } from "./codex-route";
 import { routeUrl, UNREAD_ROUTE } from "./session-launch";
 import { onGateway, unknownCheck } from "./quota";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";

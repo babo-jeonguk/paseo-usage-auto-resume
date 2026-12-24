@@ -7,7 +7,8 @@ import {
   type NativeCheck, type NativeRequest,
 } from "./native-check";
 import { READ_TIMEOUT_MS, finiteNumber, record } from "./usage-read";
-import { claudeBaseUrl, gatewayCheck, trustedGatewayIdentity } from "./trusted-gateway";
+import { claudeBaseUrl } from "./claude-route";
+import { gatewayCheck, trustedGatewayIdentity } from "./trusted-gateway";
 
 export type ClaudeDeps = {
   run?: typeof runCli;

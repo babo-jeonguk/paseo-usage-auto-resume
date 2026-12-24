@@ -9,9 +9,10 @@ import {
   type NativeCheck,
 } from "./native-check";
 import { finiteNumber, record } from "./usage-read";
-import {
-  codexLbUsage, codexLbUsageUrl, codexRoute, gatewayCheck, trustedGatewayIdentity, trustedMatch, type CodexConfigReader,
-} from "./trusted-gateway";
+import { codexLbUsage, codexLbUsageUrl } from "./codex-lb-usage";
+import { codexRoute } from "./codex-route";
+import { gatewayCheck, trustedGatewayIdentity } from "./trusted-gateway";
+import { normalizeGatewayUrl } from "../shared/settings";
 
 export type CodexDeps = {
   codex?: (command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => Promise<CodexSnapshot>;
@@ -65,6 +66,12 @@ function codexRateLimits(response: unknown, accountRead: Record<string, unknown>
   // The refusal does not say which bucket is used up, so either one's renewal counts.
   if (limits.ordinaryUsageAllowed === false) return { auth: "subscription", status: "limited", identity, windows: specific ? [...windows, ...shared] : windows };
   return rolling(windows, identity);
+}
+
+/** The trusted URL a configured base URL exactly matches once normalized. */
+function trustedMatch(trusted: readonly string[], raw: string | undefined): string | undefined {
+  const url = raw ? normalizeGatewayUrl(raw) : null;
+  return url === null ? undefined : trusted.find((entry) => entry === url);
 }
 
 export function createCodexCheck(deps: CodexDeps): NativeCheck {

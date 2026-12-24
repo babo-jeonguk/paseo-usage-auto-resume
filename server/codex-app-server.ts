@@ -1,5 +1,5 @@
 import { talkToCli } from "./cli-launch";
-import type { CodexConfigReader } from "./trusted-gateway";
+import type { CodexConfigReader } from "./codex-route";
 import { READ_TIMEOUT_MS, record } from "./usage-read";
 
 // The two conversations the plugin has with Codex's app-server: the configuration alone, and all that
