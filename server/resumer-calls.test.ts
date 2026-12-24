@@ -147,6 +147,14 @@ test("Resume now asks and sends only over the connection it came with, and a tic
   });
 });
 
+test("a send that Paseo refuses goes out once and is recorded, for Resume now and the tick", async (t) => {
+  await eachWay(t, { send: () => { throw new Error("busy"); } }, async (w, on, run) => {
+    assert.deepEqual(await run(), on === "own " ? { result: "send_failed" } : undefined);
+    assert.deepEqual(w.trace, [...UP_TO_SEND(on), "write a1", "history"], on);
+    assert.deepEqual([await w.rows(), await w.results()], [[], ["send_failed"]], on);
+  });
+});
+
 test("a send cut by a closed connection goes out once and keeps its claim, for Resume now and the tick", async (t) => {
   const cut = new Error("Daemon client closed");
   await eachWay(t, { send: () => { throw cut; } }, async (w, on, run) => {
