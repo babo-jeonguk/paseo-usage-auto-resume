@@ -1,18 +1,22 @@
-import type { PluginSurfaceProps, SettingsState } from "@getpaseo/plugin/client";
+import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Icon, SettingsCard } from "@getpaseo/plugin/client/ui";
-import { useState, type ReactNode } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { TRUSTED_GATEWAY_CLIS, trustedUrls, type ProviderSettingsSchema } from "../shared/settings";
+import type { DiscoveredProvider } from "../shared/rpc";
+import { TRUSTED_GATEWAY_CLIS, trustedUrls, type ProviderSettings } from "../shared/settings";
 import { gatewayKey, useGatewayDiscovery, usesGateways, type GatewayDiscovery, type GatewayProvider } from "./gateway-discovery";
 import { GatewaySettings } from "./gateway-settings";
 import { SaveFailureNote } from "./save-failure-note";
 import { gatewaysKey, type ProviderEdits } from "./settings-edits";
 import { sortProviders, trustedGatewaysLabel } from "./settings-values";
-import { bodyText, headingText, mutedText } from "./text-styles";
+import { bodyText, headingText, mutedText, type Colors } from "./text-styles";
 
-type ReadySettings = Extract<SettingsState<typeof ProviderSettingsSchema>, { status: "ready" }>;
-type ReadyProviderEdits = Extract<ProviderEdits, { status: "ready" }>;
 type Theme = PluginSurfaceProps["theme"];
+/** What the panels use of the provider settings, once those can be read. */
+type Ready = {
+  settings: { values: Pick<ProviderSettings, "trustedGateways">; saving: boolean };
+  edits: Pick<Extract<ProviderEdits, { status: "ready" }>, "trustedGateways" | "failureFor" | "reloadFailure">;
+};
 
 /** A row that opens what is under it. `name` is what it is called apart from other providers' rows. */
 function Disclosure({ title, detail, name, open, onToggle, colors, children }: {
@@ -21,7 +25,7 @@ function Disclosure({ title, detail, name, open, onToggle, colors, children }: {
   name: string;
   open: boolean;
   onToggle(): void;
-  colors: Theme["colors"];
+  colors: Colors;
   children?: ReactNode;
 }) {
   return (
@@ -50,7 +54,7 @@ function Disclosure({ title, detail, name, open, onToggle, colors, children }: {
  * What the rows under the switches and the Advanced list share, so a provider's gateways are the
  * same in both and open in only one of them.
  */
-export type Gateways = {
+type Gateways = {
   hostId: string;
   discovery: ReadonlyMap<string, GatewayDiscovery>;
   /** Whether the Advanced list is open; kept with the provider open in it, so a reload of the settings never parts them. */
@@ -64,7 +68,7 @@ export type Gateways = {
   setDraft(key: string, update: (current: string) => string): void;
 };
 
-export function useGateways(hostId: string, providers: readonly GatewayProvider[]): Gateways {
+function useGateways(hostId: string, providers: readonly GatewayProvider[]): Gateways {
   const discovery = useGatewayDiscovery(hostId, providers);
   const [advanced, setAdvanced] = useState(false);
   const [managed, manage] = useState<string | null>(null);
@@ -81,7 +85,7 @@ export function useGateways(hostId: string, providers: readonly GatewayProvider[
   };
 }
 
-type GatewayPanelProps = { provider: GatewayProvider; gateways: Gateways; settings: ReadySettings; edits: ReadyProviderEdits; colors: Theme["colors"] };
+type GatewayPanelProps = { provider: GatewayProvider; gateways: Gateways; settings: Ready["settings"]; edits: Ready["edits"]; colors: Colors };
 
 /** One provider's open gateways, wherever they are shown. */
 function GatewayPanel({ provider, gateways, settings, edits, colors }: GatewayPanelProps) {
@@ -105,7 +109,7 @@ function GatewayFailureNote({ provider, settings, edits, colors }: Omit<GatewayP
 }
 
 /** One provider's trusted gateways, under its switch: collapsed until opened. */
-export function TrustedGateways(props: GatewayPanelProps) {
+function TrustedGateways(props: GatewayPanelProps) {
   const { provider, gateways, settings, colors } = props;
   const [open, setOpen] = useState(false);
   const key = gatewayKey(gateways.hostId, provider);
@@ -133,11 +137,11 @@ export function TrustedGateways(props: GatewayPanelProps) {
 }
 
 /** Every provider that can use a gateway, for one whose configuration names none. */
-export function AdvancedGateways({ providers, gateways, settings, edits, theme }: {
+function AdvancedGateways({ providers, gateways, settings, edits, theme }: {
   providers: readonly GatewayProvider[];
   gateways: Gateways;
-  settings: ReadySettings;
-  edits: ReadyProviderEdits;
+  settings: Ready["settings"];
+  edits: Ready["edits"];
   theme: Theme;
 }) {
   const { colors } = theme;
@@ -187,4 +191,29 @@ export function AdvancedGateways({ providers, gateways, settings, edits, theme }
       </SettingsCard>
     </View>
   );
+}
+
+/**
+ * The trusted gateways of the settings screen, for its two places. Call it where the screen stays
+ * mounted: what was looked up, typed and opened under Advanced lasts as long as the caller, also
+ * while the provider settings cannot be read.
+ */
+export function useGatewayPanels(hostId: string, providers: readonly DiscoveredProvider[], ready: Ready | null, theme: Theme): {
+  /** What goes under one provider's switch, or null: only a gateway that is saved or configured shows there; any other starts under Advanced. */
+  under(provider: DiscoveredProvider): ReactElement | null;
+  /** The Advanced section, or null without a provider that can use a gateway. */
+  advanced: ReactElement | null;
+} {
+  const able = providers.filter(usesGateways);
+  const gateways = useGateways(hostId, able);
+  if (!ready) return { under: () => null, advanced: null };
+  return {
+    under(provider) {
+      if (!usesGateways(provider)) return null;
+      const key = gatewayKey(hostId, provider);
+      const named = gateways.discovery.get(key)?.url || trustedUrls(ready.settings.values.trustedGateways, provider.id, provider.cli).length;
+      return named ? <TrustedGateways key={key} provider={provider} gateways={gateways} {...ready} colors={theme.colors} /> : null;
+    },
+    advanced: able.length ? <AdvancedGateways providers={able} gateways={gateways} {...ready} theme={theme} /> : null,
+  };
 }
