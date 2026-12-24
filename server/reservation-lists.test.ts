@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { HistoryEntry } from "../shared/rpc";
 import type { AgentRead } from "./paseo";
+import { createPaseoBinder } from "./paseo-adapter";
 import { createReservationLists } from "./reservation-lists";
 import type { PaseoAgent } from "./paseo-types";
 import type { ResumeJob } from "./reservation-row";
-import { scriptedPaseo, unreadable } from "./test-paseo";
+import { rawPaseo, scriptedPaseo, unreadable } from "./test-paseo";
 
 // The two lists as a screen asks for them: which source names each field, what a missing agent
 // costs, and what fails the whole request.
@@ -151,6 +152,26 @@ test("a closed connection fails the request, whichever read meets it, and leaves
     process.off("unhandledRejection", onUnhandled);
   }
   assert.deepEqual(unhandled.map(String), []);
+});
+
+test("of two connection errors the request fails with the one that came first, from two promise turns apart", async () => {
+  const agentLost = new Error("Daemon client closed"), labelsLost = new Error("Transport not connected: socket lost");
+  for (const list of ["listScheduled", "listHistory"] as const) {
+    for (const first of [agentLost, labelsLost]) {
+      const fail = new Map<Error, () => void>();
+      const lost = (error: Error) => () => new Promise((_, reject) => { fail.set(error, () => reject(error)); });
+      const paseo = createPaseoBinder()(rawPaseo({ agent: lost(agentLost), providers: lost(labelsLost) }));
+      const lists = createReservationLists({ rows: { list: async () => [job("a1")] }, history: { list: async () => [entry("a1")] } });
+      const failed = assert.rejects(lists[list](paseo), (error) => error === first, `${list}: ${first.message}`);
+      await settled();
+      fail.get(first)!();
+      // An agent's error passes two more joins than the labels'; one turn more, and it would lose here.
+      await null;
+      await null;
+      fail.get(first === agentLost ? labelsLost : agentLost)!();
+      await failed;
+    }
+  }
 });
 
 test("the stored rows are read first; only a legacy reservation's background waits for the labels", async () => {

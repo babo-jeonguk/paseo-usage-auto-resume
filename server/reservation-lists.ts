@@ -1,6 +1,6 @@
 import type { HistoryRow, ScheduledJob } from "../shared/rpc";
 import type { HistoryStore } from "./history";
-import type { Paseo } from "./paseo";
+import type { AgentRead, Paseo } from "./paseo";
 import { titleOf } from "./paseo-types";
 import type { StoredReservations } from "./stored-reservations";
 
@@ -12,12 +12,9 @@ export function createReservationLists(deps: {
   /**
    * One agent read for display: the agent and its project, or null when it is gone or cannot be
    * read. A disappeared agent only loses its details; a closed connection would make every row look
-   * gone, so the request fails instead.
+   * gone, so the read itself rejects and the request fails instead.
    */
-  const readAgent = async (paseo: Paseo, agentId: string) => {
-    const read = await paseo.agent(agentId);
-    return read.kind === "found" ? read : null;
-  };
+  const shown = (read: AgentRead) => (read.kind === "found" ? read : null);
 
   /** Jobs still ahead, with the agent's title and project for display. */
   async function listScheduled(paseo: Paseo): Promise<ScheduledJob[]> {
@@ -26,7 +23,7 @@ export function createReservationLists(deps: {
     const [scheduled] = await Promise.all([
       Promise.all(
         jobs.map(async (job): Promise<ScheduledJob> => {
-          const loaded = await readAgent(paseo, job.agentId);
+          const loaded = shown(await paseo.agent(job.agentId));
           const label = (await labels).get(job.provider);
           return {
             ...(job.kind ? { kind: job.kind } : {}),
@@ -63,7 +60,7 @@ export function createReservationLists(deps: {
     const ids = [...new Set(entries.map((entry) => entry.agentId))];
     const [pairs, labelOf] = await Promise.all([
       Promise.all(ids.map(async (id) => {
-        const loaded = await readAgent(paseo, id);
+        const loaded = shown(await paseo.agent(id));
         return [id, loaded ? { agent: loaded.agent, background: await paseo.isBackground(loaded.agent) } : null] as const;
       })),
       // Joined beside the agent reads, so either failure reaches the caller as this request's.
