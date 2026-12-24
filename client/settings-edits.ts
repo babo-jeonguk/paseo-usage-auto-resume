@@ -1,6 +1,6 @@
 import type { SettingsState } from "@getpaseo/plugin/client";
 import type { DiscoveredProvider } from "../shared/rpc";
-import { switchProvider, trustGateways, type ProviderSettingsSchema, type ResumeSettingsSchema, type TrustedGatewayCli } from "../shared/settings";
+import { isProviderOn, type ProviderSettings, type ProviderSettingsSchema, type ResumeSettingsSchema, type TrustedGatewayCli } from "../shared/settings";
 import { saveFailure, type SaveFailure, type SaveTarget } from "./save-failure";
 import { promptToSave } from "./settings-values";
 
@@ -133,6 +133,23 @@ function feedbackFor(
     },
     afterCommit: () => shown.announce(effects),
   };
+}
+
+/**
+ * The full settings document after turning one provider on or off. A settings save replaces the
+ * whole document, so every other value must travel with the change; a save that carried only the
+ * disabled list would reset the background switch to its default. The input is not changed.
+ */
+function switchProvider(values: ProviderSettings, provider: string, on: boolean): ProviderSettings {
+  if (isProviderOn(provider, values) === on) return values;
+  const others = values.disabledProviders.filter((id) => id !== provider);
+  return { ...values, disabledProviders: [...new Set(on ? others : [...others, provider])].sort() };
+}
+
+/** The full settings document after changing one provider's trusted gateways, like `switchProvider`. */
+function trustGateways(values: ProviderSettings, provider: { id: string; cli: TrustedGatewayCli }, urls: string[]): ProviderSettings {
+  const { [provider.id]: _replaced, ...others } = values.trustedGateways;
+  return { ...values, trustedGateways: urls.length ? { ...others, [provider.id]: { cli: provider.cli, urls } } : others };
 }
 
 function bindProviders(state: State, settings: Providers, effects: Effects): Bound<ProviderEdits> {
