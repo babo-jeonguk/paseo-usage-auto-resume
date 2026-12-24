@@ -19,7 +19,7 @@ import { createSubscriptionReader } from "./subscription";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
 import { cliFor } from "./provider-config";
 import { createGatewayTrust } from "./gateway-trust";
-import { readCodexConfig } from "./codex-usage";
+import { readCodexConfig } from "./codex-app-server";
 import { openedClaudeRoute, openedCodexRoute, type CodexConfigReader } from "./trusted-gateway";
 import { routeUrl, UNREAD_ROUTE } from "./session-launch";
 import { onGateway, unknownCheck } from "./quota";
