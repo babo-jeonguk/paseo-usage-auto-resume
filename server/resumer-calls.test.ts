@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings } from "../shared/settings";
+import type { AccountRequest } from "./account-request";
 import { createHistoryStore } from "./history";
 import type { ResumeJob } from "./reservation-row";
 import { createResumer } from "./resumer";
@@ -90,6 +91,11 @@ async function world(t: TestContext, given: World = {}) {
   const save = async (rows: ResumeJob[] = []) => { for (const row of rows) await files.update(row.agentId, () => row); };
   await save(given.rows);
   const hooks: { prompt?: () => void } = {};
+  const asked: AccountRequest[] = [];
+  const readSubscription = createSubscriptionReader({
+    codex: async () => { trace.push("account"); throw new Error("not signed in"); },
+    run: async () => { trace.push("account"); throw new Error("not signed in"); },
+  });
   const resumer = createResumer({
     now: () => NOW, random: () => 0.5,
     store: {
@@ -100,13 +106,10 @@ async function world(t: TestContext, given: World = {}) {
     history: createHistoryStore({ path: join(dir, "history.json"), now: () => NOW, onChange: () => { trace.push("history"); } }),
     readSettings: async () => { trace.push("settings"); return { ...DEFAULT_PROVIDER_SETTINGS, ...given.settings }; },
     readResumeSettings: async () => { trace.push("resume settings"); hooks.prompt?.(); return { ...DEFAULT_RESUME_SETTINGS, ...given.resume }; },
-    readSubscription: createSubscriptionReader({
-      codex: async () => { trace.push("account"); throw new Error("not signed in"); },
-      run: async () => { trace.push("account"); throw new Error("not signed in"); },
-    }),
+    readSubscription: (request) => { asked.push(request); return readSubscription(request); },
     readCodexConfig: async () => { trace.push("codex config"); return { config: { model_provider: "openai" } }; },
   });
-  return { trace, errors, resumer, host, hooks, save, rows: () => files.list(), clear: () => { trace.length = 0; } };
+  return { trace, errors, asked, snapshot, resumer, host, hooks, save, rows: () => files.list(), clear: () => { trace.length = 0; } };
 }
 const ended = (id: string, provider: string, outcome: PluginHookEvents["agent.turn.after"]["outcome"]) => ({
   agent: { id, workspaceId: "w1", parentAgentId: null, provider, cwd: "/repo", title: null, metadata: {}, background: false }, turnId: null, outcome,
@@ -139,6 +142,34 @@ test("a turn that stops at a limit is planned from these reads, in this order", 
     w.clear();
     await w.resumer.onTurnEnded(ended("a1", provider, failed(message)), w.host());
     assert.deepEqual(w.trace, trace, name);
+  }
+});
+
+test("a stop's account is asked for once, on its own connection, as what the stop and its session show", async (t) => {
+  const trustedGateways = { codex: { cli: "codex" as const, urls: [GATEWAY] } };
+  const agents = { a1: { provider: "codex", status: "error", lastError: LIMIT } };
+  const cases: Array<[name: string, opened: boolean, message: string | null, mode: AccountRequest["mode"], observed: boolean]> = [
+    ["a live stop in a session seen opening", true, LIMIT, "identity", true],
+    ["a live stop in a session not seen opening", false, LIMIT, "identity", false],
+    ["a live stop that states no reset", true, NO_RESET, "usage", true],
+    ["a stop a scan finds", true, null, "identity", false],
+  ];
+  for (const [name, opened, message, mode, observed] of cases) {
+    const w = await world(t, { agents, settings: { trustedGateways } });
+    const paseo = w.host();
+    await w.resumer.recover();
+    if (opened) await w.resumer.rememberSession({ agentId: "a1", provider: "codex", purpose: "interactive", cwd: "/repo", env: {} }, paseo);
+    if (message === null) await w.resumer.scan(paseo);
+    else await w.resumer.onTurnEnded(ended("a1", "codex", failed(message)), paseo);
+    const [request] = w.asked;
+    assert.ok(request?.session && request.gatewayContext, name);
+    const { session, gatewayContext: { holds } } = request;
+    assert.deepEqual(w.asked, [{ paseo, agent: w.snapshot("a1"), source: "codex", at: NOW, session, mode, trustedGateways, gatewayContext: { for: "planning", observed, holds } }], name);
+    assert.equal(request.paseo, paseo, name);
+    // Asked when it is needed, not when the check began.
+    assert.equal(holds(), true, name);
+    w.resumer.providerSettingsChanged(DEFAULT_PROVIDER_SETTINGS);
+    assert.equal(holds(), false, name);
   }
 });
 
