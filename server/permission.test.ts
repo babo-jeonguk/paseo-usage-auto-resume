@@ -193,23 +193,23 @@ const LAUNCH = {
 };
 const TOKENS = { CODEX_ACCESS_TOKEN: ENV.CODEX_ACCESS_TOKEN };
 
-test("an account is asked for as its agent, its session and the settings are, for what the check is needed for", async (t) => {
+test("an account is asked for as its agent, its session and the settings are, and a gateway proved and its usage asked as the check needs", async (t) => {
   const common = { source: "codex", at: NOW.toISOString(), session: { launch: LAUNCH, tokens: TOKENS }, trustedGateways };
   const planned = (read: number, mode: AccountRequest["mode"], observed = true) => ({ ...common, title: `read ${read}`, mode, gatewayContext: { for: "planning", observed } });
   const identity = (w: Scene) => w.rows().then(([row]) => row!.identity);
-  const cases: Array<[name: string, opened: boolean, run: (w: Scene, paseo: ReturnType<Scene["host"]>) => Promise<unknown[]>]> = [
-    ["a stop that states no reset", true, async (w, paseo) => { await w.resumer.onTurnEnded(ended("a1", "work", failed(NO_RESET)), paseo); return [planned(2, "usage")]; }],
-    ["a stop that states one", true, async (w, paseo) => { await w.resumer.onTurnEnded(ended("a1", "work", failed(LIMIT)), paseo); return [planned(2, "identity")]; }],
-    ["a stop in a session not seen opening", false, async (w, paseo) => {
+  const cases: Array<[name: string, opened: boolean, proved: boolean, usage: number, run: (w: Scene, paseo: ReturnType<Scene["host"]>) => Promise<unknown[]>]> = [
+    ["a stop that states no reset", true, true, 1, async (w, paseo) => { await w.resumer.onTurnEnded(ended("a1", "work", failed(NO_RESET)), paseo); return [planned(2, "usage")]; }],
+    ["a stop that states one", true, true, 0, async (w, paseo) => { await w.resumer.onTurnEnded(ended("a1", "work", failed(LIMIT)), paseo); return [planned(2, "identity")]; }],
+    ["a stop in a session not seen opening", false, false, 0, async (w, paseo) => {
       await w.resumer.onTurnEnded(ended("a1", "work", failed(NO_RESET)), paseo);
       return [{ ...planned(2, "usage", false), session: {} }];
     }],
-    ["a stop a scan finds", true, async (w, paseo) => {
+    ["a stop a scan finds", true, false, 0, async (w, paseo) => {
       Object.assign(w.now.agents, { a1: { provider: "work", model: "m", cwd: "/repo", title: "read 2", status: "error", lastError: LIMIT } });
       await w.resumer.scan(paseo);
       return [planned(2, "identity", false)];
     }],
-    ["Resume now", true, async (w, paseo) => {
+    ["Resume now", true, true, 1, async (w, paseo) => {
       const row = await w.due(), bound = await identity(w);
       // Other settings since the first check, which the last one goes by.
       const later = { work: { cli: "codex" as const, urls: [URL, "https://other.example"] } };
@@ -218,12 +218,13 @@ test("an account is asked for as its agent, its session and the settings are, fo
       return [{ ...common, title: "read 1", gatewayContext: { for: "delivery", identity: bound } }, { ...common, title: "read 2", mode: "identity", trustedGateways: later }];
     }],
   ];
-  for (const [name, opened, run] of cases) {
+  for (const [name, opened, proved, usage, run] of cases) {
     const w = await onGateway(t, opened);
     const paseo = w.host();
     const expected = await run(w, paseo);
     assert.deepEqual(plain(w.asked.map(({ agent, paseo: _paseo, ...request }) => ({ ...request, title: agent.title }))), expected, name);
     assert.ok(w.asked.every((request) => request.paseo === paseo), name);
+    assert.deepEqual([!!(await identity(w)), w.count(USAGE)], [proved, usage], name);
     // What the checks made of it: the agent's own folder, and the session's own login over the provider's variables.
     assert.deepEqual(w.launched.map(({ cwd, env }) => [cwd, env.CODEX_HOME, env.CODEX_ACCESS_TOKEN, env.GATEWAY_KEY]),
       expected.map(() => ["/repo", ...(opened ? [ENV.CODEX_HOME, ENV.CODEX_ACCESS_TOKEN] : [process.env.CODEX_HOME, process.env.CODEX_ACCESS_TOKEN]), "fixture-key"]), name);
