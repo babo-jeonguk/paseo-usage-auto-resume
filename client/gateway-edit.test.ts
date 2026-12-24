@@ -31,7 +31,7 @@ function open(given: Given = {}, draft = typedText()) {
       const inputs: Inputs = {
         ...props, label: "Work", draft: draft.get(), onDraft: draft.set, setLocal: (next) => { local = next; },
         onSave: (urls, message) => new Promise((resolve, reject) => {
-          saves.push({ urls, message, from, menuOpen: local?.kind === "menu", settle: resolve, fail: reject });
+          saves.push({ urls, message, from, menuOpen: menuOpen(), settle: resolve, fail: reject });
         }),
       };
       const render = gatewayEdit(local, inputs);
@@ -39,6 +39,10 @@ function open(given: Given = {}, draft = typedText()) {
       local = render.next;
     }
     throw new Error("the panel never settled");
+  };
+  const menuOpen = () => {
+    const panel = show();
+    return [panel.configured, ...panel.others].some((entry) => !!entry?.menu);
   };
   const row = (url: string) => {
     const panel = show();
