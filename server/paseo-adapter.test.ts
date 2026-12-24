@@ -52,60 +52,65 @@ test("each agent read asks again and observes the agent and its project, its abs
 
 interface Operation {
   ask(paseo: Paseo): Promise<unknown>;
-  /** The one call it makes. */
+  /** The one call it makes, however that ends. */
   call: unknown[];
+  /** What Paseo answers to that call, and what the operation makes of it. */
+  given: unknown;
+  made: unknown;
   /** What an ordinary failure of that call becomes, or that it rejects with it. */
   failed: "rejects" | ((cause: unknown) => unknown);
   /** What is logged of that failure. */
   said?: (cause: string) => unknown[];
 }
+const CONFIG = { config: { providers: {} } }, PAGE = { entries: [{ agent: AGENT }] }, SNAPSHOT = { entries: [{ provider: "codex", label: " Codex Work " }] };
 /** Every operation of `Paseo`: one left out does not pass the type check. */
 const OPERATIONS: { [K in keyof Paseo]: Operation } = {
-  agent: { ask: (paseo) => paseo.agent("a1"), call: ["agent a1"], failed: (cause) => ({ kind: "unreadable", agent: null, cause }) },
-  tail: { ask: (paseo) => paseo.tail("a1"), call: ["tail a1", { direction: "tail", limit: 20 }], failed: () => [], said: (cause) => ["[usage-auto-resume] could not read the timeline of a1", cause] },
-  isBackground: { ask: (paseo) => paseo.isBackground({ background: false, workspaceId: "w1" }), call: ["workspace w1"], failed: () => false, said: (cause) => ["[usage-auto-resume] could not read workspace w1; using the agent's own background flag", cause] },
-  configuration: { ask: (paseo) => paseo.configuration(), call: ["config"], failed: "rejects" },
-  scanCandidates: { ask: (paseo) => paseo.scanCandidates(), call: ["list", LIST], failed: "rejects" },
-  providers: { ask: (paseo) => paseo.providers(), call: ["providers"], failed: "rejects" },
-  labels: { ask: (paseo) => paseo.labels(), call: ["providers"], failed: () => new Map() },
-  sendContinue: { ask: (paseo) => paseo.sendContinue("a1", "Go on."), call: ["send a1", "Go on.", { activeTurnBehavior: "steer" }], failed: (cause) => ({ sent: false, cause }) },
+  agent: {
+    ask: (paseo) => paseo.agent("a1"), call: ["agent a1"], given: { agent: AGENT, project: null }, made: { kind: "found", agent: AGENT, project: null },
+    failed: (cause) => ({ kind: "unreadable", agent: null, cause }),
+  },
+  tail: {
+    // Oldest first, without touching the page: sorting it in place would throw.
+    ask: (paseo) => paseo.tail("a1"), call: ["tail a1", { direction: "tail", limit: 20 }], given: { entries: Object.freeze([entry(3), entry(1), entry(2)]) }, made: [entry(1), entry(2), entry(3)],
+    failed: () => [], said: (cause) => ["[usage-auto-resume] could not read the timeline of a1", cause],
+  },
+  isBackground: {
+    ask: (paseo) => paseo.isBackground({ background: false, workspaceId: "w1" }), call: ["workspace w1"], given: { background: true }, made: true,
+    failed: () => false, said: (cause) => ["[usage-auto-resume] could not read workspace w1; using the agent's own background flag", cause],
+  },
+  configuration: { ask: (paseo) => paseo.configuration(), call: ["config"], given: CONFIG, made: CONFIG, failed: "rejects" },
+  scanCandidates: { ask: (paseo) => paseo.scanCandidates(), call: ["list", LIST], given: PAGE, made: PAGE, failed: "rejects" },
+  providers: { ask: (paseo) => paseo.providers(), call: ["providers"], given: SNAPSHOT, made: SNAPSHOT, failed: "rejects" },
+  labels: { ask: (paseo) => paseo.labels(), call: ["providers"], given: SNAPSHOT, made: new Map([["codex", "Codex Work"]]), failed: () => new Map() },
+  sendContinue: {
+    ask: (paseo) => paseo.sendContinue("a1", "Go on."), call: ["send a1", "Go on.", { activeTurnBehavior: "steer" }], given: undefined, made: { sent: true },
+    failed: (cause) => ({ sent: false, cause }),
+  },
 };
 const operations = Object.entries(OPERATIONS);
 /** The API on which every request ends in `answer`. */
 const all = (answer: Answer) => host({ list: answer, agent: answer, tail: answer, send: answer, workspace: answer, config: answer, providers: answer });
 
-test("a closed connection rejects every operation with the same error, and is not reported", async () => {
-  for (const error of [lost(), new Error("Daemon client closed"), new Error("Transport not connected: x")]) {
-    const paseo = createPaseoBinder()(all(fails(error)).raw);
-    for (const [name, { ask }] of operations) {
-      const { logged } = await quietly(() => assert.rejects(ask(paseo), (thrown) => thrown === error, name));
-      assert.deepEqual(logged, [], name);
+test("however its call ends, each operation makes that one call, and answers, rejects and logs as it says", async () => {
+  // Not an Error, and equal to nothing but itself.
+  const busy = Symbol("busy");
+  const closed = [lost(), new Error("Daemon client closed"), new Error("Transport not connected: x")];
+  for (const [name, { ask, call, given, made, failed, said }] of operations) {
+    const rejects = (error: unknown) => ({ outcome: { rejected: "with that error" }, calls: [call], logged: [], error });
+    const endings: Array<[ending: string, answer: Answer, expected: { outcome: unknown; calls: unknown[][]; logged: unknown[][]; error?: unknown }]> = [
+      ["answered", () => given, { outcome: { made }, calls: [call], logged: [] }],
+      ["failed", fails(busy), failed === "rejects" ? rejects(busy) : { outcome: { made: failed(busy) }, calls: [call], logged: said ? [said("Symbol(busy)")] : [] }],
+      ...closed.map((error): [string, Answer, ReturnType<typeof rejects>] => [String(error), fails(error), rejects(error)]),
+    ];
+    for (const [ending, answer, { error, ...expected }] of endings) {
+      const { raw, calls } = all(answer);
+      const { value: outcome, logged } = await quietly(() => ask(createPaseoBinder()(raw)).then(
+        (value) => ({ made: value }),
+        (thrown: unknown) => ({ rejected: thrown === error ? "with that error" : thrown }),
+      ));
+      assert.deepEqual({ outcome, calls, logged }, expected, `${name}, ${ending}`);
     }
   }
-});
-
-test("an ordinary failure rejects with itself, or becomes what the operation says of it, after one call", async () => {
-  // Not an Error, and equal to nothing but itself.
-  const cause = Symbol("busy");
-  for (const [name, { ask, call, failed, said }] of operations) {
-    const { raw, calls } = all(fails(cause));
-    const paseo = createPaseoBinder()(raw);
-    const { logged } = await quietly(async () => {
-      if (failed === "rejects") await assert.rejects(ask(paseo), (thrown) => thrown === cause, name);
-      else assert.deepEqual(await ask(paseo), failed(cause), name);
-    });
-    assert.deepEqual([calls, logged], [[call], said ? [said("Symbol(busy)")] : []], name);
-  }
-});
-
-test("the tail asks once for the latest 20 items and returns them oldest first without touching the page", async () => {
-  const page = { entries: [entry(3), entry(1), entry(2)] };
-  const { raw, calls } = host({ tail: () => page });
-  const { value, logged } = await quietly(() => createPaseoBinder()(raw).tail("a1"));
-  assert.deepEqual(value.map((e) => e.seqStart), [1, 2, 3]);
-  assert.deepEqual(page.entries.map((e) => e.seqStart), [3, 1, 2]);
-  assert.deepEqual(calls, [["tail a1", { direction: "tail", limit: 20 }]]);
-  assert.deepEqual(logged, []);
 });
 
 test("an empty tail is quiet", async () => {
@@ -147,14 +152,6 @@ test("a workspace that cannot be read is asked again each time and reported once
   assert.deepEqual([first.calls.length, second.calls.length], [2, 2]);
 });
 
-test("the configuration, the agents to scan and the providers are Paseo's answers", async () => {
-  const config = { config: { providers: {} } }, page = { entries: [{ agent: AGENT }] }, snapshot = { entries: [{ provider: "codex" }] };
-  const { raw, calls } = host({ config: () => config, list: () => page, providers: () => snapshot });
-  const paseo = createPaseoBinder()(raw);
-  assert.deepEqual([await paseo.configuration(), await paseo.scanCandidates(), await paseo.providers()], [config, page, snapshot]);
-  assert.deepEqual(calls, [["config"], ["list", LIST], ["providers"]]);
-});
-
 test("labels are the nonblank names, the last one given for each provider", async () => {
   const entries = [{ provider: "codex", label: " Codex Work " }, { provider: "claude", label: "  " }, { provider: "other" }, { provider: "none", label: null }, { provider: "mine", label: "First" }, { provider: "mine", label: "Last" }];
   const named = await quietly(() => createPaseoBinder()(host({ providers: () => ({ entries }) }).raw).labels());
@@ -163,12 +160,6 @@ test("labels are the nonblank names, the last one given for each provider", asyn
   assert.deepEqual([[...empty.value], empty.logged], [[], []]);
   // An answer that is no snapshot is not one Paseo could not give.
   await assert.rejects(createPaseoBinder()(host({ providers: () => ({}) }).raw).labels(), TypeError);
-});
-
-test("a continue goes out once with its text, and steers", async () => {
-  const { raw, calls } = host();
-  assert.deepEqual(await createPaseoBinder()(raw).sendContinue("a1", "Go on."), { sent: true });
-  assert.deepEqual(calls, [["send a1", "Go on.", { activeTurnBehavior: "steer" }]]);
 });
 
 test("binding asks nothing; each operation then makes its call at once, on the API as it is by then", async () => {

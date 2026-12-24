@@ -36,6 +36,8 @@ export interface World {
   codexAnswers: boolean;
   /** What codex-lb answers for its pooled usage. */
   usage: () => unknown;
+  /** How Paseo takes a continue. */
+  send: () => unknown;
   /** Awaited at each step of the trace, before the step has its answer. */
   during: (step: string) => unknown;
 }
@@ -48,7 +50,7 @@ export async function world(t: TestContext, given: Partial<World> & { rows?: Res
   t.mock.method(console, "error", (...line: unknown[]) => { errors.push(line.join(" ")); });
   const now: World = {
     agents: { a1: { provider: "codex" } }, timelines: {}, providers: {}, settings: DEFAULT_PROVIDER_SETTINGS, resume: DEFAULT_RESUME_SETTINGS,
-    codexConfig: { model_provider: "openai" }, codexAnswers: false, usage: () => ({}), during: () => {}, ...given,
+    codexConfig: { model_provider: "openai" }, codexAnswers: false, usage: () => ({}), send: () => undefined, during: () => {}, ...given,
   };
   const trace: string[] = [];
   const step = async (name: string) => { trace.push(name); await now.during(name); };
@@ -63,6 +65,7 @@ export async function world(t: TestContext, given: Partial<World> & { rows?: Res
     agent: (id) => (now.agents[id as string] ? { agent: snapshot(id as string), project: null } : null),
     tail: (id) => ({ error: null, entries: (now.timelines[id as string] ?? []).map((item, seqStart) => ({ item, seqStart, timestamp: PROMPTED })) }),
     workspace: () => { throw new Error("workspace is busy"); },
+    send: () => now.send(),
     config: () => ({ config: { providers: now.providers } }),
     providers: () => ({ entries: [] }),
   }, (request, args) => { trace.push([name + request, ...(request.startsWith("send ") ? args.slice(1) : args).map((arg) => JSON.stringify(arg))].join(" ")); }));

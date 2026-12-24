@@ -36,6 +36,7 @@ const ON_GATEWAY: Given = {
 
 const TAIL = (id: string) => `tail ${id} {"direction":"tail","limit":20}`;
 const LIST = 'list {"filter":{"statuses":["idle","error","closed"],"includeBackground":true},"sort":[{"key":"updated_at","direction":"desc"}],"page":{"limit":200}}';
+const WORKSPACE_BUSY = "[usage-auto-resume] could not read workspace w1; using the agent's own background flag Error: workspace is busy";
 const SEND = (id: string) => `send ${id} {"activeTurnBehavior":"steer"}`;
 
 test("a turn that stops at a limit is planned from these reads, in this order", async (t) => {
@@ -117,26 +118,45 @@ test("a workspace that cannot be read is reported once for the plugin's lifetime
   await w.resumer.listScheduled(w.host("first "));
   await w.resumer.listScheduled(w.host("second "));
   assert.deepEqual(w.trace.filter((step) => step.includes("workspace")), ["first workspace w1", "second workspace w1"]);
-  assert.deepEqual(w.errors, ["[usage-auto-resume] could not read workspace w1; using the agent's own background flag Error: workspace is busy"]);
+  assert.deepEqual(w.errors, [WORKSPACE_BUSY]);
 });
 
-test("Resume now asks and sends only over the connection it came with, and a tick only over the attached one", async (t) => {
-  const attempt = (on: string) => [
-    "rows", "settings", `${on}config`, `${on}agent a1`, `${on}workspace w1`, `${on}config`, `${on}${TAIL("a1")}`,
-    `${on}agent a1`, "settings", `${on}workspace w1`, `${on}config`, "settings",
-    "write a1", "resume settings", "settings", `${on}${SEND("a1")}`, "write a1", "history",
-  ];
-  for (const [name, run] of [
-    ["own ", async (w, pin) => assert.deepEqual(await w.resumer.resumeNow(w.host("own "), "a1", pin), { result: "sent" })],
-    ["attached ", (w) => w.resumer.tick()],
-  ] as Array<[name: string, run: (w: Flow, pin: { id: string; dueAt: string }) => Promise<unknown>]>) {
-    const w = await world(t, { ...ON_GATEWAY, rows: [] });
+/** A due attempt up to its send, with every call on the connection that `on` names. */
+const UP_TO_SEND = (on: string) => [
+  "rows", "settings", `${on}config`, `${on}agent a1`, `${on}workspace w1`, `${on}config`, `${on}${TAIL("a1")}`,
+  `${on}agent a1`, "settings", `${on}workspace w1`, `${on}config`, "settings",
+  "write a1", "resume settings", "settings", `${on}${SEND("a1")}`,
+];
+/** Runs the due reservation by Resume now on its own connection, and by a tick on the attached one. */
+async function eachWay(t: Parameters<typeof world>[0], given: Given, check: (w: Flow, on: string, run: () => Promise<unknown>) => Promise<void>) {
+  for (const on of ["own ", "attached "]) {
+    const w = await world(t, { ...ON_GATEWAY, ...given, rows: [] });
     await w.resumer.attach(w.host("attached "));
     await w.save(ON_GATEWAY.rows);
-    const [row] = await w.rows();
+    const row = (await w.rows())[0]!;
     w.clear();
-    await run(w, { id: row!.id, dueAt: row!.dueAt });
-    assert.deepEqual(w.trace, attempt(name), name);
-    assert.equal((await w.rows())[0]!.state, "sent", name);
+    await check(w, on, () => (on === "own " ? w.resumer.resumeNow(w.host(on), "a1", { id: row.id, dueAt: row.dueAt }) : w.resumer.tick()));
   }
+}
+
+test("Resume now asks and sends only over the connection it came with, and a tick only over the attached one", async (t) => {
+  await eachWay(t, {}, async (w, on, run) => {
+    assert.deepEqual(await run(), on === "own " ? { result: "sent" } : undefined);
+    assert.deepEqual(w.trace, [...UP_TO_SEND(on), "write a1", "history"], on);
+    assert.equal((await w.rows())[0]!.state, "sent", on);
+  });
+});
+
+test("a send cut by a closed connection goes out once and keeps its claim, for Resume now and the tick", async (t) => {
+  const cut = new Error("Daemon client closed");
+  await eachWay(t, { send: () => { throw cut; } }, async (w, on, run) => {
+    if (on === "own ") await assert.rejects(run(), (error) => error === cut);
+    else await run();
+    assert.deepEqual(w.trace, UP_TO_SEND(on), `${on}: nothing after the send`);
+    // Connected again, the next tick does not send what may already have gone.
+    w.now.send = () => undefined;
+    await w.resumer.tick();
+    assert.deepEqual(w.trace, [...UP_TO_SEND(on), "rows"], `${on}: nor by the next tick`);
+    assert.deepEqual([(await w.rows())[0]!.state, await w.results(), w.errors], ["sending", [], [WORKSPACE_BUSY]], `${on}: not reported as failed`);
+  });
 });
