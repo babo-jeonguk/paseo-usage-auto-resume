@@ -7,7 +7,8 @@ import { DEFAULT_PROVIDER_SETTINGS } from "../shared/settings";
 import { canceled, NEW_MESSAGE } from "./decisions";
 import { createHistoryStore, type HistoryRecord } from "./history";
 import type { Plan, Stop } from "./reservation";
-import { createJobStore, type ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
+import { createJobStore } from "./store";
 import { createStoredReservations } from "./stored-reservations";
 
 const NOW = new Date("2026-10-06T00:00:00.000Z");

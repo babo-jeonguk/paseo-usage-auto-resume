@@ -3,7 +3,7 @@ import { isProviderOn, type ProviderSettings } from "../shared/settings";
 import { isConnectionClosed } from "./connection";
 import type { PaseoAgent, ResumerApi } from "./paseo-types";
 import { agentOrThrow, paseoResumeReads } from "./resume-reads";
-import type { ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
 import type { StoredReservations } from "./stored-reservations";
 import { isSubagent } from "./subagent";
 

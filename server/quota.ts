@@ -1,6 +1,5 @@
 import type { Waiting } from "../shared/rpc";
 import type { UsageSource } from "../shared/settings";
-import type { Plan } from "./reservation";
 
 /** One usage window of an account or model, as a subscription check reads it. */
 export interface QuotaWindow { id: string; usedPct: number; resetAt: string | null }
@@ -48,22 +47,6 @@ export function usageHold(check: SubscriptionCheck, at: Date): UsageHold {
   if (check.status === "limited") return { kind: "used_up", renews: exhaustedReset(check, at) };
   if (check.status !== "ready") return { kind: "unverified", waiting: "usage" };
   return { kind: "ready" };
-}
-
-/**
- * Without a reset in the notice, the applicable usage windows decide when to continue.
- * Credits and spending notices are limit stops like any other.
- */
-export function planFor(check: SubscriptionCheck, at: Date): Plan {
-  const hold = usageHold(check, at);
-  switch (hold.kind) {
-    case "unverified":
-      return { kind: "check", waiting: hold.waiting };
-    case "used_up":
-      return hold.renews ? { kind: "reset", resetAt: hold.renews } : { kind: "check", waiting: "usage" };
-    case "ready":
-      return { kind: "retry" };
-  }
 }
 
 /**

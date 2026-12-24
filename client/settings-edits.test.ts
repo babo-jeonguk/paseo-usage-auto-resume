@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings } from "../shared/settings";
+import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways } from "../shared/settings";
 import { createSettingsEdits, gatewaysKey, OVERLOAD_RETRY_LABEL } from "./settings-edits";
 
 // Changes to one settings document, driven the way a mounted screen does it: bind each render's
@@ -291,4 +291,44 @@ test("a trusted gateway save changes only that provider, and its failure shows b
   assert.equal(p.render().failureFor(gatewaysKey(work.id, work.cli))?.reload, true, "reopening the original gateway panel keeps the failure");
   assert.equal(shown.failureFor("claude-work"), null, "the provider's own switch did not fail");
   assert.equal(shown.failureFor(gatewaysKey("codex-sub", "codex")), null);
+});
+
+/** Saves one edit of the document shown now, and shows what it saved as the next revision. */
+async function saved(p: ReturnType<typeof providers>, edit: (shown: ReturnType<typeof p.ready>) => Promise<boolean>): Promise<ProviderSettings> {
+  const shown = p.doc.render(), before = structuredClone(shown.values);
+  const saving = edit(p.ready());
+  const write = p.doc.writes.at(-1)!;
+  assert.ok(write.op === "save");
+  assert.equal(write.revision, shown.revision);
+  assert.deepEqual(shown.values, before, "the values shown are not edited in place");
+  await p.doc.answer(true);
+  assert.equal(await saving, true);
+  p.doc.publish({ values: write.values, revision: `r${p.doc.writes.length + 1}` });
+  return write.values;
+}
+
+test("turning a provider off or on keeps every other value, and one already so is saved as it was", async (t) => {
+  const trustedGateways: TrustedGateways = { claude: { cli: "claude", urls: ["https://gateway.example"] }, "codex-sub": { cli: "codex", urls: ["http://127.0.0.1:8080"] } };
+  const before: ProviderSettings = { disabledProviders: ["codex"], resumeBackground: true, trustedGateways };
+  const p = providers(t, before);
+  const claude = { id: "claude", label: "Claude" }, codex = { id: "codex", label: "Codex" };
+  const off = await saved(p, (shown) => shown.provider(claude, false));
+  assert.deepEqual(off, { disabledProviders: ["claude", "codex"], resumeBackground: true, trustedGateways });
+  assert.equal(isProviderOn("claude", off), false);
+  assert.deepEqual(await saved(p, (shown) => shown.provider(claude, true)), before);
+  assert.deepEqual(await saved(p, (shown) => shown.provider(codex, false)), before);
+  assert.deepEqual(await saved(p, (shown) => shown.provider(claude, true)), before);
+  assert.equal(p.doc.writes.length, 4);
+});
+
+test("a provider's gateway list replaces its own entry, on another CLI too, and an empty one forgets the provider", async (t) => {
+  const other = { cli: "codex" as const, urls: ["http://127.0.0.1:8080"] };
+  const before: ProviderSettings = { disabledProviders: ["codex"], resumeBackground: true, trustedGateways: { other } };
+  const p = providers(t, before);
+  const onClaude = { ...mine, cli: "claude" as const }, onCodex = { ...mine, cli: "codex" as const };
+  const added = { ...before, trustedGateways: { other, mine: { cli: "claude", urls: ["https://gateway.example"] } } };
+  assert.deepEqual(await saved(p, (shown) => shown.trustedGateways(onClaude, ["https://gateway.example"], "added")), added);
+  assert.deepEqual(await saved(p, (shown) => shown.trustedGateways(onCodex, ["http://localhost:1"], "changed")),
+    { ...before, trustedGateways: { other, mine: { cli: "codex", urls: ["http://localhost:1"] } } });
+  assert.deepEqual(await saved(p, (shown) => shown.trustedGateways(onCodex, [], "removed")), before);
 });

@@ -96,7 +96,7 @@ SOFTWARE.
 
 Source: https://github.com/tomgrin10/paseo-defer
 
-Persisted-queue design reference for server/resumer.ts and server/store.ts.
+Persisted-queue design reference for server/resumer.ts, server/reservation-row.ts and server/store.ts.
 
 ```text
 MIT License

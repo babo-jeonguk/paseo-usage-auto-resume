@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSessionFreshness, eligibleFor } from "./session-freshness";
-import { captureLaunch, captureTokens, routed } from "./session-launch";
+import { captureLaunch, captureTokens, routed, type LaunchContext } from "./session-launch";
 import type { AgentRead } from "./resume-reads";
 import type { PaseoAgent } from "./paseo-types";
-import type { ResumeJob } from "./store";
 
 // Whether what one operation observed about an agent's session still holds when it acts on it.
 
@@ -16,7 +15,7 @@ const agent = (fields: Partial<PaseoAgent> & { sessionId?: string | null } = {})
   return { id: "a1", provider: "codex", archivedAt: null, runtimeInfo: sessionId === undefined ? undefined : { sessionId }, ...rest } as unknown as PaseoAgent;
 };
 const found = (value: PaseoAgent): AgentRead => ({ kind: "found", agent: value });
-const saved = (fields: Partial<ResumeJob>) => ({ provider: "codex", launch: { env: { CODEX_HOME: "/saved" }, authEnv: {} }, ...fields }) as Pick<ResumeJob, "provider" | "launch">;
+const saved = (fields: { provider?: string; launch?: LaunchContext }) => ({ provider: "codex", launch: { env: { CODEX_HOME: "/saved" }, authEnv: {} }, ...fields });
 
 test("only a same-agent interactive, non-subagent open invalidates an operation", () => {
   const fresh = createSessionFreshness();

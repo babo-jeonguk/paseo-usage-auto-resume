@@ -1,15 +1,16 @@
-import { trustedUrls, type ProviderSettings, type TrustedGateways } from "../shared/settings";
+import { trustedUrls, type ProviderSettings, type TrustedGateways, type UsageSource } from "../shared/settings";
 import { onGateway, type SubscriptionCheck } from "./quota";
 import { routeFingerprint } from "./session-launch";
-import type { ResumeJob } from "./store";
 
-type BoundGateway = Pick<ResumeJob, "cli" | "gatewayUrl">;
+/** The gateway something was bound to: the CLI it ran on and the fingerprint of its base URL, when known. */
+type BoundGateway = { cli?: UsageSource; gatewayUrl?: string };
+type ProviderGateway = BoundGateway & { provider: string };
 
 /**
  * Whether these settings no longer trust the gateway a reservation is bound to. Its other URLs do
  * not matter, and a row saved without its URL never counts.
  */
-const trustRemoved = ({ provider, cli, gatewayUrl }: BoundGateway & Pick<ResumeJob, "provider">, settings: Pick<ProviderSettings, "trustedGateways">): boolean =>
+const trustRemoved = ({ provider, cli, gatewayUrl }: ProviderGateway, settings: Pick<ProviderSettings, "trustedGateways">): boolean =>
   !!cli && !!gatewayUrl && !trustedUrls(settings.trustedGateways, provider, cli).some((url) => routeFingerprint(url) === gatewayUrl);
 
 /** Settings as one read found them, and what evidence gathered since still allows. */
@@ -48,7 +49,7 @@ export interface GatewayTrust {
   /** The same read as `read()`, with the trust it found for one provider. */
   read(provider: string): Promise<ProviderTrust | null>;
   /** `removedAtRead` by the settings last observed, without a read; false while they cannot be read. */
-  removedNow(bound: BoundGateway & Pick<ResumeJob, "provider">): boolean;
+  removedNow(bound: ProviderGateway): boolean;
 }
 
 const changedProviders = (left: TrustedGateways, right: TrustedGateways): string[] =>
@@ -81,7 +82,7 @@ export function createGatewayTrust(source: () => Promise<ProviderSettings | null
     } else now = { ...now, shared: now.shared + (last === undefined ? 0 : 1) };
     last = next;
   };
-  const removedNow = (bound: BoundGateway & Pick<ResumeJob, "provider">): boolean =>
+  const removedNow = (bound: ProviderGateway): boolean =>
     !!last && trustRemoved(bound, { trustedGateways: last });
   function read(): Promise<ProviderSettings | null>;
   function read(provider: string): Promise<ProviderTrust | null>;

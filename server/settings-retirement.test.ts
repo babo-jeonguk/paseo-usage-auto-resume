@@ -7,7 +7,8 @@ import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings } from "../shared/sett
 import { createHistoryStore } from "./history";
 import type { ResumerApi } from "./paseo-types";
 import { createSettingsRetirement } from "./settings-retirement";
-import { createJobStore, type ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
+import { createJobStore } from "./store";
 import { createStoredReservations } from "./stored-reservations";
 
 const AT = "2026-10-06T03:00:00.000Z";

@@ -1,6 +1,5 @@
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { agentOrNull, type AgentRead } from "./resume-reads";
-import type { ResumeJob } from "./store";
 import { isSubagent } from "./subagent";
 import { captureLaunch, captureTokens, withRoute, type LaunchContext, type LaunchTokens } from "./session-launch";
 import { certain, transition, unknownSession, verifiesRoute, type SessionEffect, type SessionEvent, type SessionState } from "./session-state";
@@ -23,6 +22,9 @@ export interface RouteConflicts {
 
 /** Takes what a real opening read of its route, for what was saved of the session before it. */
 export type RouteOpened = (agentId: string, provider: string, launch: LaunchContext, current: AtWrite) => Promise<unknown>;
+
+/** What a reservation saved of the session its stop was in. */
+type SavedRoute = { provider: string; launch?: LaunchContext };
 
 /** The session a check of an account reads for. */
 export interface SessionRoute {
@@ -54,7 +56,7 @@ export interface Observation {
    * 0.19 switches a conversation's provider under the same agent, and two profiles of one CLI keep
    * their accounts in different places.
    */
-  route(provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined): SessionRoute;
+  route(provider: string, saved: SavedRoute | null | undefined): SessionRoute;
   /**
    * Notes the provider's CLI as read for a stop, null when it no longer names one. It counts for the
    * session the operation began in, even once a refresh or a close made the operation stale, and
@@ -70,7 +72,7 @@ export interface Observation {
    * when the session opened, or was last seen, under another CLI, and, for one not seen opening
    * here, while the conflicts saved before a restart cannot be read; each call tries that again.
    */
-  settledRoute(provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined, source: UsageSource): Promise<AssessedRoute>;
+  settledRoute(provider: string, saved: SavedRoute | null | undefined, source: UsageSource): Promise<AssessedRoute>;
   /** Whether this plugin saw the session the agent opened on `provider`, rather than one a reservation saved. */
   saw(provider: string): boolean;
   /**
@@ -108,7 +110,7 @@ export interface SessionFreshness {
   /** Whether what was saved before this start still counts: not once the agent was really opened or forgotten here. */
   awaitsSaved(agentId: string): boolean;
   /** Takes the route evidence and stop's CLI a reservation saved before a restart, for a session not seen opening here. */
-  recalled(saved: Pick<ResumeJob, "agentId" | "provider" | "launch" | "cli">): void;
+  recalled(saved: SavedRoute & { agentId: string; cli?: UsageSource }): void;
   /** A closed agent invalidates in-flight session observations; its captured launch stays for a reopen. */
   closed(agentId: string): void;
   /** Invalidates in-flight session observations and drops the captured launch for a fresh start; settles once saving that was attempted. */
@@ -285,7 +287,7 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
         return !sessionId || !id || sessionId === id;
       };
       const against = (read: PaseoAgent | null | undefined): AtWrite => () => current() && compatible(read);
-      const route = (provider: string, saved: Pick<ResumeJob, "provider" | "launch"> | null | undefined): SessionRoute => {
+      const route = (provider: string, saved: SavedRoute | null | undefined): SessionRoute => {
         const { latest, opening } = session.state;
         if (latest?.provider === provider) {
           return { launch: opening?.provider === provider ? withRoute(latest.launch, opening.launch) : latest.launch, tokens: latest.tokens };

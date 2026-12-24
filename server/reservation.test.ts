@@ -1,8 +1,9 @@
 import { replanOverload } from "./reservation";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isSameJob, noted, pinned, postponed, replan, rescheduled, sent, switched, verified, type Plan, type Stop } from "./reservation";
-import type { ResumeJob } from "./store";
+import { isSameJob, noted, pinned, planFor, postponed, replan, rescheduled, sent, switched, verified, type Plan, type Stop } from "./reservation";
+import type { SubscriptionCheck } from "./quota";
+import type { ResumeJob } from "./reservation-row";
 
 // The row transitions behind the table in docs/behavior.md.
 
@@ -23,6 +24,16 @@ const written = (result: ReturnType<typeof replan>) => {
   return result.write;
 };
 const ended = (result: ReturnType<typeof replan>) => result?.end?.reason ?? null;
+const check = (fields: Partial<SubscriptionCheck> = {}): SubscriptionCheck => ({ auth: "subscription", status: "ready", ...fields });
+const full = (id: string, resetAt: string | null) => ({ id, usedPct: 100, resetAt });
+
+test("without a stated reset, a check plans a retry, the renewal, or another check", () => {
+  assert.deepEqual(planFor(check(), AT), { kind: "retry" });
+  assert.deepEqual(planFor(check({ auth: "api" }), AT), { kind: "check", waiting: "auth" });
+  assert.deepEqual(planFor(check({ status: "unknown" }), AT), { kind: "check", waiting: "usage" });
+  assert.deepEqual(planFor(check({ status: "limited", windows: [full("w", RESET.toISOString())] }), AT), { kind: "reset", resetAt: RESET });
+  assert.deepEqual(planFor(check({ status: "limited", windows: [full("w", null)] }), AT), { kind: "check", waiting: "usage" });
+});
 
 test("a reservation planned again keeps when its stop was seen; a new one, or one saved without it, takes the stop's", () => {
   const earlier = "2026-10-06T02:30:00.000Z";
@@ -176,6 +187,23 @@ test("capacity stages keep pending jobs, advance only after sending, and share t
     assert.equal(written(replan({ ...midLimit, state }, retry)).retries, 2);
     const toLimit = written(replan({ ...third, state }, retry));
     assert.deepEqual([toLimit.kind, toLimit.overloadStep, toLimit.attempts, toLimit.retries], [undefined, undefined, 3, 1]);
+  }
+});
+
+test("each capacity stage waits from its own failure, with a jitter drawn once", () => {
+  const stages: Array<[minutes: number, at: string]> = [
+    [3, "2026-10-30T00:00:00.000Z"], [10, "2026-10-30T01:00:00.000Z"], [25, "2026-10-30T02:00:00.000Z"],
+  ];
+  for (const random of [0, 0.5, 1]) {
+    let previous: ResumeJob | null = null;
+    for (const [index, [minutes, at]] of stages.entries()) {
+      let draws = 0;
+      const next: ResumeJob = written(replanOverload(previous, { ...reset, at: new Date(at) }, () => { draws += 1; return random; }));
+      assert.equal(next.overloadStep, index + 1);
+      assert.equal(Date.parse(next.dueAt) - Date.parse(at), Math.round(minutes * 60_000 * (0.8 + 0.4 * random)));
+      assert.equal(draws, 1);
+      previous = { ...next, state: "sent" };
+    }
   }
 });
 

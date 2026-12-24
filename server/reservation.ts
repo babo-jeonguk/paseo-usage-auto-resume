@@ -1,8 +1,9 @@
 import type { Waiting } from "../shared/rpc";
-import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS, overloadDue, type OverloadStep } from "../shared/schedule";
+import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS } from "../shared/schedule";
 import { ACCOUNT_CHANGED, canceled, CLI_CHANGED, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
+import { usageHold, type SubscriptionCheck } from "./quota";
 import { sameRoute, withRoute, type LaunchContext } from "./session-launch";
-import type { ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
 import { isProviderOn, type ProviderSettings } from "../shared/settings";
 
 // How a reservation's row changes. Each transition states which fields it keeps, sets or drops,
@@ -50,6 +51,22 @@ export type Plan =
   | { kind: "reset"; resetAt: Date }
   | { kind: "retry" }
   | { kind: "check"; waiting: Waiting };
+
+/**
+ * Without a reset in the notice, the applicable usage windows decide when to continue.
+ * Credits and spending notices are limit stops like any other.
+ */
+export function planFor(check: SubscriptionCheck, at: Date): Plan {
+  const hold = usageHold(check, at);
+  switch (hold.kind) {
+    case "unverified":
+      return { kind: "check", waiting: hold.waiting };
+    case "used_up":
+      return hold.renews ? { kind: "reset", resetAt: hold.renews } : { kind: "check", waiting: "usage" };
+    case "ready":
+      return { kind: "retry" };
+  }
+}
 
 /** A limit stop to plan a reservation for, with what was read about the agent and its account. */
 export interface Stop {
@@ -372,6 +389,15 @@ export function finishClaim(current: ResumeJob | null, ticket: Pick<ClaimTicket,
     return rerouted(ticket.prior, current.provider, launch) ?? ticket.prior;
   }
   return action === "failed" ? null : sent(current);
+}
+
+/** Wait after each final capacity failure; each stage is sampled once and persisted. */
+const OVERLOAD_DELAYS_MS = [3, 10, 25].map((minutes) => minutes * 60_000);
+const OVERLOAD_JITTER = 0.2;
+type OverloadStep = NonNullable<ResumeJob["overloadStep"]>;
+
+function overloadDue(at: Date, step: OverloadStep, random: () => number): string {
+  return new Date(at.getTime() + OVERLOAD_DELAYS_MS[step - 1]! * (1 + (random() * 2 - 1) * OVERLOAD_JITTER)).toISOString();
 }
 
 /** A final capacity failure: pending jobs win, otherwise reserve the next bounded stage, which neither advances nor restarts the limit retry sequence. */

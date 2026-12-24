@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { autoDelay, planFor, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
+import { autoDelay, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
 
 // What an account check says about sending, before and after the notice's stated reset.
 
@@ -50,14 +50,6 @@ test("only exhausted windows count, and every one of them needs a reset strictly
   assert.equal(renews([full("a", AT.toISOString())]), null);
   assert.equal(renews([partial("a", SOON)]), null);
   assert.equal(renews(undefined), null);
-});
-
-test("without a stated reset, a check plans a retry, the renewal, or another check", () => {
-  assert.deepEqual(planFor(check(), AT), { kind: "retry" });
-  assert.deepEqual(planFor(check({ auth: "api" }), AT), { kind: "check", waiting: "auth" });
-  assert.deepEqual(planFor(check({ status: "unknown" }), AT), { kind: "check", waiting: "usage" });
-  assert.deepEqual(planFor(check({ status: "limited", windows: [full("w", LATER)] }), AT), { kind: "reset", resetAt: new Date(LATER) });
-  assert.deepEqual(planFor(check({ status: "limited", windows: [full("w", null)] }), AT), { kind: "check", waiting: "usage" });
 });
 
 test("an automatic attempt continues only when ready with no stated reset still ahead", () => {

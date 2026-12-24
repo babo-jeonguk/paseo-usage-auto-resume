@@ -74,27 +74,10 @@ export function isProviderOn(provider: string, settings: ProviderSettings): bool
   return !settings.disabledProviders.includes(provider);
 }
 
-/**
- * The full settings document after turning one provider on or off. A settings save replaces the
- * whole document, so every other value must travel with the change; a save that carried only the
- * disabled list would reset the background switch to its default. The input is not changed.
- */
-export function switchProvider(values: ProviderSettings, provider: string, on: boolean): ProviderSettings {
-  if (isProviderOn(provider, values) === on) return values;
-  const others = values.disabledProviders.filter((id) => id !== provider);
-  return { ...values, disabledProviders: [...new Set(on ? others : [...others, provider])].sort() };
-}
-
 /** The base URLs trusted for exactly this provider while it runs `cli`; profiles built on it have their own. */
 export function trustedUrls(gateways: TrustedGateways | undefined, provider: string, cli: UsageSource): readonly string[] {
   const entry = gateways && Object.hasOwn(gateways, provider) ? gateways[provider] : undefined;
   return entry?.cli === cli ? entry.urls : [];
-}
-
-/** The full settings document after changing one provider's trusted gateways, like `switchProvider`. */
-export function trustGateways(values: ProviderSettings, provider: { id: string; cli: TrustedGatewayCli }, urls: string[]): ProviderSettings {
-  const { [provider.id]: _replaced, ...others } = values.trustedGateways;
-  return { ...values, trustedGateways: urls.length ? { ...others, [provider.id]: { cli: provider.cli, urls } } : others };
 }
 
 /** Longest custom continue prompt; the default is about 700 characters. */

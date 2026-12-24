@@ -10,7 +10,8 @@ import {
 } from "./reservation";
 import type { AtWrite } from "./session-freshness";
 import type { LaunchContext } from "./session-launch";
-import type { JobStore, ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
+import type { JobStore } from "./store";
 
 type FullPin = Required<Pin>;
 type NamedPin = FullPin & { agentId: string };

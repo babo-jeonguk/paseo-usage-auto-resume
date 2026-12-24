@@ -1,19 +1,18 @@
 import type { ResumeNowResult, Waiting } from "../shared/rpc";
-import { continuePrompt } from "../shared/prompt";
 import { isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways, type UsageSource } from "../shared/settings";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, CLI_CHANGED, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { isConnectionClosed } from "./connection";
+import { continuePrompt } from "./continue-prompt";
 import type { GatewayTrust, ProviderTrust } from "./gateway-trust";
 import type { GatewayContext } from "./native-check";
-import { titleOf, type PaseoAgent, type ResumerApi } from "./paseo-types";
+import { titleOf, type AgentTimelineEntry, type PaseoAgent, type ResumerApi } from "./paseo-types";
 import { cliFor } from "./provider-config";
 import { autoDelay, onGateway, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
 import { agentOrThrow, paseoResumeReads } from "./resume-reads";
 import type { AssessedRoute, AtWrite, SessionFreshness, SessionRoute } from "./session-freshness";
 import type { StoredReservations } from "./stored-reservations";
-import type { ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
 import { isSubagent } from "./subagent";
-import { promptRecordedAfter } from "./timeline";
 
 type Mode = "auto" | "manual";
 
@@ -85,6 +84,20 @@ function decideUsage(job: ResumeJob, mode: Mode, at: Date, check: SubscriptionCh
   const delay = autoDelay(effective, at, job.resetAt);
   if (delay.kind === "continue") return { kind: "go" };
   return { kind: "postpone", renewsAt: delay.renewsAt, waiting: delay.waiting, usedUp: delay.usedUp };
+}
+
+/**
+ * Whether the user sent a prompt after `since`, by the rows Paseo recorded as prompts were
+ * submitted. Paseo 0.19.0 and 0.19.1 save that row before the agent record, so a crash can leave
+ * `lastUserMessageAt` at the previous prompt. Only rows that carry the client's message ID count:
+ * a row Paseo rebuilt from the provider's history after a restart has none, and is stamped with
+ * the time of the rebuild. `since` is when the plugin saw a stop, on the daemon host's clock like
+ * the rows. Paseo sets `lastUserMessageAt` and stamps the row separately (0.18 sets the message
+ * time first, 0.19 stamps the row first), so the two are never compared with each other.
+ */
+function promptRecordedAfter(timeline: readonly AgentTimelineEntry[], since: string): boolean {
+  const after = Date.parse(since);
+  return timeline.some(({ item, timestamp }) => item.type === "user_message" && !!item.clientMessageId && Date.parse(timestamp) > after);
 }
 
 export function createReservationDelivery(deps: {

@@ -58,3 +58,20 @@ test("a row saved before reservations had ids keeps one derived id until a chang
   assert.deepEqual(saved.jobs.map((job) => job.id), ["a2@2026-10-06T05:02:00.000Z", "a1@2026-10-06T05:02:00.000Z"], "the changed row goes last");
   assert.match((await store.update("a3", () => row("a3")))?.id ?? "", /^[0-9a-f-]{36}$/, "a new reservation gets its own");
 });
+
+test("a saved field this version cannot read is dropped or mapped alone, and reading writes nothing", async () => {
+  const path = join(dir, "jobs.json");
+  const text = JSON.stringify({ version: 1, jobs: [
+    { ...row("a1"), id: "r1", waiting: "credits", note: "x".repeat(2000), addedLater: 1 },
+    { ...row("a2"), id: "r2", waiting: "weather", claimId: 7, cli: "gemini", gatewayUrl: 7, userChosenTime: false },
+  ] });
+  await writeFile(path, text);
+  const rows = await createJobStore(path).list();
+  assert.equal(Object.hasOwn(rows[0]!, "addedLater"), false);
+  // A dropped field may stay as a key without a value, which the file never shows.
+  assert.deepEqual(JSON.parse(JSON.stringify(rows)), [
+    { ...row("a1"), id: "r1", waiting: "usage", note: "x".repeat(2000) },
+    { ...row("a2"), id: "r2" },
+  ]);
+  assert.equal(await readFile(path, "utf8"), text);
+});
