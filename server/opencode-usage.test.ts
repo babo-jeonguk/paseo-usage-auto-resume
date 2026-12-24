@@ -10,7 +10,7 @@ import { captureLaunch } from "./session-launch";
 import { createSubscriptionReader } from "./subscription";
 import { createResumer, type ResumerApi } from "./resumer";
 import { createJobStore } from "./store";
-import type { PaseoAgent, PaseoApi } from "./paseo-types";
+import type { PaseoAgent } from "./paseo-types";
 import { stalledBody } from "./test-responses";
 import { GRACE_MS } from "../shared/schedule";
 
@@ -817,7 +817,7 @@ test("the subscription reader sends OpenCode agents to the OpenCode reader with 
   data.message(SESSION, "idle", 10, LIVE_FREE_IDLE);
   const f = fakes();
   const read = createSubscriptionReader({ run: f.run, fetch: f.fetch as typeof fetch });
-  const api = { config: { get: async () => ({ config: { providers: {} } }) } } as unknown as Pick<PaseoApi, "config">;
+  const api = { configuration: async () => ({ config: { providers: {} } }) };
   const agent = { id: "a", provider: "opencode", cwd: "/tmp", model: FREE_MODEL,
     runtimeInfo: { provider: "opencode", sessionId: SESSION, model: FREE_MODEL } } as unknown as PaseoAgent;
   const check = await read(api, agent, "opencode", at, captureLaunch({ env: { XDG_DATA_HOME: data.xdg } }));

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { HistoryEntry } from "../shared/rpc";
-import type { ResumerApi } from "./paseo-types";
+import type { Paseo } from "./paseo";
+import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
 import { createReservationLists } from "./reservation-lists";
+import type { PaseoAgent } from "./paseo-types";
 import type { ResumeJob } from "./reservation-row";
 
 // The two lists as a screen asks for them: which source names each field, what a missing agent
@@ -45,13 +47,14 @@ function world(options: {
         },
       }),
     },
-  } as unknown as ResumerApi;
+  } as unknown as RawPaseo;
+  const paseo: Paseo = { ...createPaseoBinder()(api),
+    isBackground: async (agent) => { const { id } = agent as PaseoAgent; trace.push(`background ${id}`); return options.background?.(id) ?? !!agent.background; } };
   const lists = createReservationLists({
     rows: { list: read("jobs", options.jobs ?? []) },
     history: { list: read("history", options.entries ?? []) },
-    isBackground: async (_api, agent) => { trace.push(`background ${agent.id}`); return options.background?.(agent.id) ?? !!agent.background; },
   });
-  return { trace, scheduled: () => lists.listScheduled(api), history: () => lists.listHistory(api) };
+  return { trace, scheduled: () => lists.listScheduled(paseo), history: () => lists.listHistory(paseo) };
 }
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -179,9 +182,9 @@ test("the stored rows are read first; only a legacy reservation's background wai
 });
 
 test("a store that cannot be read fails its own list before Paseo is asked", async () => {
-  const api = new Proxy({}, { get: () => { throw new Error("Paseo was asked"); } }) as ResumerApi;
+  const api = new Proxy({}, { get: () => { throw new Error("Paseo was asked"); } }) as Paseo;
   const broken = async () => { throw new Error("EIO"); };
-  const lists = createReservationLists({ rows: { list: broken }, history: { list: broken }, isBackground: async () => false });
+  const lists = createReservationLists({ rows: { list: broken }, history: { list: broken } });
   await assert.rejects(lists.listScheduled(api), /EIO/);
   await assert.rejects(lists.listHistory(api), /EIO/);
 });

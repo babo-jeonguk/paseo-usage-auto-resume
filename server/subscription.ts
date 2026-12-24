@@ -1,4 +1,5 @@
-import { subscriptionModel, type PaseoAgent, type PaseoApi } from "./paseo-types";
+import type { Paseo } from "./paseo";
+import { subscriptionModel, type PaseoAgent } from "./paseo-types";
 import { trustedUrls, type TrustedGateways, type UsageSource } from "../shared/settings";
 import { cliFor, providerLaunch } from "./provider-config";
 import { createOpenCodeUsageReader } from "./opencode-usage";
@@ -10,7 +11,7 @@ import { createClaudeCheck, type ClaudeDeps } from "./claude-usage";
 import { apiCheck, type NativeRequest, type GatewayContext } from "./native-check";
 
 export type SubscriptionReader = (
-  api: Pick<PaseoApi, "config">, agent: PaseoAgent, source: UsageSource, at: Date, launch?: CheckedLaunch,
+  paseo: Pick<Paseo, "configuration">, agent: PaseoAgent, source: UsageSource, at: Date, launch?: CheckedLaunch,
   mode?: "identity" | "usage", tokens?: LaunchTokens, trustedGateways?: TrustedGateways, gatewayContext?: GatewayContext,
 ) => Promise<SubscriptionCheck>;
 
@@ -20,9 +21,9 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
   const checkClaude = createClaudeCheck(deps);
   const readOpenCodeUsage = createOpenCodeUsageReader({ fetch: deps.fetch });
 
-  return async (api, agent, source, at, launch, mode = "usage", tokens, trustedGateways, gatewayContext) => {
+  return async (paseo, agent, source, at, launch, mode = "usage", tokens, trustedGateways, gatewayContext) => {
     try {
-      const { config } = await api.config.get();
+      const { config } = await paseo.configuration();
       // The caller's source came from an earlier config read; this one decides the launch and the probe.
       const cli = cliFor(config, agent.provider);
       if (cli !== source) return { ...unknownCheck(), cliChanged: { to: cli } };

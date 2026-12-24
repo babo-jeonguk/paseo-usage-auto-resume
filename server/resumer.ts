@@ -1,4 +1,6 @@
-import { subscriptionModel, titleOf, type AgentTimelineEntry, type AgentTimelineItem, type PaseoAgent, type ResumerApi } from "./paseo-types";
+import type { Paseo } from "./paseo";
+import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
+import { subscriptionModel, titleOf, type AgentTimelineEntry, type AgentTimelineItem, type PaseoAgent } from "./paseo-types";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { API_ROUTE, canceled, NEW_MESSAGE, turnAction } from "./decisions";
@@ -22,14 +24,12 @@ import type { GatewayContext } from "./native-check";
 import { openedClaudeRoute, openedCodexRoute, type CodexConfigReader } from "./trusted-gateway";
 import { routeUrl, UNREAD_ROUTE } from "./session-launch";
 import { onGateway, unknownCheck } from "./quota";
-import { readBackground } from "./background";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
 import { isSubagent } from "./subagent";
-import { agentOrNull, paseoResumeReads } from "./resume-reads";
 import { createSessionFreshness, type Observation, type SessionRoute } from "./session-freshness";
 import { createReservationLists } from "./reservation-lists";
 
-export type { ResumerApi } from "./paseo-types";
+export type { RawPaseo as ResumerApi } from "./paseo-adapter";
 
 /** Startup scan looks at agents active this recently; older stops are left to the user. */
 const SCAN_WINDOW_MS = 12 * 3_600_000;
@@ -98,13 +98,13 @@ export function createResumer(options: {
   const overloadRetry = async () => (await readResumeSettings())?.overloadRetry ?? null;
   const random = options.random ?? Math.random;
   const rows = createStoredReservations({ store: options.store, history, random, now });
-  let paseo: ResumerApi | null = null;
-  const settingsRetirement = createSettingsRetirement({ rows, readSettings, overloadRetry, currentApi: () => paseo });
+  let attached: Paseo | null = null;
+  const settingsRetirement = createSettingsRetirement({ rows, readSettings, overloadRetry, currentPaseo: () => attached });
   let ticking = false;
   const sessions = createSessionFreshness(options.store.conflicts, rows.reroute);
   const readSubscription = options.readSubscription ?? createSubscriptionReader();
-  const inspect = async (api: ResumerApi, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens, uncertain }: SessionRoute, mode?: "identity" | "usage", trustedGateways?: TrustedGateways, gatewayContext?: GatewayContext) => {
-    try { return await readSubscription(api, agent, source, at, uncertain ? { ...(launch ?? { env: {}, authEnv: {} }), uncertain } : launch, mode, tokens, trustedGateways, gatewayContext); }
+  const inspect = async (paseo: Paseo, agent: PaseoAgent, source: UsageSource, at: Date, { launch, tokens, uncertain }: SessionRoute, mode?: "identity" | "usage", trustedGateways?: TrustedGateways, gatewayContext?: GatewayContext) => {
+    try { return await readSubscription(paseo, agent, source, at, uncertain ? { ...(launch ?? { env: {}, authEnv: {} }), uncertain } : launch, mode, tokens, trustedGateways, gatewayContext); }
     catch (error) {
       // An unreadable account is that check's fallback; a closed connection says nothing about it.
       throwIfConnectionClosed(error);
@@ -117,19 +117,9 @@ export function createResumer(options: {
     trust.observe(settings);
   }
 
-  /** Whether Paseo treats the agent as background; a workspace read failure is logged once. */
-  const unreadableWorkspaces = new Set<string>();
-  function isBackground(api: ResumerApi, agent: Pick<PaseoAgent, "id" | "background" | "workspaceId">): Promise<boolean> {
-    return readBackground(api, agent, (workspaceId, error) => {
-      if (unreadableWorkspaces.has(workspaceId)) return;
-      unreadableWorkspaces.add(workspaceId);
-      console.error(`[usage-auto-resume] could not read workspace ${workspaceId}; using the agent's own background flag`, String(error));
-    });
-  }
-
-  const delivery = createReservationDelivery({ rows, sessions, trust, readResumeSettings, inspect, isBackground });
+  const delivery = createReservationDelivery({ rows, sessions, trust, readResumeSettings, inspect });
   const liveTurns = createLiveTurns({ rows, sessions, now, overloadRetry, consider: considerLiveStop });
-  const lists = createReservationLists({ rows, history, isBackground });
+  const lists = createReservationLists({ rows, history });
 
   function sessionClosed(agentId: string): void {
     sessions.closed(agentId);
@@ -143,7 +133,7 @@ export function createResumer(options: {
    */
   function rememberSession(
     request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; cwd?: string; labels?: PluginSessionOpenRequest["labels"] | null },
-    api?: Pick<ResumerApi, "config">,
+    paseo?: Pick<Paseo, "configuration">,
   ): Promise<void> {
     const readConfig = async () => {
       const { cwd } = request;
@@ -151,8 +141,8 @@ export function createResumer(options: {
       // A refresh is judged against what a reservation saved of its session, recalled first. While
       // that cannot be read, nothing shows that the refresh agrees, so it counts as a failed one.
       if (request.reason === "refresh" && sessions.awaitsSaved(request.agentId)) await recall();
-      if (!api || cwd === undefined) return undefined;
-      const { config } = await api.config.get();
+      if (!paseo || cwd === undefined) return undefined;
+      const { config } = await paseo.configuration();
       return { config, cli: cliFor(config, request.provider) ?? undefined, opening: { ...request, cwd } };
     };
     const reading = readConfig();
@@ -172,16 +162,16 @@ export function createResumer(options: {
   }
 
   /** The CLI behind a provider, null when it names no supported one, or undefined, unread, when it is turned off. */
-  async function resumableSource(api: ResumerApi, provider: string, settings: ProviderSettings): Promise<UsageSource | null | undefined> {
+  async function resumableSource(paseo: Paseo, provider: string, settings: ProviderSettings): Promise<UsageSource | null | undefined> {
     if (!isProviderOn(provider, settings)) return undefined;
-    return cliFor((await api.config.get()).config, provider);
+    return cliFor((await paseo.configuration()).config, provider);
   }
 
-  function onTurnStarted(agent: { id: string; provider: string }, api: ResumerApi): Promise<void> {
+  function onTurnStarted(agent: { id: string; provider: string }, paseo: Paseo): Promise<void> {
     const start = async () => {
       const row = (await rows.list()).find((job) => job.agentId === agent.id) ?? null;
       if (!row || row.state !== "pending") return;
-      const loaded = agentOrNull(await paseoResumeReads(api).agent(agent.id));
+      const { agent: loaded } = await paseo.agent(agent.id);
       const action = turnAction(row, loaded, "started", agent.provider);
       if (action.cancel) await retireNewer(agent.id, row, loaded?.lastUserMessageAt ?? null);
     };
@@ -199,7 +189,7 @@ export function createResumer(options: {
    * deleted or switched meanwhile does not get.
    */
   async function schedule(
-    api: ResumerApi,
+    paseo: Paseo,
     agent: PaseoAgent,
     source: UsageSource,
     seen: SeenStop,
@@ -235,7 +225,7 @@ export function createResumer(options: {
     if (!read) return;
     const { settings } = read;
     // A notice or capacity failure supplies the schedule; bind identity without reading usage.
-    const check = await inspect(api, agent, source, at, session, stated || overload ? "identity" : "usage", settings.trustedGateways,
+    const check = await inspect(paseo, agent, source, at, session, stated || overload ? "identity" : "usage", settings.trustedGateways,
       { for: "planning", observed, holds: () => read.unchanged() && session.holds() });
     // The stop belongs to the CLI it happened on, which the provider no longer runs, so nothing is
     // planned; a live stop read under two CLIs leaves in doubt which one its session runs.
@@ -247,7 +237,7 @@ export function createResumer(options: {
       // Only this provider's reservation still waiting is canceled; a continue already sent was
       // reported. The session stays open, so its capture stays too: its next stop must find the
       // same route. A turn event acts only on the row it saw for both its pending row and sent record.
-      const admitted = await admitStop(api, agent, source, seen, origin, observation);
+      const admitted = await admitStop(paseo, agent, source, seen, origin, observation);
       if (!admitted) return;
       const request: Exclude<Retire, { kind: "turnSent" }> = admitted.seen
         ? { kind: "api", provider: seen.provider, seen: admitted.seen }
@@ -257,10 +247,10 @@ export function createResumer(options: {
     }
     if (!isProviderOn(agent.provider, settings)) return;
     // A background agent is resumed only when the user turns that on.
-    const background = await isBackground(api, agent);
+    const background = await paseo.isBackground(agent);
     if (background && !settings.resumeBackground) return;
     if (overload && !(await overloadRetry())) return;
-    const admitted = await admitStop(api, agent, source, seen, origin, observation);
+    const admitted = await admitStop(paseo, agent, source, seen, origin, observation);
     if (!admitted) return;
     const resetAt = admitted.confirmed ? admitted.confirmed.resetAt : stated;
     if (stated && !resetAt) return;
@@ -295,7 +285,7 @@ export function createResumer(options: {
 
   /** Final admission just before a write: the live offer's permit, or one scan agent read. */
   async function admitStop(
-    api: ResumerApi,
+    paseo: Paseo,
     agent: PaseoAgent,
     source: UsageSource,
     seen: SeenStop,
@@ -303,23 +293,23 @@ export function createResumer(options: {
     observation: Observation,
   ): Promise<Admitted | null> {
     if (origin.kind === "live") return origin.offer.admit(source);
-    const read = await paseoResumeReads(api).agent(agent.id);
+    const read = await paseo.agent(agent.id);
     const guard = observation.admit(seen.provider, read, "allow");
     if (!guard) return null;
     return { guard, seen: null, baseline: origin.baseline };
   }
 
   /** Sends a stop to the scheduler for a live turn after reading the provider settings and CLI. */
-  async function considerLiveStop(api: ResumerApi, offer: LiveStopOpportunity): Promise<void> {
+  async function considerLiveStop(paseo: Paseo, offer: LiveStopOpportunity): Promise<void> {
     const settings = await readSettings();
     if (!settings) return;
-    const source = await resumableSource(api, offer.agent.provider, settings);
+    const source = await resumableSource(paseo, offer.agent.provider, settings);
     if (source === undefined) return;
     // Noted before anything else is read, so a send in progress sees at once a stop that contradicts
     // its route. A provider that names no supported CLI can contradict it too, though nothing is planned.
     if (offer.agent.provider === offer.stop.provider) void offer.session.stopped(offer.stop.provider, source);
     if (!source) return;
-    await schedule(api, offer.agent, source, offer.stop, { kind: "live", offer });
+    await schedule(paseo, offer.agent, source, offer.stop, { kind: "live", offer });
   }
 
   /** A pending row seen by this event is retired for a marker newer than its stored baseline, once. */
@@ -337,18 +327,12 @@ export function createResumer(options: {
    * not read, which would load the agent again on Paseo 0.18 and earlier. Its stop is counted from
    * updatedAt, which is the stop or a later change to the closed agent, never earlier.
    */
-  async function scan(api: ResumerApi): Promise<void> {
+  async function scan(paseo: Paseo): Promise<void> {
     const settings = await readSettings();
     if (!settings) return;
-    const { config } = await api.config.get();
+    const { config } = await paseo.configuration();
     // Visibility does not opt an agent out of recovery, so background work is scanned too.
-    const filter = { statuses: ["idle", "error", "closed"] satisfies PaseoAgent["status"][], includeBackground: true };
-    const query: NonNullable<Parameters<ResumerApi["agents"]["list"]>[0]> = {
-      filter,
-      sort: [{ key: "updated_at", direction: "desc" }],
-      page: { limit: 200 },
-    };
-    const { entries } = await api.agents.list(query);
+    const { entries } = await paseo.scanCandidates();
     const since = now().getTime() - SCAN_WINDOW_MS;
     for (const { agent } of entries) {
       // A subagent is the parent's to resume, so it is skipped before any workspace or timeline read.
@@ -363,16 +347,16 @@ export function createResumer(options: {
       if (agent.status === "closed" && !(Date.parse(agent.lastUserMessageAt ?? "") >= since)) continue;
       if (agent.activeTurn || agent.pendingPermissions.length > 0 || agent.attentionReason === "permission") continue;
       // Read the workspace only for agents that could be scheduled; it is not needed to filter.
-      if (!settings.resumeBackground && (await isBackground(api, agent))) continue;
+      if (!settings.resumeBackground && (await paseo.isBackground(agent))) continue;
       // Paseo moves updatedAt when a turn ends, so a prompt recorded after it is a new message.
       const observedAt = new Date(agent.updatedAt);
       let stop = null;
       if (agent.status !== "idle" && agent.lastError) {
         stop = detectLimitStop(latestPromptEvidence({ kind: "failed", error: { message: agent.lastError } }), observedAt);
       } else if (agent.status !== "closed" && endsLimitedTurnAsCompleted(source)) {
-        stop = detectLimitStop(latestPromptEvidence({ kind: "completed" }, itemsOf(await paseoResumeReads(api).tail(agent.id))), observedAt);
+        stop = detectLimitStop(latestPromptEvidence({ kind: "completed" }, itemsOf(await paseo.tail(agent.id))), observedAt);
       }
-      if (stop) await schedule(api, agent, source, { provider: agent.provider, resetAt: stop.resetAt, at: observedAt, overload: false }, { kind: "scan", session: observation, baseline });
+      if (stop) await schedule(paseo, agent, source, { provider: agent.provider, resetAt: stop.resetAt, at: observedAt, overload: false }, { kind: "scan", session: observation, baseline });
     }
   }
 
@@ -384,18 +368,18 @@ export function createResumer(options: {
   }
 
   /** Sends the continue now if the agent and its usage allow it, for the reservation and time the screen showed. */
-  async function resumeNow(api: ResumerApi, agentId: string, pin: Required<Pin>): Promise<ResumeNowResult> {
+  async function resumeNow(paseo: Paseo, agentId: string, pin: Required<Pin>): Promise<ResumeNowResult> {
     await ready();
     const job = (await rows.list()).find((entry) => entry.agentId === agentId) ?? null;
     const state = pinned(job, pin);
     if (!job || state !== "pending") return { result: state === "pending" ? "changed" : state };
     log(`resume now requested for ${agentId}`);
-    return delivery.attempt(job, api, now(), "manual");
+    return delivery.attempt(job, paseo, now(), "manual");
   }
 
   async function tick(): Promise<void> {
-    const api = paseo;
-    if (!api || ticking) return;
+    const paseo = attached;
+    if (!paseo || ticking) return;
     ticking = true;
     void sessions.saveAgain();
     void rows.rerouteAgain();
@@ -405,7 +389,7 @@ export function createResumer(options: {
       for (const job of await rows.list()) {
         if (job.state !== "pending" || Date.parse(job.dueAt) > at.getTime()) continue;
         try {
-          await delivery.attempt(job, api, at, "auto");
+          await delivery.attempt(job, paseo, at, "auto");
         } catch (error) {
           // The rest of this tick can read nothing either; the reservation stays as it was and
           // the next tick after a reconnect tries again.
@@ -428,14 +412,14 @@ export function createResumer(options: {
   }
 
   /** Called from every hook; the first one after a start recovers cut-off sends, scans for missed stops and runs due jobs. */
-  function attach(api: ResumerApi): Promise<void> {
-    const first = paseo === null;
-    paseo = api;
+  function attach(paseo: Paseo): Promise<void> {
+    const first = attached === null;
+    attached = paseo;
     if (!first) return Promise.resolve();
     return recover()
       .then(() => step("provider clean-up", settingsRetirement.reconcileProviders))
       .then(() => step("overload clean-up", settingsRetirement.reconcileOverload))
-      .then(() => step("startup scan", () => scan(api)))
+      .then(() => step("startup scan", () => scan(paseo)))
       .then(() => step("due checks", tick));
   }
 
@@ -444,9 +428,9 @@ export function createResumer(options: {
    * when the API is attached; otherwise the next attach's scan covers it.
    */
   function scanIfAttached(): Promise<void> {
-    const api = paseo;
-    if (!api) return Promise.resolve();
-    return recover().then(() => step("rescan", () => scan(api)));
+    const paseo = attached;
+    if (!paseo) return Promise.resolve();
+    return recover().then(() => step("rescan", () => scan(paseo)));
   }
 
   /** Shares one run among its callers until it succeeded, and keeps that; after a failure the next caller runs it again. */
@@ -484,23 +468,25 @@ export function createResumer(options: {
   /** `ready` for a start or a hook, which goes on without it: whatever needs it tries again. */
   const recover = (): Promise<void> => ready().catch(dropFailed);
 
+  const bind = createPaseoBinder();
   return {
-    rememberSession,
+    rememberSession: (request: Parameters<typeof rememberSession>[0], raw?: Pick<RawPaseo, "config">) => rememberSession(request, raw && bind(raw as RawPaseo)),
     sessionClosed,
-    attach,
-    onTurnEnded: liveTurns.ended,
-    onTurnStarted,
+    attach: (raw: RawPaseo) => attach(bind(raw)),
+    onTurnEnded: (event: Parameters<typeof liveTurns.ended>[0], raw: RawPaseo) => liveTurns.ended(event, bind(raw)),
+    onTurnStarted: (agent: Parameters<typeof onTurnStarted>[0], raw: RawPaseo) => onTurnStarted(agent, bind(raw)),
     forget,
     tick,
     recover,
-    scan,
+    scan: (raw: RawPaseo) => scan(bind(raw)),
     scanIfAttached,
-    ...lists,
+    listScheduled: (raw: RawPaseo) => lists.listScheduled(bind(raw)),
+    listHistory: (raw: RawPaseo) => lists.listHistory(bind(raw)),
     setEnabled: rows.setEnabled,
     setAllEnabled: rows.setAllEnabled,
     reschedule: rows.reschedule,
     setNote: rows.setNote,
-    resumeNow,
+    resumeNow: (raw: RawPaseo, agentId: string, pin: Required<Pin>) => resumeNow(bind(raw), agentId, pin),
     providerSettingsChanged,
     reconcileProviders: settingsRetirement.reconcileProviders,
     reconcileOverload: settingsRetirement.reconcileOverload,

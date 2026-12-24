@@ -1,6 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createChangeFeed, createChangeSubscriptions } from "./server/changes";
 import { createHistoryStore } from "./server/history";
+import { createPaseoBinder } from "./server/paseo-adapter";
 import { discoverGateway, discoverProviders } from "./server/providers";
 import { createResumer } from "./server/resumer";
 import { createJobStore } from "./server/store";
@@ -18,6 +19,7 @@ export default function contribute(server: PluginServerContext) {
   const changes = createChangeFeed();
   const changeSubscriptions = createChangeSubscriptions(changes);
   const notifyChange = () => changes.notify();
+  const bind = createPaseoBinder();
   const resumer = createResumer({
     store: createJobStore(undefined, notifyChange),
     history: createHistoryStore({ onChange: notifyChange }),
@@ -97,11 +99,11 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(listProvidersRpc, async (_input, { paseo }) => {
     void resumer.attach(paseo);
-    return { providers: await discoverProviders(paseo) };
+    return { providers: await discoverProviders(bind(paseo)) };
   });
   server.handle(discoverGatewayRpc, async (provider, { paseo }) => {
     void resumer.attach(paseo);
-    return discoverGateway(paseo, provider);
+    return discoverGateway(bind(paseo), provider);
   });
   server.handle(setEnabledRpc, async ({ agentId, id, dueAt, enabled }, { paseo }) => {
     void resumer.attach(paseo);

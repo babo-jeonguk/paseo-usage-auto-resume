@@ -125,8 +125,7 @@ interface FakeOptions {
 
 /** The account discovery shows for one provider. */
 async function signedInAs(api: ResumerApi, provider: string): Promise<string | null> {
-  const providers = { snapshot: async () => ({ entries: [{ provider }] }) } as unknown as Parameters<typeof discoverProviders>[0]["providers"];
-  return (await discoverProviders({ config: api.config, providers }))[0]?.account ?? null;
+  return (await discoverProviders({ configuration: () => api.config.get(), providers: async () => ({ entries: [{ provider }] }) }))[0]?.account ?? null;
 }
 
 /** Daemon stand-in: agent snapshots by ID, recorded sends, and no way to create agents. */
@@ -3927,16 +3926,16 @@ test("a tick and Resume now on the same reservation send one continue", async ()
   assert.equal((await recorded()).length, 1);
 });
 
-test("Resume now that loses to a tick reports the continue as sending, or changed once it was sent", async () => {
+// On the attached connection Resume now would hold the send that this test waits for, so it is timed.
+test("Resume now that loses to a tick reports the continue as sending, or changed once it was sent", { timeout: 10_000 }, async () => {
   for (const [name, expected] of [["mid-send", "sending"], ["already sent", "changed"]] as const) {
     clock = START;
-    // The tick reads usage at once; Resume now, called with its own API handle, waits for the tick.
+    // The tick reads usage at once; Resume now, called through its own API handle, waits for the tick.
     let releaseManual!: () => void;
     const manualRead = new Promise<void>((resolve) => { releaseManual = resolve; });
-    let manualApi: ResumerApi | null = null;
     const { api, sent, resumer } = await setup({ a1: { provider: "codex" } }, {
       readSubscription: async (caller) => {
-        if (caller === manualApi) await manualRead;
+        if ("manual" in (await caller.configuration()).config.providers) await manualRead;
         return ready;
       },
     });
@@ -3950,7 +3949,8 @@ test("Resume now that loses to a tick reports the continue as sending, or change
     clock = new Date(CODEX_DUE);
 
     const before = (await recorded()).length;
-    manualApi = { ...api };
+    const { config } = await api.config.get();
+    const manualApi = { ...api, config: { get: async () => ({ config: { ...config, providers: { ...config.providers, manual: {} } } }) } } as unknown as ResumerApi;
     const manual = resumer.resumeNow(manualApi, "a1", await pinOf(store, "a1", CODEX_DUE));
     const tick = resumer.tick();
     if (name === "already sent") await tick;

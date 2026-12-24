@@ -1,5 +1,5 @@
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
-import { agentOrNull, type AgentRead } from "./resume-reads";
+import type { AgentRead } from "./paseo";
 import { isSubagent } from "./subagent";
 import { captureLaunch, captureTokens, withRoute, type LaunchContext, type LaunchTokens } from "./session-launch";
 import { certain, transition, unknownSession, verifiesRoute, type SessionEffect, type SessionEvent, type SessionState } from "./session-state";
@@ -321,7 +321,7 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
         current,
         against,
         admit(provider, read, unreadable) {
-          const agent = agentOrNull(read);
+          const { agent } = read;
           if (!against(agent)()) return null;
           if (read.kind === "unreadable") return unreadable === "allow" ? against(agent) : null;
           if (!eligibleFor(agent, provider)) return null;
@@ -332,7 +332,7 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
           if (!sessionId) return true;
           const result = await read();
           return current() && result.kind !== "unreadable" &&
-            eligibleFor(agentOrNull(result), provider) && compatible(agentOrNull(result));
+            eligibleFor(result.agent, provider) && compatible(result.agent);
         },
       };
     },

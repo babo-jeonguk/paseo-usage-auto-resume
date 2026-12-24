@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { PaseoAgent, PaseoApi } from "./paseo-types";
+import type { Paseo } from "./paseo";
+import type { PaseoAgent } from "./paseo-types";
 import { stalledBody } from "./test-responses";
 import { captureLaunch, captureTokens, routed, routeFingerprint } from "./session-launch";
 import type { TrustedGateways } from "../shared/settings";
@@ -21,7 +22,7 @@ const baseUsage = {
   rate_limit_reached_type: { type: "workspace_member_credits_depleted" },
 };
 const agent = (provider: string, selectedModel = model) => ({ id: "a", provider, cwd: nowhere, model: selectedModel }) as PaseoAgent;
-const api = (providers: Record<string, unknown> = {}) => ({ config: { get: async () => ({ config: { providers } }) } }) as unknown as Pick<PaseoApi, "config">;
+const api = (providers: Record<string, unknown> = {}): Pick<Paseo, "configuration"> => ({ configuration: async () => ({ config: { providers } }) });
 const response = (data: unknown) => Promise.resolve(new Response(JSON.stringify(data), { status: 200 }));
 
 /** What a saved ChatGPT login's check says when Codex's usage endpoint answers `usage`. */
@@ -227,7 +228,7 @@ test("an uncaptured session is checked as the daemon and provider configuration 
 test("Antigravity never probes agy and returns subscription ready unless an API route env is set", async () => {
   let spawns = 0;
   const read = createSubscriptionReader({ run: async () => { spawns++; throw new Error("must not spawn agy"); } });
-  const configured = { config: { get: async () => ({ config: { providers: { antigravity: { command: ["/opt/agy", "acp"] } } } }) } } as unknown as Parameters<typeof read>[0];
+  const configured = api({ antigravity: { command: ["/opt/agy", "acp"] } });
   assert.deepEqual(await read(configured, agent("antigravity", "gemini-pro"), "antigravity", at, captureLaunch({ env: {} }), "identity"), { auth: "subscription", status: "ready" });
   assert.deepEqual(await read(configured, agent("antigravity", "gemini-pro"), "antigravity", at, captureLaunch({ env: {} }), "usage"), { auth: "subscription", status: "ready" });
   assert.equal((await read(api(), agent("antigravity", "gemini-pro"), "antigravity", at, captureLaunch({ env: { GEMINI_API_KEY: "key" } }))).auth, "api");
@@ -629,7 +630,7 @@ test("a closed daemon connection leaves the check as it is, before or after the 
   const launch = await codexLogin(t);
   const closed = CLOSED();
   const same = (error: unknown) => error === closed;
-  const lost = { config: { get: async () => { throw closed; } } } as unknown as Pick<PaseoApi, "config">;
+  const lost: Pick<Paseo, "configuration"> = { configuration: async () => { throw closed; } };
   for (const source of ["codex", "claude", "antigravity", "opencode"] as const) {
     await assert.rejects(createSubscriptionReader()(lost, agent(source), source, at), same);
   }

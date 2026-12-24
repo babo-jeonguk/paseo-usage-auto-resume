@@ -6,7 +6,8 @@ import { test, type TestContext } from "node:test";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { PluginHookEvents, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import { createHistoryStore } from "./history";
-import type { PaseoAgent, ResumerApi } from "./paseo-types";
+import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
+import type { PaseoAgent } from "./paseo-types";
 import { createSessionFreshness } from "./session-freshness";
 import type { ResumeJob } from "./reservation-row";
 import { createJobStore } from "./store";
@@ -89,21 +90,22 @@ async function world(t: TestContext, row: ResumeJob | null, script: World = {}) 
         },
       }),
     },
-  } as unknown as ResumerApi;
+  } as unknown as RawPaseo;
+  const paseo = createPaseoBinder()(api);
   const sessions = createSessionFreshness();
   const admit = async (offer: LiveStopOpportunity) => { permits.push(await offer.admit("claude")); };
   const turns = createLiveTurns({
     sessions, now: () => NOW,
     rows: createStoredReservations({ store, history, now: () => NOW, random: () => 0 }),
     overloadRetry: async () => { trace.push("labs"); return take(script.labs === undefined ? false : script.labs); },
-    consider: async (_api, offer) => { trace.push("consider"); offers.push(offer); await (script.consider ?? admit)(offer); },
+    consider: async (_paseo, offer) => { trace.push("consider"); offers.push(offer); await (script.consider ?? admit)(offer); },
   });
   return {
     trace, said, offers, permits, store, sessions, admit,
     ended: (outcome: PluginTurnOutcome = completed, fields: { parentAgentId?: string; turnId?: string | null } = {}) => turns.ended({
       agent: { id: "a1", workspaceId: "w", parentAgentId: fields.parentAgentId ?? null, provider: "claude", cwd: "/repo", title: null, metadata: {}, background: false },
       turnId: fields.turnId === undefined ? "turn-1" : fields.turnId, outcome,
-    } as PluginHookEvents["agent.turn.after"], api),
+    } as PluginHookEvents["agent.turn.after"], paseo),
     row: async () => (await store.list())[0] ?? null,
     results: async () => (await history.list()).map(({ outcome, reason }) => `${outcome}/${reason}`),
   };

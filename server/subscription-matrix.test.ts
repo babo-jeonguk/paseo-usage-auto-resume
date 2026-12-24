@@ -309,7 +309,7 @@ for (const [source, keys] of API_ROUTES) for (const key of keys) {
   test(`${source} synthetic: ${key} excludes subscription resume before any probe`, async () => {
     const fail = async (): Promise<never> => { throw new Error("probe must not run"); };
     const read = createSubscriptionReader({ run: fail, codex: fail, fetch: fail });
-    const api = { config: { get: async () => ({ config: { providers: {} } }) } } as unknown as ResumerApi;
+    const api = { configuration: async () => ({ config: { providers: {} } }) };
     const check = await read(api, { provider: source, cwd: nowhere } as PaseoAgent, source, new Date(START), captureLaunch({ env: { [key]: "fixture" } }));
     assert.deepEqual(check, { auth: "api", status: "unknown" });
   });

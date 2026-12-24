@@ -8,7 +8,9 @@ import { continuePrompt } from "./continue-prompt";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings, type TrustedGateways } from "../shared/settings";
 import { createGatewayTrust } from "./gateway-trust";
 import { createHistoryStore } from "./history";
-import type { PaseoAgent, ResumerApi } from "./paseo-types";
+import type { Paseo } from "./paseo";
+import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
+import type { PaseoAgent } from "./paseo-types";
 import type { SubscriptionCheck } from "./quota";
 import { createReservationDelivery } from "./reservation-delivery";
 import { createSessionFreshness } from "./session-freshness";
@@ -83,7 +85,9 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
         send: async (text: string, options: unknown) => { trace.push("send"); await script.send?.(); sent.push({ text, options }); },
       }),
     },
-  } as unknown as ResumerApi;
+  } as unknown as RawPaseo;
+  const paseo: Paseo = { ...createPaseoBinder()(api),
+    isBackground: async () => { trace.push("background"); return take(script.background ?? false); } };
   const sessions = createSessionFreshness();
   const rows = createStoredReservations({ store, history, now: () => AT, random: () => 0 });
   /** Runs once, inside the queue the claim waits in, right before the claim is decided. */
@@ -107,8 +111,7 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
   const delivery = createReservationDelivery({
     rows: queued, sessions, trust,
     readResumeSettings: async () => { trace.push("resume"); return take(script.resume === undefined ? labs() : script.resume); },
-    isBackground: async () => { trace.push("background"); return take(script.background ?? false); },
-    inspect: async (_api, _agent, _source, _at, _route, mode, trustedGateways) => {
+    inspect: async (_paseo, _agent, _source, _at, _route, mode, trustedGateways) => {
       trace.push("usage");
       inspectCalls.push({ mode, trustedGateways });
       return take(script.usage ?? check());
@@ -119,7 +122,7 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
     settingsChanged: (settings: ProviderSettings | null) => trust.observe(settings),
     beforeClaim: (run: () => void) => { claiming = run; },
     onFinish: (run: NonNullable<typeof finishing>) => { finishing = run; },
-    attempt: (mode: "auto" | "manual") => mode === "auto" ? delivery.attempt(row, api, AT, "auto") : delivery.attempt(row, api, AT, "manual"),
+    attempt: (mode: "auto" | "manual") => mode === "auto" ? delivery.attempt(row, paseo, AT, "auto") : delivery.attempt(row, paseo, AT, "manual"),
     row: async () => (await store.list())[0] ?? null,
     results: async () => (await history.list()).map((entry) => `${entry.outcome}${entry.reason ? `/${entry.reason}` : ""}${entry.trigger ? ` (${entry.trigger})` : ""}`),
   };

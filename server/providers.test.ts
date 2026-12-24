@@ -10,9 +10,9 @@ import { discoverGateway, discoverProviders } from "./providers";
 
 type Entry = { provider: string; label?: string; enabled?: boolean };
 const discover = (entries: Entry[], providers: Record<string, unknown>) => discoverProviders({
-  config: { get: async () => ({ config: { providers } }) },
-  providers: { snapshot: async () => ({ entries }) },
-} as unknown as Parameters<typeof discoverProviders>[0]);
+  configuration: async () => ({ config: { providers } }),
+  providers: async () => ({ entries }),
+});
 
 const jwt = (claims: Record<string, unknown>) => ["header", Buffer.from(JSON.stringify(claims)).toString("base64url"), "signature"].join(".");
 const profile = (email: string) => ({ "https://api.openai.com/profile": { email } });
@@ -95,12 +95,12 @@ test("expanding one provider suggests only a usable Claude environment URL and n
     ["https://pool.example/#", null],
   ] as const) {
     const api = {
-      config: { get: async () => ({ config: { providers: {
+      configuration: async () => ({ config: { providers: {
         work: { extends: "claude", env: { ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: "secret",
           CLAUDE_CODE_USE_BEDROCK: "", CLAUDE_CODE_USE_VERTEX: "", CLAUDE_CODE_USE_FOUNDRY: "" } },
-      } } }) },
-      providers: { snapshot: async () => ({ entries: [{ provider: "work" }] }) },
-    } as unknown as Parameters<typeof discoverProviders>[0];
+      } } }),
+      providers: async () => ({ entries: [{ provider: "work" }] }),
+    };
     assert.deepEqual(await discoverGateway(api, { id: "work", cli: "claude" }), { url: expected });
   }
 });
@@ -113,9 +113,9 @@ test("a gateway only the user's Claude settings file names is suggested, under t
   ] as const) {
     const directory = await home.text("claude-settings", "settings.json", JSON.stringify({ env: { ANTHROPIC_BASE_URL: url } }));
     const api = {
-      config: { get: async () => ({ config: { providers: { work: { extends: "claude", env: { CLAUDE_CONFIG_DIR: directory, ANTHROPIC_BASE_URL: "" } } } } }) },
-      providers: { snapshot: async () => ({ entries: [{ provider: "work" }] }) },
-    } as unknown as Parameters<typeof discoverProviders>[0];
+      configuration: async () => ({ config: { providers: { work: { extends: "claude", env: { CLAUDE_CONFIG_DIR: directory, ANTHROPIC_BASE_URL: "" } } } } }),
+      providers: async () => ({ entries: [{ provider: "work" }] }),
+    };
     assert.deepEqual(await discoverGateway(api, { id: "work", cli: "claude" }), { url: expected });
   }
 });
@@ -123,11 +123,11 @@ test("a gateway only the user's Claude settings file names is suggested, under t
 test("Codex suggests only the selected custom provider's URL without sharing its secrets", async (t) => {
   const home = await homes(t);
   const api = {
-    config: { get: async () => ({ config: { providers: { work: { extends: "codex", env: {
+    configuration: async () => ({ config: { providers: { work: { extends: "codex", env: {
       CODEX_HOME: home.missing, OPENAI_BASE_URL: "", WORK_KEY: "secret",
-    } } } } }) },
-    providers: { snapshot: async () => ({ entries: [{ provider: "work" }] }) },
-  } as unknown as Parameters<typeof discoverProviders>[0];
+    } } } } }),
+    providers: async () => ({ entries: [{ provider: "work" }] }),
+  };
   const input = { id: "work", cli: "codex" } as const;
   let sentKey: string | undefined, cwd: string | undefined;
   const result = await discoverGateway(api, input, async (_cmd, _args, options) => {
@@ -158,9 +158,9 @@ test("gateway discovery skips a stale provider selection, a command with argumen
     [[{ provider: "work" }], { extends: "codex", env: { OPENAI_BASE_URL: "https://override.example" } }],
   ] as const) {
     const api = {
-      config: { get: async () => ({ config: { providers: { work: profile } } }) },
-      providers: { snapshot: async () => ({ entries }) },
-    } as unknown as Parameters<typeof discoverProviders>[0];
+      configuration: async () => ({ config: { providers: { work: profile } } }),
+      providers: async () => ({ entries }),
+    };
     const result = await discoverGateway(api, { id: "work", cli: "codex" }, async (cmd) => {
       launched.push(cmd);
       return {};
@@ -173,12 +173,12 @@ test("gateway discovery skips a stale provider selection, a command with argumen
 test("discovery never suggests a URL containing the provider's authentication token in its path", async () => {
   const token = "fixture-only-credential";
   const api = {
-    config: { get: async () => ({ config: { providers: { claude: { env: {
+    configuration: async () => ({ config: { providers: { claude: { env: {
       ANTHROPIC_BASE_URL: "https://pool.example/" + token + "/v1",
       ANTHROPIC_AUTH_TOKEN: token,
       CLAUDE_CODE_USE_BEDROCK: "", CLAUDE_CODE_USE_VERTEX: "", CLAUDE_CODE_USE_FOUNDRY: "",
-    } } } } }) },
-    providers: { snapshot: async () => ({ entries: [{ provider: "claude" }] }) },
-  } as unknown as Parameters<typeof discoverProviders>[0];
+    } } } } }),
+    providers: async () => ({ entries: [{ provider: "claude" }] }),
+  };
   assert.deepEqual(await discoverGateway(api, { id: "claude", cli: "claude" }), { url: null });
 });

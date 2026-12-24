@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings } from "../shared/settings";
 import { createHistoryStore } from "./history";
-import type { ResumerApi } from "./paseo-types";
+import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
 import { createSettingsRetirement } from "./settings-retirement";
 import type { ResumeJob } from "./reservation-row";
 import { createJobStore } from "./store";
@@ -34,17 +34,17 @@ async function fixture(t: TestContext, jobs: ResumeJob[], given: {
   const history = createHistoryStore({ path: join(dir, "history.json"), now: () => new Date(AT) });
   for (const job of jobs) await store.update(job.agentId, () => job);
   const rows = createStoredReservations({ store, history, random: Math.random, now: () => new Date(AT) });
-  const connection = (name = "") => ({ agents: { ref: (agentId: string) => ({ refresh: async () => { reads.push(name + agentId); return given.agent?.(agentId); } }) } }) as unknown as ResumerApi;
-  let api = connection();
+  const connection = (name = "") => createPaseoBinder()({ agents: { ref: (agentId: string) => ({ refresh: async () => { reads.push(name + agentId); return given.agent?.(agentId); } }) } } as unknown as RawPaseo);
+  let paseo = connection();
   const retirement = createSettingsRetirement({
     rows: { ...rows, list: async () => { const listed = await rows.list(); await given.afterList?.(); return listed; } },
     readSettings: async () => { reads.push("settings"); return given.settings ? given.settings() : settings(); },
     overloadRetry: async () => { reads.push("labs"); return given.labs === undefined ? true : given.labs; },
-    currentApi: () => api,
+    currentPaseo: () => paseo,
   });
   return {
     retirement, reads, logged, store,
-    reconnect: (name: string) => { api = connection(name); },
+    reconnect: (name: string) => { paseo = connection(name); },
     left: async () => (await store.list()).map((job) => job.id),
     recorded: async () => (await history.list()).reverse().map((entry) => `${entry.agentId} ${entry.outcome}/${entry.reason}`),
   };
