@@ -6,13 +6,14 @@ import { test, type TestContext } from "node:test";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { continuePrompt } from "../shared/prompt";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings, type TrustedGateways } from "../shared/settings";
-import { createTrustRevisions } from "./gateway-trust";
+import { createGatewayTrust } from "./gateway-trust";
 import { createHistoryStore } from "./history";
 import type { PaseoAgent, ResumerApi } from "./paseo-types";
 import type { SubscriptionCheck } from "./quota";
 import { createReservationDelivery } from "./reservation-delivery";
 import { createSessionFreshness } from "./session-freshness";
 import { createJobStore, type ResumeJob } from "./store";
+import { routeFingerprint } from "./session-launch";
 import { createStoredReservations } from "./stored-reservations";
 
 // One delivery attempt, for the tick and Resume now: what it reads and in which order, where it
@@ -95,15 +96,14 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
     await ahead;
     return claim;
   } };
-  const trust = createTrustRevisions();
+  const trust = createGatewayTrust(async () => {
+    trace.push("provider");
+    const settings = await take(script.provider === undefined ? provider() : script.provider);
+    trust.observe(settings);
+    return settings;
+  });
   const delivery = createReservationDelivery({
     rows: queued, sessions, trust,
-    readSettings: async () => {
-      trace.push("provider");
-      const settings = await take(script.provider === undefined ? provider() : script.provider);
-      trust.observe(settings);
-      return settings;
-    },
     readResumeSettings: async () => { trace.push("resume"); return take(script.resume === undefined ? labs() : script.resume); },
     isBackground: async () => { trace.push("background"); return take(script.background ?? false); },
     inspect: async (_api, _agent, _source, _at, _route, mode, trustedGateways) => {
@@ -440,4 +440,32 @@ test("settings that fail to read after a gateway claim stop the send and give th
   });
   assert.deepEqual(await w.attempt("auto"), { result: "changed" });
   assert.deepEqual([w.sent, plain(await w.row())], [[], plain(row)]);
+});
+
+test("a gateway's settings are read twice before the claim, once after its last route check and once before the send", async (t) => {
+  const trusting = provider({ trustedGateways });
+  const w = await world(t, job({ identity: "route-a", stoppedAt: undefined }), { provider: trusting, usage: gateway("route-a") });
+  assert.deepEqual(await w.attempt("auto"), { result: "sent" });
+  assert.deepEqual(w.trace, [
+    "provider", "cli", "agent", "usage", "agent", "provider", "usage", "provider",
+    "jobs", "resume", "provider", "send", "jobs", "history",
+  ]);
+});
+
+test("only a reservation that knows its gateway's address reads the settings again as it gives up, to see whether trust is gone", async (t) => {
+  const bound = { cli: "codex" as const, identity: "route-a", gatewayUrl: routeFingerprint("https://gateway.example") };
+  const cases: Array<[label: string, row: Partial<ResumeJob>, final: ProviderSettings | null, reads: number, result: object]> = [
+    ["unreadable, no address", { identity: "route-a" }, null, 4, { result: "changed" }],
+    ["unreadable", bound, null, 5, { result: "changed" }],
+    ["removed, no address", { identity: "route-a" }, provider(), 4, { result: "changed" }],
+    ["removed", bound, provider(), 5, { result: "canceled", reason: "api_route" }],
+  ];
+  for (const [label, fields, final, reads, result] of cases) {
+    let settings: ProviderSettings | null = provider({ trustedGateways });
+    const w = await world(t, job(fields), { provider: () => settings, usage: gateway("route-a"), resume: () => { settings = final; return labs(); } });
+    assert.deepEqual(await w.attempt("auto"), result, label);
+    assert.equal(w.trace.filter((step) => step === "provider").length, reads, label);
+    assert.deepEqual(w.sent, [], label);
+    assert.deepEqual(plain(await w.row()), reads === 5 && final ? null : plain(job(fields)), label);
+  }
 });
