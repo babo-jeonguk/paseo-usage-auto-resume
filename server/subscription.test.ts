@@ -890,6 +890,18 @@ test("a gateway only Claude's settings files name is not taken for a login by a 
   assert.equal(g.probes(), 0);
 });
 
+test("a gateway only Claude's settings files name is API billing until it is trusted, even when the opening was missed", async (t) => {
+  const g = await claudeGateway(t);
+  const check = (launch: ReturnType<typeof captureLaunch> | undefined) => g.check(undefined, launch, undefined, "usage", { ANTHROPIC_AUTH_TOKEN: "" });
+  await writeFile(join(g.home, "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: GATEWAY } }));
+  for (const launch of [undefined, openedOn(null), openedOn(GATEWAY)]) assert.deepEqual(await check(launch), { auth: "api", status: "unknown" });
+  assert.equal(g.probes(), 0);
+  // A file Claude itself passes over leaves an ordinary login to its own check.
+  await writeFile(join(g.home, "settings.json"), "");
+  await check(undefined);
+  assert.equal(g.probes(), 1);
+});
+
 test("a base URL set for Codex's built-in provider is never a native login, nor a gateway", async () => {
   const check = (config: Record<string, unknown>, trusted?: TrustedGateways) => createSubscriptionReader({
     codex: async () => ({ account: { account: { type: "chatgpt" } }, config: { config }, authStatus: { authMethod: "chatgpt" } }),

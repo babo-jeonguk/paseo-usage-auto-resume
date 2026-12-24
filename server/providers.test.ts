@@ -104,6 +104,21 @@ test("expanding one provider suggests only a usable Claude environment URL and n
   }
 });
 
+test("a gateway only the user's Claude settings file names is suggested, under the same path rule", async (t) => {
+  const home = await homes(t);
+  for (const [url, expected] of [
+    ["https://POOL.example/v1/", "https://pool.example/v1"],
+    ["https://pool.example/fixture-only-credential/v1", null],
+  ] as const) {
+    const directory = await home.text("claude-settings", "settings.json", JSON.stringify({ env: { ANTHROPIC_BASE_URL: url } }));
+    const api = {
+      config: { get: async () => ({ config: { providers: { work: { extends: "claude", env: { CLAUDE_CONFIG_DIR: directory, ANTHROPIC_BASE_URL: "" } } } } }) },
+      providers: { snapshot: async () => ({ entries: [{ provider: "work" }] }) },
+    } as unknown as Parameters<typeof discoverProviders>[0];
+    assert.deepEqual(await discoverGateway(api, { id: "work", cli: "claude" }), { url: expected });
+  }
+});
+
 test("Codex suggests only the selected custom provider's URL without sharing its secrets", async (t) => {
   const home = await homes(t);
   const api = {

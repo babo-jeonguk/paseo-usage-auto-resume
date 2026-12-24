@@ -5829,6 +5829,33 @@ for (const mode of ["auto", "manual"] as const) {
   });
 }
 
+for (const mode of ["auto", "manual"] as const) {
+  test(`a gateway only Claude's settings file names resumes while it is trusted and unchanged (${mode})`, async () => {
+    const claude = join(dir, "claude"), trusted = [GATEWAY_A, GATEWAY_B];
+    const name = (url?: string) => writeFile(join(claude, "settings.json"), JSON.stringify(url ? { env: { ANTHROPIC_BASE_URL: url } } : {}));
+    // The setup token is a valid login, which a gateway must never be taken for.
+    const env = { CLAUDE_CONFIG_DIR: claude, ANTHROPIC_BASE_URL: "", ANTHROPIC_AUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "setup-token" };
+    const readSubscription = createSubscriptionReader({
+      run: async () => JSON.stringify({ apiProvider: "firstParty", authMethod: "oauth_token" }),
+      fetch: async () => new Response(JSON.stringify({ error: { details: { error_code: "oauth_scope_insufficient" } } }), { status: 403 }),
+    });
+    for (const [urls, later, sent] of [[trusted, GATEWAY_A, 1], [trusted, GATEWAY_B, 0], [trusted, undefined, 0], [[], GATEWAY_A, 0]] as const) {
+      clock = START;
+      await store.update("a1", () => null);
+      await name(GATEWAY_A);
+      const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: urls.length ? { claude: { cli: "claude", urls: [...urls] } } : {} };
+      const world = await setup({ a1: { provider: "claude", cwd: dir, model: "claude-opus-4-6" } }, { readSubscription, readSettings: async () => settings });
+      Object.assign(world.api, { config: { get: async () => ({ config: { providers: { claude: { env } } } }) } });
+      await world.resumer.rememberSession({ ...codexOpen, provider: "claude", cwd: dir }, world.api);
+      await world.resumer.onTurnEnded(turnEnded("a1", "claude", failed(CODEX_LIMIT)), world.api);
+      assert.equal(!!(await store.list())[0], urls.length > 0, "only a trusted gateway gets a reservation");
+      await name(later);
+      if (urls.length) await deliver(world, mode);
+      assert.equal(world.sent.length, sent, JSON.stringify([urls, later]));
+    }
+  });
+}
+
 async function claudeRoutes() {
   const provider = "claude";
   const env = { ANTHROPIC_BASE_URL: GATEWAY_A, CLAUDE_CONFIG_DIR: join(dir, "claude"), CLAUDE_CODE_OAUTH_TOKEN: "setup-token" };

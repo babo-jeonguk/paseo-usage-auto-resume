@@ -23,7 +23,10 @@ async function claudeFiles(t: TestContext) {
     user: (env: Record<string, string>) => put(join(home, "settings.json"), env),
     project: (env: Record<string, string>) => put(join(cwd, ".claude", "settings.json"), env),
     local: (env: Record<string, string>) => put(join(cwd, ".claude", "settings.local.json"), env),
-    damage: () => writeFile(join(home, "settings.json"), "{"),
+    /** The user file as these exact bytes. */
+    bytes: (contents: string | Buffer) => writeFile(join(home, "settings.json"), contents),
+    /** A user file that is there but cannot be read. */
+    unreadable: async () => { await rm(join(home, "settings.json"), { force: true }); await mkdir(join(home, "settings.json")); },
   };
 }
 
@@ -41,8 +44,33 @@ test("Claude's settings files outrank the environment's base URL, the closest fi
   assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd), "https://local.example");
   await files.local({ CLAUDE_CODE_USE_BEDROCK: "1" });
   assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd), undefined, "a cloud switch ignores the base URL");
-  await files.damage();
+  await files.unreadable();
   await assert.rejects(claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd), "a file that cannot be read says nothing");
+});
+
+test("outside any project only the user's own settings file counts", async (t) => {
+  const files = await claudeFiles(t);
+  await files.project({ ANTHROPIC_BASE_URL: "https://project.example" });
+  assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A })), A);
+  await files.user({ ANTHROPIC_BASE_URL: B });
+  assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A })), B);
+});
+
+// Observed with Claude Code 2.1.354 against two local servers: a byte order mark is accepted, and a
+// file it cannot parse is passed over as a whole, so requests go to the environment's URL.
+test("a settings file counts exactly when Claude itself can parse it", async (t) => {
+  const files = await claudeFiles(t);
+  const named = JSON.stringify({ env: { ANTHROPIC_BASE_URL: B } });
+  for (const [name, contents, expected] of [
+    ["byte order mark", `\ufeff${named}`, B],
+    ["UTF-16", Buffer.from(`\ufeff${named}`, "utf16le"), B],
+    ["empty", "", A],
+    ["cut off", named.slice(0, -1), A],
+    ["comment", `// note\n${named}`, A],
+  ] as const) {
+    await files.bytes(contents);
+    assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd), expected, name);
+  }
 });
 
 test("an opened session records its own base URL, else the provider's, as a one-way fingerprint", async (t) => {
@@ -55,6 +83,9 @@ test("an opened session records its own base URL, else the provider's, as a one-
   assert.equal(await opened({ ANTHROPIC_BASE_URL: A }, { ANTHROPIC_BASE_URL: B }), routeFingerprint(B), "the session's own value wins");
   assert.equal(await opened({}, { ANTHROPIC_BASE_URL: B }), routeFingerprint(B));
   assert.equal(await opened({ ANTHROPIC_BASE_URL: "" }, {}), undefined);
+  await files.user({ ANTHROPIC_BASE_URL: B });
+  assert.equal(await opened({ ANTHROPIC_BASE_URL: "" }, {}), routeFingerprint(B), "a settings file alone can name it");
+  await files.user({});
   assert.equal(await opened({ ANTHROPIC_BASE_URL: A }, {}, "codex"), undefined, "only Claude has this route");
   const secret = await opened({}, { ANTHROPIC_BASE_URL: "https://user:private@a.example" });
   assert.ok(secret, "a URL that can never be trusted is still known to be a base URL");
