@@ -8,7 +8,8 @@ import type { PluginHookEvents, PluginTurnOutcome } from "@getpaseo/plugin/serve
 import { createHistoryStore } from "./history";
 import type { PaseoAgent, ResumerApi } from "./paseo-types";
 import { createSessionFreshness } from "./session-freshness";
-import { createJobStore, type ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
+import { createJobStore } from "./store";
 import { createStoredReservations } from "./stored-reservations";
 import { createLiveTurns, type LivePermit, type LiveStopOpportunity } from "./turn-observation";
 

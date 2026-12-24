@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { isSameJob, noted, pinned, planFor, postponed, replan, rescheduled, sent, switched, verified, type Plan, type Stop } from "./reservation";
 import type { SubscriptionCheck } from "./quota";
-import type { ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
 
 // The row transitions behind the table in docs/behavior.md.
 

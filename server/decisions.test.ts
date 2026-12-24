@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { agentGate, turnAction, type TurnEvent } from "./decisions";
 import type { PaseoAgent } from "./paseo-types";
-import type { ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
 
 // One case per cell of the table in docs/behavior.md.
 

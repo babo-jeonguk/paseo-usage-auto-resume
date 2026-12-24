@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { claimEligible, finishClaim, retirement, scanWaits, turnOwns, type Retire } from "./reservation";
-import type { ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings } from "../shared/settings";
 
 // Which stored reservation a change may act on. Each kind of change has its own rule: a turn event

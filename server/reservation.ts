@@ -3,7 +3,7 @@ import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS, overloadDue, typ
 import { ACCOUNT_CHANGED, canceled, CLI_CHANGED, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
 import { usageHold, type SubscriptionCheck } from "./quota";
 import { sameRoute, withRoute, type LaunchContext } from "./session-launch";
-import type { ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
 import { isProviderOn, type ProviderSettings } from "../shared/settings";
 
 // How a reservation's row changes. Each transition states which fields it keeps, sets or drops,

@@ -12,7 +12,8 @@ import type { PaseoAgent, ResumerApi } from "./paseo-types";
 import type { SubscriptionCheck } from "./quota";
 import { createReservationDelivery } from "./reservation-delivery";
 import { createSessionFreshness } from "./session-freshness";
-import { createJobStore, type ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
+import { createJobStore } from "./store";
 import { routeFingerprint } from "./session-launch";
 import { createStoredReservations } from "./stored-reservations";
 

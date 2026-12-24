@@ -10,7 +10,7 @@ import type { TurnSeen } from "./reservation";
 import { agentOrNull, paseoResumeReads, type AgentRead } from "./resume-reads";
 import { eligibleFor, type AtWrite, type Observation, type SessionFreshness } from "./session-freshness";
 import type { StoredReservations } from "./stored-reservations";
-import type { ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
 import { isSubagent } from "./subagent";
 import { isNotificationOnlyTurn, liveTurnView } from "./timeline";
 

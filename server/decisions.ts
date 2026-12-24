@@ -1,6 +1,6 @@
 import type { HistoryEntry, HistoryOutcome, HistoryReason } from "../shared/rpc";
 import { subscriptionModel, type PaseoAgent } from "./paseo-types";
-import type { ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
 import type { UsageSource } from "../shared/settings";
 
 // What happens to a reservation, as the table in docs/behavior.md states it. These functions only

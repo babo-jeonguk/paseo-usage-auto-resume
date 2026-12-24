@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { HistoryEntry } from "../shared/rpc";
 import type { ResumerApi } from "./paseo-types";
 import { createReservationLists } from "./reservation-lists";
-import type { ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
 
 // The two lists as a screen asks for them: which source names each field, what a missing agent
 // costs, and what fails the whole request.

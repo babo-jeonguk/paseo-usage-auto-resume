@@ -11,7 +11,7 @@ import { autoDelay, onGateway, unknownCheck, usageHold, type SubscriptionCheck }
 import { agentOrThrow, paseoResumeReads } from "./resume-reads";
 import type { AssessedRoute, AtWrite, SessionFreshness, SessionRoute } from "./session-freshness";
 import type { StoredReservations } from "./stored-reservations";
-import type { ResumeJob } from "./store";
+import type { ResumeJob } from "./reservation-row";
 import { isSubagent } from "./subagent";
 
 type Mode = "auto" | "manual";
