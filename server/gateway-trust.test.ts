@@ -52,6 +52,7 @@ test("a settings handoff that keeps changing yields to a later check", async () 
   trust.observe(a);
   assert.equal(await trust.read("codex"), null);
   assert.equal(reads, 2, "it is made once more, and no more");
+  assert.equal(trust.removedNow({ provider: "codex", ...bound }), false, "the change reported last stands, not the read it replaced");
   handoff = false;
   assert.ok((await trust.read("codex"))?.unchanged());
 });

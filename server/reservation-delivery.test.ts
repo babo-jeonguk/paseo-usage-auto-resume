@@ -444,12 +444,14 @@ test("settings that fail to read after a gateway claim stop the send and give th
 
 test("a gateway's settings are read twice before the claim, once after its last route check and once before the send", async (t) => {
   const trusting = provider({ trustedGateways });
-  const w = await world(t, job({ identity: "route-a", stoppedAt: undefined }), { provider: trusting, usage: gateway("route-a") });
-  assert.deepEqual(await w.attempt("auto"), { result: "sent" });
-  assert.deepEqual(w.trace, [
-    "provider", "cli", "agent", "usage", "agent", "provider", "usage", "provider",
-    "jobs", "resume", "provider", "send", "jobs", "history",
-  ]);
+  for (const mode of ["auto", "manual"] as const) {
+    const w = await world(t, job({ identity: "route-a", stoppedAt: undefined }), { provider: trusting, usage: gateway("route-a") });
+    assert.deepEqual(await w.attempt(mode), { result: "sent" }, mode);
+    assert.deepEqual(w.trace, [
+      "provider", "cli", "agent", "usage", "agent", "provider", "usage", "provider",
+      "jobs", "resume", "provider", "send", "jobs", "history",
+    ], mode);
+  }
 });
 
 test("only a reservation that knows its gateway's address reads the settings again as it gives up, to see whether trust is gone", async (t) => {
@@ -460,10 +462,11 @@ test("only a reservation that knows its gateway's address reads the settings aga
     ["removed, no address", { identity: "route-a" }, provider(), 4, { result: "changed" }],
     ["removed", bound, provider(), 5, { result: "canceled", reason: "api_route" }],
   ];
-  for (const [label, fields, final, reads, result] of cases) {
+  for (const [name, fields, final, reads, result] of cases) for (const mode of ["auto", "manual"] as const) {
+    const label = `${name} (${mode})`;
     let settings: ProviderSettings | null = provider({ trustedGateways });
     const w = await world(t, job(fields), { provider: () => settings, usage: gateway("route-a"), resume: () => { settings = final; return labs(); } });
-    assert.deepEqual(await w.attempt("auto"), result, label);
+    assert.deepEqual(await w.attempt(mode), result, label);
     assert.equal(w.trace.filter((step) => step === "provider").length, reads, label);
     assert.deepEqual(w.sent, [], label);
     assert.deepEqual(plain(await w.row()), reads === 5 && final ? null : plain(job(fields)), label);
