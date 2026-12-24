@@ -11,10 +11,10 @@ import { charactersLeft } from "./characters-left";
 import { gatewayKey, useGatewayDiscovery, usesGateways, type GatewayDiscovery, type GatewayProvider } from "./gateway-discovery";
 import { GatewaySettings } from "./gateway-settings";
 import { jobsQueryKey } from "./query-keys";
-import type { SaveFailure } from "./save-failure";
+import { SaveFailureNote } from "./save-failure-note";
 import { gatewaysKey, OVERLOAD_RETRY_LABEL, type ProviderEdits, type ResumeEdits } from "./settings-edits";
 import { promptToSave, providerHint, sortProviders, trustedGatewaysLabel } from "./settings-values";
-import { accentText, bodyText, dangerText, headingText, inputText, mutedText } from "./text-styles";
+import { accentText, bodyText, headingText, inputText, mutedText } from "./text-styles";
 import { Toggle } from "./toggle";
 import { useProviderEdits, useResumeEdits } from "./use-settings-edits";
 
@@ -29,24 +29,6 @@ const OVERLOAD_RETRY_INFO = "If a turn fails because the provider is busy, retry
 const OVERLOAD_RETRY_FINE = "Claude, Codex and Antigravity only. Usage limits are checked first.";
 /** View accepts pointer events on web; the installed React Native types do not list them yet. */
 const HoverView = View as ComponentType<ComponentProps<typeof View> & { onPointerEnter?: () => void; onPointerLeave?: () => void }>;
-
-/** The failed save's message beside its control. Not a live region: the toast already announces it. */
-function SaveFailureNote({ failure, onReload, saving, colors }: { failure: SaveFailure | null; onReload(): Promise<void>; saving: boolean; colors: Theme["colors"] }) {
-  if (!failure) return null;
-  return (
-    <View style={{ gap: 8, paddingHorizontal: 4, flexDirection: "row", flexWrap: "wrap", alignItems: "center" }}>
-      <Text style={[dangerText(colors), { flex: 1, minWidth: 200 }]}>{failure.message}</Text>
-      {failure.reload ? (
-        <Pressable
-          accessibilityRole="button" accessibilityLabel="Reload" accessibilityState={{ disabled: saving }} disabled={saving}
-          onPress={() => void onReload()} style={({ pressed }) => outlined(colors, pressed, saving)}
-        >
-          <Text style={bodyText(colors)}>Reload</Text>
-        </Pressable>
-      ) : null}
-    </View>
-  );
-}
 
 /** A row that opens what is under it. `name` is what it is called apart from other providers' rows. */
 function Disclosure({ title, detail, name, open, onToggle, colors, children }: {
