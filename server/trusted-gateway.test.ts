@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { DaemonConfig } from "./paseo";
 import { fingerprint, routeFingerprint } from "./session-launch";
-import { claudeBaseUrl, codexLbUsage, codexLbUsageUrl, codexRoute, MANAGED_SETTINGS, openedClaudeRoute } from "./trusted-gateway";
+import { managedSettings } from "./test-home";
+import { claudeBaseUrl, codexLbUsage, codexLbUsageUrl, codexRoute, openedClaudeRoute } from "./trusted-gateway";
 
 // Which gateway a Claude session's requests go to, and what a codex-lb usage response says.
 
@@ -56,14 +57,14 @@ test("outside any project only the user's own settings file counts", async (t) =
   assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A })), B);
 });
 
+// It also proves, on the platform it runs on, that `test-home` redirects the path read here: a path it
+// does not know would leave the tests to the machine's own file, and this one without its URL.
 test("an administrator's settings file outranks every other one, in a project or outside", async (t) => {
   const files = await claudeFiles(t);
-  const isolated = MANAGED_SETTINGS[process.platform];
-  t.after(() => { MANAGED_SETTINGS[process.platform] = isolated; });
-  const managed = MANAGED_SETTINGS[process.platform] = join(files.cwd, "managed-settings.json");
+  t.after(() => rm(managedSettings, { force: true }));
   await files.user({ ANTHROPIC_BASE_URL: B });
   await files.local({ ANTHROPIC_BASE_URL: B });
-  await writeFile(managed, JSON.stringify({ env: { ANTHROPIC_BASE_URL: A } }));
+  await writeFile(managedSettings, JSON.stringify({ env: { ANTHROPIC_BASE_URL: A } }));
   for (const cwd of [files.cwd, undefined]) assert.equal(await claudeBaseUrl(files.env(), cwd), A);
 });
 
