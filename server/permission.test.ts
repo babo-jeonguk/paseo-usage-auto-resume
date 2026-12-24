@@ -164,6 +164,17 @@ test("a gateway's usage is asked, and a continue sent, only while its trust and 
   }
 });
 
+test("another route found by the last route check cancels, unless trust changed under that check", async (t) => {
+  const elsewhere = { model_provider: "lb", model_providers: { lb: { base_url: "https://api.example", env_key: "GATEWAY_KEY" } } };
+  for (const [name, left] of [["nothing", "distrusted"], ["trust is removed and given again", "kept"], ["the settings could not be read for a while", "kept"]] as const) {
+    const w = await onGateway(t);
+    const row = await w.due();
+    during(w, DELIVERY["the last route check"], () => { w.now.codexConfig = elsewhere; if (name !== "nothing") LOSSES[name].happens(w); });
+    assert.deepEqual(await w.resumer.resumeNow(w.host(), "a1", { id: row.id, dueAt: row.dueAt }), LEFT[left].answer, name);
+    assert.deepEqual([w.count("send "), plain((await w.rows())[0] ?? null), await w.results()], [0, LEFT[left].row && plain(row), LEFT[left].results], name);
+  }
+});
+
 test("nothing runs between the last permission and the send: what takes it away first stops the continue", async (t) => {
   for (const name of ["the session closes", "trust is removed"] as const) {
     const outcomes = new Set<string>();
