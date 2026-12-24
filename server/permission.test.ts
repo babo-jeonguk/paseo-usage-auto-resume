@@ -3,9 +3,9 @@ import { test, type TestContext } from "node:test";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings } from "../shared/settings";
 import type { AccountRequest } from "./account-request";
 import type { ResumeJob } from "./reservation-row";
+import { codexRoute } from "./codex-route";
 import { fingerprint } from "./session-launch";
 import { ended, failed, NOW, world } from "./test-flows";
-import { codexRoute } from "./trusted-gateway";
 
 // What lets the plugin ask a trusted gateway for its usage, plan on it and send a continue, and what
 // takes that away. Every loss meets every place that needs the permission, while the work there is

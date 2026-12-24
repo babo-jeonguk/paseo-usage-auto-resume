@@ -19,8 +19,8 @@ import { createSubscriptionReader } from "./subscription";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
 import { cliFor } from "./provider-config";
 import { createGatewayTrust } from "./gateway-trust";
-import { readCodexConfig } from "./codex-usage";
-import { openedClaudeRoute, openedCodexRoute, type CodexConfigReader } from "./trusted-gateway";
+import type { CodexConfigReader } from "./codex-route";
+import { readOpenedRoute } from "./opened-route";
 import { routeUrl, UNREAD_ROUTE } from "./session-launch";
 import { onGateway, unknownCheck } from "./quota";
 import { isConnectionClosed, throwIfConnectionClosed } from "./connection";
@@ -140,22 +140,11 @@ export function createResumer(options: {
       if (request.reason === "refresh" && sessions.awaitsSaved(request.agentId)) await recall();
       if (!paseo || cwd === undefined) return undefined;
       const { config } = await paseo.configuration();
-      return { config, cli: cliFor(config, request.provider) ?? undefined, opening: { ...request, cwd } };
+      return { config, cli: cliFor(config, request.provider) ?? undefined, request: { ...request, cwd } };
     };
     const reading = readConfig();
-    const readRoute = async () => {
-      const read = await reading;
-      if (!read) return undefined;
-      const { config, cli, opening } = read;
-      // A provider that names no CLI yet can name one by the stop, so its route was not read.
-      if (!cli) return UNREAD_ROUTE;
-      if (cli !== "codex") return openedClaudeRoute(config, opening);
-      const settings = await readSettings();
-      // Unreadable trust is not a provider that trusts no gateway.
-      return settings ? openedCodexRoute(config, opening, settings.trustedGateways, options.readCodexConfig ?? readCodexConfig) : UNREAD_ROUTE;
-    };
     // An unread route leaves the session unproven, so a gateway stop in it is not bound.
-    return sessions.opened(request, readRoute().catch(() => UNREAD_ROUTE), reading.then((read) => read?.cli, () => undefined));
+    return sessions.opened(request, readOpenedRoute(reading, readSettings, options.readCodexConfig).catch(() => UNREAD_ROUTE), reading.then((read) => read?.cli, () => undefined));
   }
 
   /** The CLI behind a provider, null when it names no supported one, or undefined, unread, when it is turned off. */
