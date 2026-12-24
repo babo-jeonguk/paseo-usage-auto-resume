@@ -1,8 +1,8 @@
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useEffect, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
+import { Platform, Pressable, Text, View } from "react-native";
 import { discoverGatewayRpc, type DiscoveredProvider } from "../shared/rpc";
 import { MAX_TRUSTED_GATEWAYS, normalizeGatewayUrl, type TrustedGatewayCli } from "../shared/settings";
 import { filled, outlined } from "./button-styles";
@@ -38,18 +38,41 @@ const iconButton = (colors: Colors, active: boolean, unavailable = false) => ({
   backgroundColor: active ? colors.surface2 : "transparent", opacity: unavailable ? 0.4 : 1,
 });
 
-/** The mark of a trusted address: pointing at it or focusing it names it, and a tap keeps that open until the next. */
+/** How long a tap shows the explanation in the mobile app, where tapping elsewhere takes no focus away. */
+const TAPPED_MS = 4000;
+
+/**
+ * The mark of a trusted address. Hover, focus and a tap each show what it means on their own, so
+ * losing one leaves it open for the others; a tap while it shows dismisses it for all of them.
+ */
 function TrustedMark({ url, colors }: { url: string; colors: Colors }) {
-  const [shown, setShown] = useState(false);
-  const [pinned, setPinned] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [tapped, setTapped] = useState(false);
+  const shown = hovered || focused || tapped;
+  // Read as the press starts: a touch also focuses the mark, which must not turn its own tap into a dismissal.
+  const shownAtPress = useRef<boolean | null>(null);
+  const press = () => {
+    const dismiss = shownAtPress.current ?? shown;
+    shownAtPress.current = null;
+    setTapped(!dismiss);
+    if (!dismiss) return;
+    setHovered(false);
+    setFocused(false);
+  };
+  useEffect(() => {
+    if (!tapped || Platform.OS === "web") return;
+    const timer = setTimeout(() => setTapped(false), TAPPED_MS);
+    return () => clearTimeout(timer);
+  }, [tapped]);
   return (
     <View>
       <Pressable
         accessibilityRole="button" accessibilityLabel={`Trusted gateway ${url}`}
         hitSlop={4}
-        onHoverIn={() => setShown(true)} onHoverOut={() => { if (!pinned) setShown(false); }}
-        onFocus={() => setShown(true)} onBlur={() => { setPinned(false); setShown(false); }}
-        onPress={() => { setPinned(!pinned); setShown(!pinned); }}
+        onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
+        onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); setTapped(false); }}
+        onPressIn={() => { shownAtPress.current = shown; }} onPress={press}
         style={iconButton(colors, false)}
       >
         <Icon name="ShieldCheck" size={20} color={colors.statusSuccess} />
