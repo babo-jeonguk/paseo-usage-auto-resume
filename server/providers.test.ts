@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { cliHome } from "./cli-launch";
 import { discoverGateway, discoverProviders } from "./providers";
 
 // What the Settings screen learns about each provider, including the account it signs in as.
@@ -128,9 +129,10 @@ test("Codex suggests only the selected custom provider's URL without sharing its
     providers: { snapshot: async () => ({ entries: [{ provider: "work" }] }) },
   } as unknown as Parameters<typeof discoverProviders>[0];
   const input = { id: "work", cli: "codex" } as const;
-  let sentKey: string | undefined;
+  let sentKey: string | undefined, cwd: string | undefined;
   const result = await discoverGateway(api, input, async (_cmd, _args, options) => {
     sentKey = options.env?.WORK_KEY;
+    cwd = options.cwd;
     return { config: { model_provider: "pool", model_providers: {
       other: { base_url: "https://other.example/" },
       pool: { base_url: "https://POOL.example/backend-api/codex/", env_key: "WORK_KEY" },
@@ -138,6 +140,7 @@ test("Codex suggests only the selected custom provider's URL without sharing its
   });
   assert.deepEqual(result, { url: "https://pool.example/backend-api/codex" });
   assert.equal(sentKey, undefined);
+  assert.equal(cwd, cliHome(process.env), "outside any project");
   assert.deepEqual(await discoverGateway(api, input, async () => ({
     config: { model_provider: "pool", model_providers: { pool: { base_url: "https://pool.example/private/backend-api/codex" } } },
   })), { url: null });
