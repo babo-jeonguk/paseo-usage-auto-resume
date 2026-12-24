@@ -6,8 +6,11 @@ import { promptToSave } from "./settings-values";
 
 export const OVERLOAD_RETRY_LABEL = "Retry after a provider overload";
 
-/** The failure key of a provider's trusted gateways. Paseo provider IDs cannot contain a colon. */
-export const gatewaysKey = (providerId: string): string => `gateways:${providerId}`;
+/**
+ * The failure key of a provider's trusted gateways on one CLI, so an ID reused for another CLI does
+ * not show it. Paseo provider IDs cannot contain a colon.
+ */
+export const gatewaysKey = (providerId: string, cli: TrustedGatewayCli): string => `gateways:${cli}:${providerId}`;
 
 type Providers = SettingsState<typeof ProviderSettingsSchema>;
 type Resume = SettingsState<typeof ResumeSettingsSchema>;
@@ -155,7 +158,7 @@ function bindProviders(state: State, settings: Providers, effects: Effects): Bou
         return saved;
       },
       trustedGateways: async (provider, urls, message) => {
-        const saved = await state.run(gatewaysKey(provider.id), { kind: "named", name: `trusted gateways for ${provider.label}` }, () =>
+        const saved = await state.run(gatewaysKey(provider.id, provider.cli), { kind: "named", name: `trusted gateways for ${provider.label}` }, () =>
           settings.save(trustGateways(values, provider, urls), revision));
         if (saved) effects.success(message);
         return saved;

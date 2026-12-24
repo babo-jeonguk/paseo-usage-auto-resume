@@ -42,6 +42,13 @@ export function trustedMatch(trusted: readonly string[], raw: string | undefined
 }
 
 const CLOUD_SWITCHES = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+
+/** Whether `env` switches on a cloud provider, which makes Claude ignore its base URL; judged as Claude judges the value. */
+export const claudeCloudSwitchedOn = (env: Record<string, unknown>): boolean => CLOUD_SWITCHES.some((key) => {
+  const value = String(env[key] ?? "").toLowerCase();
+  return value !== "" && value !== "0" && value !== "false";
+});
+
 const MANAGED_SETTINGS: Partial<Record<NodeJS.Platform, string>> = {
   linux: "/etc/claude-code/managed-settings.json",
   darwin: "/Library/Application Support/ClaudeCode/managed-settings.json",
@@ -72,11 +79,7 @@ export async function claudeBaseUrl(env: NodeJS.ProcessEnv, cwd: string): Promis
     ...(managed ? [managed] : []),
   ].map(settingsEnv));
   const effective: Record<string, unknown> = Object.assign({}, env, ...layers);
-  const switchedOn = CLOUD_SWITCHES.some((key) => {
-    const value = String(effective[key] ?? "").toLowerCase();
-    return value !== "" && value !== "0" && value !== "false";
-  });
-  return switchedOn ? undefined : string(effective.ANTHROPIC_BASE_URL);
+  return claudeCloudSwitchedOn(effective) ? undefined : string(effective.ANTHROPIC_BASE_URL);
 }
 
 /**
@@ -125,6 +128,27 @@ const CODEX_CONFIG_ENV = new Set([
 const codexConfigEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(
   Object.entries(env).filter(([key]) => CODEX_CONFIG_ENV.has(process.platform === "win32" ? key.toUpperCase() : key)));
 
+/** The configuration in effect for a provider's Codex; undefined when its command is ambiguous or it reports none. */
+async function codexConfig(launchCommand: string[] | undefined, { cwd, env }: CliOptions, read: CodexConfigReader): Promise<Record<string, unknown> | undefined> {
+  const [command, ...rest] = launchCommand ?? ["codex"];
+  // As for a check, arbitrary command arguments are ambiguous.
+  if (!command || rest.length) return undefined;
+  const { config } = record(await read(command, [], { cwd, env: codexConfigEnv(env) }));
+  return config && typeof config === "object" ? record(config) : undefined;
+}
+
+/**
+ * The base URL of the custom model provider Codex selects outside any project, read from its
+ * configuration alone; undefined for its own service or when OPENAI_BASE_URL outranks it.
+ */
+export async function codexBaseUrl(launchCommand: string[] | undefined, env: NodeJS.ProcessEnv, read: CodexConfigReader): Promise<string | undefined> {
+  if (env.OPENAI_BASE_URL) return undefined;
+  const config = await codexConfig(launchCommand, { cwd: cliHome(env), env }, read);
+  if (!config) return undefined;
+  const { name, configured } = selectedCodexProvider(config);
+  return name === "openai" ? undefined : string(configured.base_url);
+}
+
 /**
  * The route a Codex session is being opened on. A base URL in the environment is known without
  * asking Codex, which is started to read its configuration only for a provider that trusts a Codex
@@ -141,11 +165,8 @@ export async function openedCodexRoute(
   // Codex does not report this one, which outranks its configuration.
   if (env.OPENAI_BASE_URL) return codexRouteFingerprint("OPENAI_BASE_URL", env.OPENAI_BASE_URL);
   if (!trustedUrls(trusted, request.provider, "codex").length) return UNCHECKED_ROUTE;
-  const [command, ...rest] = launch.command ?? ["codex"];
-  // As for a check, arbitrary command arguments are ambiguous.
-  if (!command || rest.length) return UNREAD_ROUTE;
-  const result = record(await read(command, [], { cwd: request.cwd, env: codexConfigEnv(env) }));
-  return result.config && typeof result.config === "object" ? codexRoute(record(result.config)) : UNREAD_ROUTE;
+  const effective = await codexConfig(launch.command, { cwd: request.cwd, env }, read);
+  return effective ? codexRoute(effective) : UNREAD_ROUTE;
 }
 
 /** codex-lb's OpenAI-compatible base exposes aggregated credit windows at /v1/usage. */

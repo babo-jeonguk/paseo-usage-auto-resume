@@ -141,6 +141,7 @@ const agyCmd = (bin) => {
 if (suites.includes('claude')) {
   providers.claude = { ...withCmd(args.claude), env: claudeEnv('claude-cfg') };
   providers['claude-sub'] = { extends: 'claude', label: 'Claude Sub', ...withCmd(args.claude), env: claudeEnv('claude-sub-cfg') };
+  if (UI) providers['claude-manual'] = { extends: 'claude', label: 'Claude Manual', env: { ANTHROPIC_BASE_URL: '' } };
 }
 if (suites.includes('codex')) {
   await mkdir(codexHome, { recursive: true });
@@ -637,7 +638,7 @@ try {
         assert.equal(await jobOf(g.id), undefined);
         return 'history ' + (await readHistory()).filter((h) => h.agentId === g.id).map((h) => `${h.outcome}/${h.reason}`).join(',');
       });
-      if (UI) { const m = await import(pathToFileURL(join(here, 'ui-steps.mjs'))); await m.uiPhase({ step, note, rpc, mkAgent, hit, setUsage, jobOf, editJob, readJobs, readHistory, newContinues, writeSettings, waitFor, sleep, origin, out, home }); }
+      if (UI) { const m = await import(pathToFileURL(join(here, 'ui-steps.mjs'))); await m.uiPhase({ modelUrl, step, note, rpc, mkAgent, hit, setUsage, jobOf, editJob, readJobs, readHistory, newContinues, writeSettings, waitFor, sleep, origin, out, home }); }
       // 11
       await checkStartupScan(S, 'claude', 'Missed while disabled');
       // 16

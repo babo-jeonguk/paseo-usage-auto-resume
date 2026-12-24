@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings } from "../shared/settings";
-import { createSettingsEdits, OVERLOAD_RETRY_LABEL } from "./settings-edits";
+import { createSettingsEdits, gatewaysKey, OVERLOAD_RETRY_LABEL } from "./settings-edits";
 
 // Changes to one settings document, driven the way a mounted screen does it: bind each render's
 // settings, call an intent, publish new settings, and run the commit of the next render.
@@ -286,7 +286,9 @@ test("a trusted gateway save changes only that provider, and its failure shows b
   await p.doc.answer(false);
   p.doc.publish({ saveError: CONFLICT });
   const shown = p.render();
-  assert.equal(shown.failureFor("gateways:claude-work")?.reload, true);
+  assert.equal(shown.failureFor(gatewaysKey(work.id, work.cli))?.reload, true);
+  assert.equal(p.render().failureFor(gatewaysKey(work.id, "codex")), null, "the same ID on another CLI has no gateway error");
+  assert.equal(p.render().failureFor(gatewaysKey(work.id, work.cli))?.reload, true, "reopening the original gateway panel keeps the failure");
   assert.equal(shown.failureFor("claude-work"), null, "the provider's own switch did not fail");
-  assert.equal(shown.failureFor("gateways:codex-sub"), null);
+  assert.equal(shown.failureFor(gatewaysKey("codex-sub", "codex")), null);
 });
