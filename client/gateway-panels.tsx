@@ -195,8 +195,8 @@ function AdvancedGateways({ providers, gateways, settings, edits, theme }: {
 
 /**
  * The trusted gateways of the settings screen, for its two places. Call it where the screen stays
- * mounted: what was looked up, typed and opened under Advanced lasts as long as the caller, also
- * while the provider settings cannot be read.
+ * mounted, not where the provider settings are ready: a failed reload of them then loses no lookup,
+ * no typed address and nothing opened under Advanced.
  */
 export function useGatewayPanels(hostId: string, providers: readonly DiscoveredProvider[], ready: Ready | null, theme: Theme): {
   /** What goes under one provider's switch, or null: only a gateway that is saved or configured shows there; any other starts under Advanced. */
