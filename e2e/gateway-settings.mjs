@@ -102,6 +102,69 @@ export async function gatewaySettings(page, provider, url, shot, settingsDir) {
   await empty.click();
 }
 
+// An unfinished edit in the web app: focus, Escape, and moving between the provider's row and Advanced.
+// The provider has a configured URL and no trusted gateways, and nothing here saves one.
+export async function unfinishedGateway(page, provider, url) {
+  const button = name => page.getByRole('button', { name, exact: true });
+  const row = button('Trusted gateways for ' + provider);
+  const advanced = button('Trusted gateways');
+  const manage = button('Manage gateways for ' + provider);
+  const add = button('Add gateway for ' + provider);
+  const input = page.getByLabel('Trusted gateway base URL for ' + provider, { exact: true });
+  const draft = 'https://draft.example/v1';
+  const confirm = button('Confirm trust for ' + draft + ' for ' + provider);
+  const expanded = item => item.getAttribute('aria-expanded');
+  /**
+   * The field once it has the focus by itself; keys go to the page. The result checks that it is still
+   * that element, and focused unless told otherwise: the web field gives up the focus on Enter.
+   */
+  const focused = async () => {
+    await input.waitFor();
+    const node = await input.elementHandle();
+    await page.waitForFunction(el => document.activeElement === el, node, { timeout: 5000 });
+    return async (what, focus = true) => {
+      assert.ok(await input.evaluate((el, first) => el === first, node), what);
+      if (focus) assert.ok(await input.evaluate(el => document.activeElement === el), what + ' focused');
+    };
+  };
+  await row.click();
+  await add.click();
+  let same = await focused();
+  await page.keyboard.type(draft);
+  assert.equal(await input.inputValue(), draft);
+  await same('typing keeps the field');
+  await page.keyboard.press('Enter');
+  await confirm.waitFor();
+  await same('asking keeps the field', false);
+
+  await advanced.click();
+  await manage.click();
+  await input.waitFor({ state: 'detached' });
+  assert.equal(await expanded(row), 'false', 'one place at a time');
+  await add.click();
+  await focused();
+  assert.equal(await input.inputValue(), draft, 'the typed address moves along');
+  assert.equal(await confirm.count(), 0, 'its confirmation does not');
+  await page.keyboard.press('Escape');
+  await input.waitFor({ state: 'detached' });
+  assert.deepEqual([await expanded(manage), await expanded(advanced)], ['true', 'true'], 'Escape ends only the new entry');
+
+  await button('Gateway actions for ' + url + ' for ' + provider).click();
+  await button('Edit ' + url + ' for ' + provider).click();
+  same = await focused();
+  assert.equal(await input.inputValue(), url);
+  await page.keyboard.press('End');
+  await page.keyboard.type('/v9');
+  assert.equal(await input.inputValue(), url + '/v9');
+  await same('typing keeps an edited field');
+  await page.keyboard.press('Escape');
+  await input.waitFor({ state: 'detached' });
+  assert.deepEqual([await expanded(manage), await expanded(advanced)], ['true', 'true'], 'Escape ends only the edit');
+  await manage.click();
+  await advanced.click();
+  assert.equal(await row.count(), 1, 'nothing was saved');
+}
+
 // The provider has no detected or saved address. Advanced is the only way to add its first gateway.
 export async function manualGateway(page, provider, shot) {
   const button = name => page.getByRole('button', { name, exact: true });
