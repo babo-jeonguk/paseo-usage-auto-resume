@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { TrustedGateways } from "../shared/settings";
 import { readOpenedRoute } from "./opened-route";
+import { nowhere } from "./test-home";
 
 // What a session's opening saves of its route, and what is read to tell it. The texts are written out
 // as reservations hold them.
@@ -19,7 +20,7 @@ const FROM_ENVIRONMENT = "05c3f0028f439413601365a07eccbaca54e5fcfab30b2725c2afdc
 
 type Env = Record<string, string>;
 type Opening = NonNullable<Awaited<Parameters<typeof readOpenedRoute>[0]>>;
-const opening = (cli: Opening["cli"], provider: { env?: Env; command?: string[] } = {}, session: Env = {}, cwd = "/repo"): Opening =>
+const opening = (cli: Opening["cli"], provider: { env?: Env; command?: string[] } = {}, session: Env = {}, cwd = nowhere): Opening =>
   ({ cli, config: { providers: { work: provider } }, request: { provider: "work", cwd, env: session } });
 const trusts = (trustedGateways: TrustedGateways) => ({ trustedGateways });
 const TRUSTING = trusts({ work: { cli: "codex", urls: [A] } });
@@ -80,9 +81,9 @@ test("a Codex session's trust is read first, and Codex asked only when nothing b
     ["no trusted gateway", opening("codex"), trusts({ other: { cli: "codex", urls: [A] } }), CUSTOM, "unchecked", ["settings"]],
     ["one trusted for the other CLI", opening("codex"), trusts({ work: { cli: "claude", urls: [A] } }), CUSTOM, "unchecked", ["settings"]],
     ["a command with arguments", opening("codex", { command: ["codex", "--profile", "x"] }), TRUSTING, CUSTOM, "unread", ["settings"]],
-    ["no configuration reported", opening("codex"), TRUSTING, {}, "unread", ["settings", "codex codex /repo"]],
-    ["its own service", opening("codex"), TRUSTING, { config: {} }, "native", ["settings", "codex codex /repo"]],
-    ["a custom model provider", opening("codex", { command: ["my-codex"] }), TRUSTING, CUSTOM, `${AT_A}:${POOL}`, ["settings", "codex my-codex /repo"]],
+    ["no configuration reported", opening("codex"), TRUSTING, {}, "unread", ["settings", `codex codex ${nowhere}`]],
+    ["its own service", opening("codex"), TRUSTING, { config: {} }, "native", ["settings", `codex codex ${nowhere}`]],
+    ["a custom model provider", opening("codex", { command: ["my-codex"] }), TRUSTING, CUSTOM, `${AT_A}:${POOL}`, ["settings", `codex my-codex ${nowhere}`]],
   ];
   for (const [name, session, settings, codex, route, asked] of cases) assert.deepEqual(await told(session, settings, codex), { route, asked }, name);
 });
@@ -100,7 +101,7 @@ test("an opening without a route, one that names no CLI yet and one that fails a
   const failure = new Error("cannot be read");
   assert.deepEqual(await told(failure, TRUSTING, CUSTOM), { route: failure, asked: [] }, "the configuration");
   assert.deepEqual(await told(opening("codex"), failure, CUSTOM), { route: failure, asked: ["settings"] }, "the trust");
-  assert.deepEqual(await told(opening("codex"), TRUSTING, failure), { route: failure, asked: ["settings", "codex codex /repo"] }, "Codex");
+  assert.deepEqual(await told(opening("codex"), TRUSTING, failure), { route: failure, asked: ["settings", `codex codex ${nowhere}`] }, "Codex");
   const claude = await told(opening("claude", { env }), TRUSTING, CUSTOM);
   assert.ok(claude.route instanceof Error, "a settings file of Claude's");
   assert.deepEqual(claude.asked, []);

@@ -55,8 +55,8 @@ test("outside any project only the user's own settings file counts", async (t) =
   assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A })), B);
 });
 
-// It also proves, on the platform it runs on, that `test-home` redirects the path read here: a path it
-// does not know would leave the tests to the machine's own file, and this one without its URL.
+// It also proves that the path read here is the one `test-home` knows for the platform it runs on: any
+// other would leave the tests to the machine's own file, or be another platform's, and miss the URL.
 test("an administrator's settings file outranks every other one, in a project or outside", async (t) => {
   const files = await claudeFiles(t);
   t.after(() => rm(managedSettings, { force: true }));
