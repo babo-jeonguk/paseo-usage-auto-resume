@@ -66,8 +66,10 @@ test("a saved field this version cannot read is dropped or mapped alone, and rea
     { ...row("a2"), id: "r2", waiting: "weather", claimId: 7, cli: "gemini", gatewayUrl: 7, userChosenTime: false },
   ] });
   await writeFile(path, text);
-  const read = JSON.parse(JSON.stringify(await createJobStore(path).list())) as unknown;
-  assert.deepEqual(read, [
+  const rows = await createJobStore(path).list();
+  assert.equal(Object.hasOwn(rows[0]!, "addedLater"), false);
+  // A dropped field may stay as a key without a value, which the file never shows.
+  assert.deepEqual(JSON.parse(JSON.stringify(rows)), [
     { ...row("a1"), id: "r1", waiting: "usage", note: "x".repeat(2000) },
     { ...row("a2"), id: "r2" },
   ]);
