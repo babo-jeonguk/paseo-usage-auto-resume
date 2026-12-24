@@ -49,17 +49,17 @@ function claudeUsage(usage: Record<string, unknown>, identity: string, model: st
  * The answer for a session on a base URL; null leaves the ordinary checks. The route a continue
  * would take now and the one the session was opened on must both be trusted, and only when they are
  * the same does the check prove an identity. The current one is resolved from the session's own
- * value and the settings files as they are now, never from the one the session opened on. A check
- * reads those files only for a provider that trusts a gateway.
+ * value and the settings files as they are now, never from the one the session opened on. A
+ * provider that trusts no gateway takes any base URL, now or at the opening, for API billing.
  */
 async function claudeGateway(request: NativeRequest): Promise<SubscriptionCheck | null> {
   const { options, model, trusted, openedRoute: opened, ownUrl } = request;
   const { env, cwd } = options;
-  const openedRoute = gatewayRoute(opened);
-  if (!trusted.length) return openedRoute ? apiCheck() : null;
   const url = await claudeBaseUrl(env, cwd);
   // A cloud provider is switched on over the base URL.
   if (!url && env.ANTHROPIC_BASE_URL) return null;
+  const openedRoute = gatewayRoute(opened);
+  if (!trusted.length) return url || openedRoute ? apiCheck() : null;
   // The session brought its own URL, which only its fingerprint can name.
   if (url === PLACEHOLDER && !ownUrl) return unknownCheck();
   const route = url === PLACEHOLDER ? ownUrl : url && routeFingerprint(url);

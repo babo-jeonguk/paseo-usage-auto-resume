@@ -7,7 +7,7 @@ import type { DiscoveredProvider } from "../shared/rpc";
 import { GATEWAY_URL_MAX_CHARS, normalizeGatewayUrl, type TrustedGatewayCli, type UsageSource } from "../shared/settings";
 import { readCodexConfig } from "./codex-usage";
 import { throwIfConnectionClosed } from "./connection";
-import { claudeCloudSwitchedOn, codexBaseUrl, type CodexConfigReader } from "./trusted-gateway";
+import { claudeBaseUrl, codexBaseUrl, type CodexConfigReader } from "./trusted-gateway";
 
 type ProvidersApi = Pick<PaseoApi, "config" | "providers">;
 
@@ -111,8 +111,8 @@ export async function discoverProviders(api: ProvidersApi): Promise<DiscoveredPr
 const SUGGESTED_PATHS = ["/", "/v1", "/backend-api/codex"];
 
 /**
- * The gateway base URL one provider is configured with, to suggest in Settings: the one Claude's
- * environment names, or the one Codex reports; null without a usable one. Only configuration is
+ * The gateway base URL one provider is configured with, to suggest in Settings: the one Claude is
+ * configured with, or the one Codex reports; null without a usable one. Only configuration is
  * read: nothing is saved, and neither the gateway nor an account is contacted.
  */
 export async function discoverGateway(
@@ -126,7 +126,7 @@ export async function discoverGateway(
     const launch = providerLaunch(config, id);
     const env: NodeJS.ProcessEnv = { ...process.env, ...launch.env };
     const configured = cli === "codex" ? await codexBaseUrl(launch.command, env, readCodex)
-      : claudeCloudSwitchedOn(env) ? undefined : env.ANTHROPIC_BASE_URL;
+      : await claudeBaseUrl(env);
     // Even an empty query or fragment, which normalizing would drop, is not a base URL to suggest.
     const url = configured && !/[?#]/.test(configured) ? normalizeGatewayUrl(configured) : null;
     return { url: url && url.length <= GATEWAY_URL_MAX_CHARS && SUGGESTED_PATHS.includes(new URL(url).pathname) ? url : null };

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -785,9 +785,12 @@ test("a Claude settings file that sends requests elsewhere overrides a trusted e
   await settings(JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://elsewhere.example" } }));
   assert.equal((await g.check(GATEWAY, openedOn(GATEWAY), trusted)).auth, "api");
   await settings("{");
-  assert.deepEqual(await g.check(GATEWAY, openedOn(GATEWAY), trusted), UNBOUND, "an unreadable file is not a removed trust");
+  assert.equal((await g.check(GATEWAY, openedOn(GATEWAY), trusted)).status, "ready", "Claude passes over a file it cannot parse");
   await settings(JSON.stringify({ env: { ANTHROPIC_BASE_URL: GATEWAY } }));
   assert.equal((await g.check(GATEWAY, openedOn(GATEWAY), trusted)).status, "ready");
+  await rm(join(g.home, "settings.json"));
+  await mkdir(join(g.home, "settings.json"));
+  assert.deepEqual(await g.check(GATEWAY, openedOn(GATEWAY), trusted), UNBOUND, "an unreadable file is not a removed trust");
 });
 
 /** What Codex's app-server reports for a custom model provider at `base_url`. */
