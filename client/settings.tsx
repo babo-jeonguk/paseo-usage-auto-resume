@@ -135,7 +135,7 @@ function GatewayPanel({ provider, gateways, settings, edits, colors }: GatewayPa
 }
 
 function GatewayFailureNote({ provider, settings, edits, colors }: Omit<GatewayPanelProps, "gateways">) {
-  return <SaveFailureNote failure={edits.failureFor(gatewaysKey(provider.id))} onReload={edits.reloadFailure} saving={settings.saving} colors={colors} />;
+  return <SaveFailureNote failure={edits.failureFor(gatewaysKey(provider.id, provider.cli))} onReload={edits.reloadFailure} saving={settings.saving} colors={colors} />;
 }
 
 /** One provider's trusted gateways, under its switch: collapsed until opened. */
