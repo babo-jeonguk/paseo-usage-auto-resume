@@ -9,7 +9,7 @@ import {
 } from "./native-check";
 import { READ_TIMEOUT_MS, finiteNumber, record } from "./usage-read";
 import {
-  codexLbUsage, codexLbUsageUrl, codexRoute, gatewayCheck, selectedCodexProvider, trustedGatewayIdentity, trustedMatch, type CodexConfigReader,
+  codexLbUsage, codexLbUsageUrl, codexRoute, gatewayCheck, trustedGatewayIdentity, trustedMatch, type CodexConfigReader,
 } from "./trusted-gateway";
 
 /** Codex auth methods that name an access token rather than a saved ChatGPT login. */
@@ -144,21 +144,18 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
     if (env.OPENAI_BASE_URL) return apiCheck();
     if (env.CODEX_ACCESS_TOKEN === PLACEHOLDER) return unknownCheck();
     const snapshot = await codex(binary, [], options);
-    const resolved = record(record(snapshot.config).config);
-    const { name: providerName, configured } = selectedCodexProvider(resolved);
-    // Codex sends its built-in provider's requests to `openai_base_url` and ignores a `base_url`
-    // configured for it. Either one is excluded like OPENAI_BASE_URL, trusted or not.
-    if (providerName === "openai" && (string(resolved.openai_base_url) || string(configured.base_url))) return apiCheck();
-    const gateway = trustedMatch(trusted, string(configured.base_url));
-    if (gateway) {
+    const route = codexRoute(record(record(snapshot.config).config));
+    // A base URL for the built-in provider is excluded like OPENAI_BASE_URL, trusted or not.
+    if (route.kind === "builtin" && route.baseUrl) return apiCheck();
+    const gateway = trustedMatch(trusted, route.baseUrl);
+    if (gateway && route.kind === "custom") {
       if (!model) return { ...unknownCheck(), gateway: null };
-      const identity = trustedGatewayIdentity("codex", gateway, model, providerName);
+      const identity = trustedGatewayIdentity("codex", gateway, model, route.name);
       // A launch without a route, such as one saved before it was read, leaves the stop's own reading to decide.
-      const { check, readsUsage } = gatewayCheck(identity, !openedRoute || openedRoute === codexRoute(resolved), request);
+      const { check, readsUsage } = gatewayCheck(identity, !openedRoute || openedRoute === route.opening, request);
       if (!readsUsage) return check;
       const usageUrl = codexLbUsageUrl(gateway);
-      const envKey = string(configured.env_key);
-      const key = envKey ? string(env[envKey]) : undefined;
+      const key = route.envKey ? string(env[route.envKey]) : undefined;
       if (usageUrl && key && key !== PLACEHOLDER) {
         try {
           const usage = codexLbUsage(await json(usageUrl, { Authorization: `Bearer ${key}`, Accept: "application/json" }), identity, model);
@@ -170,16 +167,13 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
       return check;
     }
     // A base URL Codex names decides on its own, so removing its trust ends the route whatever login is reported.
-    if (string(configured.base_url)) return apiCheck();
+    if (route.baseUrl) return apiCheck();
     const method = record(snapshot.authStatus).authMethod;
     if (method === "apikey") return apiCheck();
     if (method !== "chatgpt" && !ACCESS_TOKEN_METHODS.includes(method as string)) return unknownCheck();
     const accountRead = record(snapshot.account), account = record(accountRead.account);
     if (account.type !== "chatgpt") return account.type ? apiCheck() : unknownCheck();
-    if ((resolved.model_provider ?? "openai") !== "openai") return apiCheck();
-    const provider = record(record(resolved.model_providers).openai);
-    if (provider.env_key || provider.experimental_bearer_token || provider.auth || provider.base_url ||
-      provider.requires_openai_auth === false) return apiCheck();
+    if (route.kind === "custom" || route.excludesLogin) return apiCheck();
     // The login configured now is not what a session opened on a gateway runs on, and may not be when that is unknown.
     if (gatewayRoute(openedRoute)) return { ...unknownCheck(), gateway: model ? trustedGatewayIdentity("codex", null, model) : null };
     if (uncertain) return unknownCheck();

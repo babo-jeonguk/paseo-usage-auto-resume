@@ -1,46 +1,105 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings, type TrustedGateways } from "../shared/settings";
-import { createTrustRevisions } from "./gateway-trust";
+import { createGatewayTrust } from "./gateway-trust";
+import type { SubscriptionCheck } from "./quota";
+import { routeFingerprint } from "./session-launch";
 
 const settings = (trustedGateways: TrustedGateways, fields: Partial<ProviderSettings> = {}): ProviderSettings => ({ ...DEFAULT_PROVIDER_SETTINGS, ...fields, trustedGateways });
 const entry = (...urls: string[]) => ({ cli: "codex" as const, urls });
+const A = "https://a.example", B = "https://b.example";
+
+const login: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "account" };
+const gateway: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "route", gateway: "route" };
+/** A gateway check that could not name its route. */
+const unnamed: SubscriptionCheck = { auth: "unknown", status: "unknown", gateway: null };
+const bound = { cli: "codex" as const, gatewayUrl: routeFingerprint(A) };
 
 test("trust is kept only while the provider's own entry stays exactly as it was", async () => {
-  const start = { codex: entry("https://a.example"), other: entry("https://a.example") };
+  const start = { codex: entry(A), other: entry(A) };
   const cases: Array<[label: string, changes: Array<ProviderSettings | null>, kept: boolean]> = [
     ["nothing changed", [settings(start)], true],
     ["another setting", [settings(start, { resumeBackground: true, disabledProviders: ["claude"] })], true],
     ["another provider", [settings({ codex: start.codex })], true],
     ["removed", [settings({ other: start.other })], false],
     ["removed and given again", [settings({}), settings(start)], false],
-    ["another URL added", [settings({ ...start, codex: entry("https://a.example", "https://b.example") })], false],
+    ["another URL added", [settings({ ...start, codex: entry(A, B) })], false],
     ["another CLI", [settings({ ...start, codex: { cli: "claude", urls: start.codex.urls } })], false],
     ["unreadable", [null], false],
     ["unreadable and back", [null, settings(start)], false],
   ];
   for (const [label, changes, kept] of cases) {
-    const trust = createTrustRevisions();
-    const read = await trust.read(async () => settings(start));
+    const trust = createGatewayTrust(async () => settings(start));
+    const read = await trust.read("codex");
     assert.ok(read);
-    assert.ok(read.trustHolds("codex"), "the first settings change nothing");
+    assert.ok(read.unchanged(), "the first settings change nothing");
     for (const change of changes) trust.observe(change);
-    assert.equal(read.trustHolds("codex"), kept, label);
-    assert.ok((await trust.read(async () => settings(start)))?.trustHolds("codex"), "a later attempt starts over");
+    assert.equal(read.unchanged(), kept, label);
+    assert.ok((await trust.read("codex"))?.unchanged(), "a later attempt starts over");
   }
 });
 
 test("a settings handoff that keeps changing yields to a later check", async () => {
-  const trust = createTrustRevisions();
-  const a = settings({ codex: entry("https://a.example") });
-  const b = settings({});
-  trust.observe(a);
-  let reads = 0;
-  const unstable = await trust.read(async () => {
-    if (++reads > 5) throw new Error("settings read did not yield");
+  const a = settings({ codex: entry(A) }), b = settings({});
+  let reads = 0, handoff = true;
+  const trust = createGatewayTrust(async () => {
+    reads += 1;
+    if (!handoff) return a;
+    // Each read answers with what the change reported while it ran has already replaced.
     trust.observe(reads % 2 ? b : a);
     return reads % 2 ? a : b;
   });
-  assert.ok(!unstable?.trustHolds("codex"));
-  assert.ok((await trust.read(async () => a))?.trustHolds("codex"));
+  trust.observe(a);
+  assert.equal(await trust.read("codex"), null);
+  assert.equal(reads, 2, "it is made once more, and no more");
+  assert.equal(trust.removedNow({ provider: "codex", ...bound }), false, "the change reported last stands, not the read it replaced");
+  handoff = false;
+  assert.ok((await trust.read("codex"))?.unchanged());
+});
+
+test("one removal has three answers: what the read found, whether it still holds, and what is trusted now", async () => {
+  const trusted = settings({ codex: entry(A) });
+  const trust = createGatewayTrust(async () => trusted);
+  const read = await trust.read("codex");
+  assert.ok(read);
+  assert.deepEqual([read.use(gateway, bound), read.use(gateway), read.use(login)], ["current", "current", "current"]);
+
+  trust.observe(settings({}));
+  assert.deepEqual([read.unchanged(), read.removedAtRead(bound), trust.removedNow({ provider: "codex", ...bound })], [false, false, true]);
+  assert.deepEqual([read.use(gateway, bound), read.use(gateway)], ["none", "none"], "nothing of a removed gateway is left");
+
+  // Given back, or unreadable: the address is not known to be removed, but nothing read before the change counts.
+  for (const later of [trusted, null]) {
+    trust.observe(later);
+    assert.deepEqual([read.unchanged(), read.removedAtRead(bound), trust.removedNow({ provider: "codex", ...bound })], [false, false, false]);
+    for (const check of [gateway, unnamed]) assert.deepEqual([read.use(check, bound), read.use(check)], ["bound-only", "none"]);
+    assert.equal(read.use(login, bound), "bound-only", "a reservation bound to a gateway depends on its trust whatever the check found");
+    assert.equal(read.use(login, { cli: "codex", gatewayUrl: undefined }), "current", "without a gateway trust says nothing");
+    assert.equal(read.use(login), "current");
+  }
+  assert.equal(read.removedAtRead({ cli: "codex", gatewayUrl: routeFingerprint(B) }), true, "it answers for the settings of its own read");
+  assert.equal(read.removedAtRead({ ...bound, provider: "other" } as typeof bound), false, "and for its own provider");
+  assert.equal(read.removedAtRead({ cli: undefined, gatewayUrl: routeFingerprint(B) }), false, "a row saved without its CLI or URL never counts");
+});
+
+test("another provider's change leaves what a read allows as it was", async () => {
+  const trust = createGatewayTrust(async () => settings({ codex: entry(A), other: entry(A) }));
+  const read = await trust.read("codex");
+  trust.observe(settings({ codex: entry(A) }));
+  assert.equal(read?.use(gateway, bound), "current");
+  assert.equal(trust.removedNow({ provider: "other", ...bound }), true);
+});
+
+test("a read that fails is passed on and says nothing of trust, while one that finds nothing readable does", async () => {
+  let answer: () => ProviderSettings | null = () => settings({ codex: entry(A) });
+  const trust = createGatewayTrust(async () => answer());
+  const read = await trust.read("codex");
+  const busy = new Error("settings are busy");
+  answer = () => { throw busy; };
+  await assert.rejects(trust.read(), (error) => error === busy);
+  await assert.rejects(trust.read("codex"), (error) => error === busy);
+  assert.equal(read?.use(gateway), "current");
+  answer = () => null;
+  assert.equal(await trust.read(), null);
+  assert.equal(read?.use(gateway), "none");
 });

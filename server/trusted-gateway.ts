@@ -106,23 +106,35 @@ export async function openedClaudeRoute(
 /** Codex's `config/read` result, `{ config }`, for the configuration in effect in a folder. */
 export type CodexConfigReader = (command: string, args: string[], options: CliOptions) => Promise<unknown>;
 
-/** The model provider a Codex configuration selects, and the entry it gives that provider. */
-export function selectedCodexProvider(config: Record<string, unknown>) {
-  const name = string(config.model_provider) ?? "openai";
-  return { name, configured: record(record(config.model_providers)[name]) };
-}
-
 const codexRouteFingerprint = (provider: string, url: string | undefined) =>
   `${routeFingerprint(url ?? "")}:${fingerprint("CODEX_PROVIDER", provider)}`;
 
 /**
- * What a Codex configuration sends requests to: its own service, else the model provider and its
- * base URL, since two providers can share one.
+ * Where a Codex configuration sends requests: Codex's built-in provider, or a custom one by name.
+ * `baseUrl` is the one configured, as written. `opening` names the route in what a session's opening
+ * saves; two custom providers can share a base URL, so it names the provider too. Reservations saved
+ * by earlier versions hold it, so its text must not change.
  */
-export function codexRoute(config: Record<string, unknown>): string {
-  const { name, configured } = selectedCodexProvider(config);
-  const url = string(configured.base_url) ?? (name === "openai" ? string(config.openai_base_url) : undefined);
-  return name === "openai" && !url ? NATIVE_ROUTE : codexRouteFingerprint(name, url);
+export type CodexRoute =
+  /** `excludesLogin`: the configuration changes how this provider signs in, or does not clearly select it. */
+  | { kind: "builtin"; baseUrl: string | undefined; opening: string; excludesLogin: boolean }
+  /** `envKey` is the variable that holds the provider's key, never the key. */
+  | { kind: "custom"; name: string; baseUrl: string | undefined; envKey: string | undefined; opening: string };
+
+/**
+ * Interprets a configuration already read. Codex sends its built-in provider's requests to
+ * `openai_base_url` and ignores a `base_url` configured for it, but either one counts as a base URL here.
+ */
+export function codexRoute(config: Record<string, unknown>): CodexRoute {
+  const name = string(config.model_provider) ?? "openai";
+  const entry = record(record(config.model_providers)[name]);
+  const baseUrl = string(entry.base_url) ?? (name === "openai" ? string(config.openai_base_url) : undefined);
+  const opening = name === "openai" && !baseUrl ? NATIVE_ROUTE : codexRouteFingerprint(name, baseUrl);
+  if (name !== "openai") return { kind: "custom", name, baseUrl, envKey: string(entry.env_key), opening };
+  const excludesLogin = (config.model_provider ?? "openai") !== "openai"
+    || !!(entry.env_key || entry.experimental_bearer_token || entry.auth || entry.base_url)
+    || entry.requires_openai_auth === false;
+  return { kind: "builtin", baseUrl, opening, excludesLogin };
 }
 
 /** What the Codex launcher needs to start and find its configuration; credentials and overrides stay out. */
@@ -151,8 +163,8 @@ export async function codexBaseUrl(launchCommand: string[] | undefined, env: Nod
   if (env.OPENAI_BASE_URL) return undefined;
   const config = await codexConfig(launchCommand, { cwd: cliHome(env), env }, read);
   if (!config) return undefined;
-  const { name, configured } = selectedCodexProvider(config);
-  return name === "openai" ? undefined : string(configured.base_url);
+  const route = codexRoute(config);
+  return route.kind === "custom" ? route.baseUrl : undefined;
 }
 
 /**
@@ -172,7 +184,7 @@ export async function openedCodexRoute(
   if (env.OPENAI_BASE_URL) return codexRouteFingerprint("OPENAI_BASE_URL", env.OPENAI_BASE_URL);
   if (!trustedUrls(trusted, request.provider, "codex").length) return UNCHECKED_ROUTE;
   const effective = await codexConfig(launch.command, { cwd: request.cwd, env }, read);
-  return effective ? codexRoute(effective) : UNREAD_ROUTE;
+  return effective ? codexRoute(effective).opening : UNREAD_ROUTE;
 }
 
 /** codex-lb's OpenAI-compatible base exposes aggregated credit windows at /v1/usage. */

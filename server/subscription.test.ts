@@ -919,3 +919,29 @@ test("a base URL set for Codex's built-in provider is never a native login, nor 
     }
   }
 });
+
+test("a Codex configuration that leaves its own service in any way is no native login, once a login is reported", async (t) => {
+  const launch = await codexLogin(t);
+  let fetches = 0;
+  const check = (config: Record<string, unknown>, authMethod: string | undefined) => createSubscriptionReader({
+    codex: async () => ({ ...codexStatus, config: { config }, authStatus: authMethod && { authMethod } }),
+    fetch: () => { fetches += 1; return response(baseUsage); },
+  })(api(), agent("codex"), "codex", at, launch);
+  const builtin = (fields: Record<string, unknown>) => ({ model_providers: { openai: fields } });
+  for (const config of [
+    // Values Codex would not write still leave the native login unproven.
+    { model_provider: "" }, { model_provider: 7 }, builtin({ base_url: { url: GATEWAY } }),
+    builtin({ env_key: "KEY" }), builtin({ experimental_bearer_token: "fixture" }), builtin({ auth: {} }), builtin({ requires_openai_auth: false }),
+    { model_provider: "pool" }, { model_provider: "pool", model_providers: { pool: { env_key: "KEY" } } },
+  ]) {
+    const label = JSON.stringify(config);
+    assert.deepEqual(await check(config, undefined), UNBOUND, label);
+    assert.deepEqual(await check(config, "chatgpt"), { auth: "api", status: "unknown" }, label);
+  }
+  assert.equal(fetches, 0, "no usage is read for any of them");
+  // The controls: another provider's entry, and top-level values that are no URL, change nothing.
+  for (const config of [{}, { model_provider: "openai", model_providers: { pool: { base_url: GATEWAY } } }, { openai_base_url: 7, chatgpt_base_url: GATEWAY }]) {
+    assert.ok((await check(config, "chatgpt")).identity, JSON.stringify(config));
+  }
+  assert.equal(fetches, 3);
+});

@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { DaemonConfig } from "./provider-config";
-import { routeFingerprint } from "./session-launch";
-import { claudeBaseUrl, codexLbUsage, codexLbUsageUrl, MANAGED_SETTINGS, openedClaudeRoute } from "./trusted-gateway";
+import { fingerprint, routeFingerprint } from "./session-launch";
+import { claudeBaseUrl, codexLbUsage, codexLbUsageUrl, codexRoute, MANAGED_SETTINGS, openedClaudeRoute } from "./trusted-gateway";
 
 // Which gateway a Claude session's requests go to, and what a codex-lb usage response says.
 
@@ -102,6 +102,28 @@ test("an opened session records its own base URL, else the provider's, as a one-
   assert.ok(secret, "a URL that can never be trusted is still known to be a base URL");
   assert.equal(secret, await opened({}, { ANTHROPIC_BASE_URL: "https://b.example/?key=private" }), "and nothing of it is kept");
   assert.doesNotMatch(String(await opened({ ANTHROPIC_BASE_URL: A }, {})), /example/);
+});
+
+// `opening` is saved with reservations, so its exact text must stay what earlier versions wrote.
+test("a Codex configuration names one route, which sessions opened by earlier versions still match", () => {
+  const saved = (provider: string, url = "") => `${routeFingerprint(url)}:${fingerprint("CODEX_PROVIDER", provider)}`;
+  const native = { kind: "builtin", baseUrl: undefined, opening: "native", excludesLogin: false };
+  const openai = (fields: Record<string, unknown>, top: Record<string, unknown> = {}) => ({ ...top, model_providers: { openai: fields } });
+  const pool = (name: string, fields: Record<string, unknown>) => ({ model_provider: name, model_providers: { [name]: fields, other: { base_url: B } } });
+  const cases: Array<[label: string, config: Record<string, unknown>, route: object]> = [
+    ["nothing selected", {}, native],
+    ["the built-in provider", { model_provider: "openai", model_providers: { pool: { base_url: A } } }, native],
+    ["a base URL only ChatGPT itself uses", { chatgpt_base_url: A }, native],
+    ["a top-level base URL", { openai_base_url: A }, { ...native, baseUrl: A, opening: saved("openai", A) }],
+    ["the built-in entry's base URL first", openai({ base_url: `${B}/` }, { openai_base_url: A }),
+      { ...native, baseUrl: `${B}/`, opening: saved("openai", B), excludesLogin: true }],
+    ["the built-in provider with a key of its own", openai({ env_key: "KEY" }), { ...native, excludesLogin: true }],
+    ["a selection that is no name", { model_provider: 7 }, { ...native, excludesLogin: true }],
+    ["a custom provider", pool("pool", { base_url: A, env_key: "KEY" }), { kind: "custom", name: "pool", baseUrl: A, envKey: "KEY", opening: saved("pool", A) }],
+    ["another one at the same address", pool("spare", { base_url: A }), { kind: "custom", name: "spare", baseUrl: A, envKey: undefined, opening: saved("spare", A) }],
+    ["a custom provider without an address", { model_provider: "pool", openai_base_url: A }, { kind: "custom", name: "pool", baseUrl: undefined, envKey: undefined, opening: saved("pool") }],
+  ];
+  for (const [label, config, route] of cases) assert.deepEqual(codexRoute(config), route, label);
 });
 
 // The shape of codex-lb's GET /v1/usage (Soju06/codex-lb 8fed204, `v1_usage` in app/modules/proxy/api.py).

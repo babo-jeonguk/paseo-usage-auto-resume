@@ -1,28 +1,41 @@
 import { trustedUrls, type ProviderSettings, type TrustedGateways } from "../shared/settings";
+import { onGateway, type SubscriptionCheck } from "./quota";
 import { routeFingerprint } from "./session-launch";
 import type { ResumeJob } from "./store";
 
-type BoundGateway = Pick<ResumeJob, "provider" | "cli" | "gatewayUrl">;
+type BoundGateway = Pick<ResumeJob, "cli" | "gatewayUrl">;
 
 /**
  * Whether these settings no longer trust the gateway a reservation is bound to. Its other URLs do
  * not matter, and a row saved without its URL never counts.
  */
-export const trustRemoved = ({ provider, cli, gatewayUrl }: BoundGateway, settings: Pick<ProviderSettings, "trustedGateways">): boolean =>
+const trustRemoved = ({ provider, cli, gatewayUrl }: BoundGateway & Pick<ResumeJob, "provider">, settings: Pick<ProviderSettings, "trustedGateways">): boolean =>
   !!cli && !!gatewayUrl && !trustedUrls(settings.trustedGateways, provider, cli).some((url) => routeFingerprint(url) === gatewayUrl);
 
-/** Settings as one read found them, with what was observed of trust from its start. */
-export interface ObservedSettings {
+/** Settings as one read found them, and what evidence gathered since still allows. */
+export interface ProviderTrust {
   readonly settings: ProviderSettings;
   /**
    * Whether nothing else observed since the read began has changed the provider's trust, not even a
-   * change that was undone. What the read itself found new does not count.
+   * change that was undone. What the read itself found new does not count. It holds for any check,
+   * with a gateway or without.
    */
-  trustHolds(provider: string): boolean;
+  unchanged(): boolean;
+  /** `trustRemoved` by this read's own settings, whatever was observed later. */
+  removedAtRead(bound: BoundGateway): boolean;
+  /**
+   * What a check begun with this read still says, for a reservation bound to `bound`. Trust matters
+   * only when either is on a gateway, and this speaks of trust alone, not of the session or the row.
+   * - `current`: all of it.
+   * - `bound-only`: trust changed since, so nothing the check read counts, its usage least of all;
+   *   only the bound gateway is left, which is not known to be removed.
+   * - `none`: nothing.
+   */
+  use(check: SubscriptionCheck, bound?: BoundGateway): "current" | "bound-only" | "none";
 }
 
 /** Notices any change to a provider's trusted gateways, including one that was undone since. */
-export interface TrustRevisions {
+export interface GatewayTrust {
   /** Takes the settings as they are now; null while they cannot be read. */
   observe(settings: ProviderSettings | null): void;
   /**
@@ -31,9 +44,11 @@ export interface TrustRevisions {
    * made once more rather than bringing older trust back. Null while the settings cannot be read, or
    * when that happens again: a later check decides.
    */
-  read(source: () => Promise<ProviderSettings | null>): Promise<ObservedSettings | null>;
-  /** `trustRemoved` by the settings last observed, without a read; false while they cannot be read. */
-  removed(bound: BoundGateway): boolean;
+  read(): Promise<ProviderSettings | null>;
+  /** The same read as `read()`, with the trust it found for one provider. */
+  read(provider: string): Promise<ProviderTrust | null>;
+  /** `removedAtRead` by the settings last observed, without a read; false while they cannot be read. */
+  removedNow(bound: BoundGateway & Pick<ResumeJob, "provider">): boolean;
 }
 
 const changedProviders = (left: TrustedGateways, right: TrustedGateways): string[] =>
@@ -49,7 +64,7 @@ interface Revisions {
 const sameRevision = (left: Revisions, right: Revisions, provider: string): boolean =>
   left.shared === right.shared && left.own.get(provider) === right.own.get(provider);
 
-export function createTrustRevisions(): TrustRevisions {
+export function createGatewayTrust(source: () => Promise<ProviderSettings | null>): GatewayTrust {
   /** Undefined before the first settings, which advance no revision. */
   let last: TrustedGateways | null | undefined;
   /** Replaced whenever `last` changes, by the first settings too, so another object means another observation. */
@@ -66,25 +81,34 @@ export function createTrustRevisions(): TrustRevisions {
     } else now = { ...now, shared: now.shared + (last === undefined ? 0 : 1) };
     last = next;
   };
-  return {
-    observe,
-    async read(source) {
-      const began = now;
-      let settings = await source();
-      if (now !== began && !isLast(trustIn(settings))) {
-        const again = now;
-        settings = await source();
-        if (now !== again && !isLast(trustIn(settings))) return null;
-      }
-      // What others observed during the read counts against it; what it now observes itself does not.
-      const ended = now;
-      observe(settings);
-      const found = now;
-      return settings && {
-        settings,
-        trustHolds: (provider) => sameRevision(began, ended, provider) && sameRevision(found, now, provider),
-      };
-    },
-    removed: (bound) => !!last && trustRemoved(bound, { trustedGateways: last }),
-  };
+  const removedNow = (bound: BoundGateway & Pick<ResumeJob, "provider">): boolean =>
+    !!last && trustRemoved(bound, { trustedGateways: last });
+  function read(): Promise<ProviderSettings | null>;
+  function read(provider: string): Promise<ProviderTrust | null>;
+  async function read(provider?: string): Promise<ProviderSettings | null | ProviderTrust> {
+    const began = now;
+    let settings = await source();
+    if (now !== began && !isLast(trustIn(settings))) {
+      const again = now;
+      settings = await source();
+      if (now !== again && !isLast(trustIn(settings))) return null;
+    }
+    // What others observed during the read counts against it; what it now observes itself does not.
+    const ended = now;
+    observe(settings);
+    const found = now;
+    if (provider === undefined) return settings;
+    if (!settings) return null;
+    const unchanged = () => sameRevision(began, ended, provider) && sameRevision(found, now, provider);
+    return {
+      settings,
+      unchanged,
+      removedAtRead: (bound) => trustRemoved({ ...bound, provider }, settings),
+      use: (check, bound) => {
+        if ((!onGateway(check) && !bound?.gatewayUrl) || unchanged()) return "current";
+        return bound?.gatewayUrl && !removedNow({ ...bound, provider }) ? "bound-only" : "none";
+      },
+    };
+  }
+  return { observe, read, removedNow };
 }
