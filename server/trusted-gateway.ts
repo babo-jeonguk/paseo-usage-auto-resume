@@ -49,7 +49,8 @@ const claudeCloudSwitchedOn = (env: Record<string, unknown>): boolean => CLOUD_S
   return value !== "" && value !== "0" && value !== "false";
 });
 
-const MANAGED_SETTINGS: Partial<Record<NodeJS.Platform, string>> = {
+/** Where an administrator's Claude settings file is. Exported so the tests can point it away from the machine's own. */
+export const MANAGED_SETTINGS: Partial<Record<NodeJS.Platform, string>> = {
   linux: "/etc/claude-code/managed-settings.json",
   darwin: "/Library/Application Support/ClaudeCode/managed-settings.json",
   win32: "C:\\Program Files\\ClaudeCode\\managed-settings.json",

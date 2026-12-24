@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { DaemonConfig } from "./provider-config";
 import { routeFingerprint } from "./session-launch";
-import { claudeBaseUrl, codexLbUsage, codexLbUsageUrl, openedClaudeRoute } from "./trusted-gateway";
+import { claudeBaseUrl, codexLbUsage, codexLbUsageUrl, MANAGED_SETTINGS, openedClaudeRoute } from "./trusted-gateway";
 
 // Which gateway a Claude session's requests go to, and what a codex-lb usage response says.
 
@@ -54,6 +54,17 @@ test("outside any project only the user's own settings file counts", async (t) =
   assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A })), A);
   await files.user({ ANTHROPIC_BASE_URL: B });
   assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A })), B);
+});
+
+test("an administrator's settings file outranks every other one, in a project or outside", async (t) => {
+  const files = await claudeFiles(t);
+  const isolated = MANAGED_SETTINGS[process.platform];
+  t.after(() => { MANAGED_SETTINGS[process.platform] = isolated; });
+  const managed = MANAGED_SETTINGS[process.platform] = join(files.cwd, "managed-settings.json");
+  await files.user({ ANTHROPIC_BASE_URL: B });
+  await files.local({ ANTHROPIC_BASE_URL: B });
+  await writeFile(managed, JSON.stringify({ env: { ANTHROPIC_BASE_URL: A } }));
+  for (const cwd of [files.cwd, undefined]) assert.equal(await claudeBaseUrl(files.env(), cwd), A);
 });
 
 // Observed with Claude Code 2.1.354 against two local servers: a byte order mark is accepted, and a

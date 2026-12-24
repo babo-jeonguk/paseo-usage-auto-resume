@@ -309,7 +309,7 @@ for (const [source, keys] of API_ROUTES) for (const key of keys) {
     const fail = async (): Promise<never> => { throw new Error("probe must not run"); };
     const read = createSubscriptionReader({ run: fail, codex: fail, fetch: fail });
     const api = { config: { get: async () => ({ config: { providers: {} } }) } } as unknown as ResumerApi;
-    const check = await read(api, { provider: source, cwd: "/tmp" } as PaseoAgent, source, new Date(START), captureLaunch({ env: { [key]: "fixture" } }));
+    const check = await read(api, { provider: source, cwd: "/repo" } as PaseoAgent, source, new Date(START), captureLaunch({ env: { [key]: "fixture" } }));
     assert.deepEqual(check, { auth: "api", status: "unknown" });
   });
 }

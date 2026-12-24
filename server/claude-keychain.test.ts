@@ -20,7 +20,7 @@ const api = { config: { get: async () => ({ config: { providers: { claude: { env
   workspaces: { ref: () => ({ refresh: async () => null }) } } as unknown as Pick<PaseoApi, "config" | "workspaces">;
 /** An agent timeline whose latest turn ended with `notice`. */
 const timelineOf = (notice: string) => ({ refetch: async () => ({ error: null, entries: [{ item: { type: "assistant_message", text: notice }, seqStart: 0 }] }) });
-const agent = { id: "fixture-agent", provider: "claude", cwd: "/tmp", model: "claude-opus-4-6" } as PaseoAgent;
+const agent = { id: "fixture-agent", provider: "claude", cwd: "/repo", model: "claude-opus-4-6" } as PaseoAgent;
 
 test("a macOS Claude subscription reaches account and usage verification", async () => {
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -93,7 +93,7 @@ for (const plan of ["pro", "max", "team"]) for (const window of ["five", "week"]
     const store = createJobStore(join(home, "jobs.json"));
     const make = () => createResumer({ store: createJobStore(join(home, "jobs.json")), now: () => new Date(clock), readSubscription: read });
     const resumer = make();
-    const event = { agent: { id: agent.id, provider: "claude", workspaceId: null, parentAgentId: null, cwd: "/tmp", title: null, metadata: {}, background: false }, turnId: "fixture-turn",
+    const event = { agent: { id: agent.id, provider: "claude", workspaceId: null, parentAgentId: null, cwd: "/repo", title: null, metadata: {}, background: false }, turnId: "fixture-turn",
       outcome: { kind: "completed" } } as PluginHookEvents["agent.turn.after"];
     await resumer.onTurnEnded(event, host);
     assert.equal(reads, 0);
@@ -146,7 +146,7 @@ for (const failure of ["locked", "missing", "denied", "timeout", "malformed", "e
     }) } } as unknown as ResumerApi;
     const store = createJobStore(join(home, "jobs.json"));
     const resumer = createResumer({ store, now: () => new Date(clock), readSubscription: read });
-    await resumer.onTurnEnded({ agent: { id: agent.id, provider: "claude", workspaceId: null, parentAgentId: null, cwd: "/tmp", title: null, metadata: {}, background: false }, turnId: "fixture-turn",
+    await resumer.onTurnEnded({ agent: { id: agent.id, provider: "claude", workspaceId: null, parentAgentId: null, cwd: "/repo", title: null, metadata: {}, background: false }, turnId: "fixture-turn",
       outcome: { kind: "completed" } }, host);
     clock += 62 * 60_000;
     await resumer.attach(host);
