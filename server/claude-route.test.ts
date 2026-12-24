@@ -3,9 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { claudeBaseUrl, openedClaudeRoute } from "./claude-route";
-import type { DaemonConfig } from "./paseo";
-import { routeFingerprint } from "./session-launch";
+import { claudeBaseUrl } from "./claude-route";
 import { managedSettings } from "./test-home";
 
 // Which gateway a Claude session's requests go to.
@@ -83,24 +81,4 @@ test("a settings file counts exactly when Claude itself can parse it", async (t)
     await files.bytes(contents);
     assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd), expected, name);
   }
-});
-
-test("an opened session records its own base URL, else the provider's, as a one-way fingerprint", async (t) => {
-  const files = await claudeFiles(t);
-  const config = (env: Record<string, string>, base = "claude") =>
-    ({ providers: { work: { extends: base, env: files.env(env) } } }) as unknown as DaemonConfig;
-  const opened = (configured: Record<string, string>, session: Record<string, string>, base?: string) =>
-    openedClaudeRoute(config(configured, base), { provider: "work", cwd: files.cwd, env: session });
-  assert.equal(await opened({ ANTHROPIC_BASE_URL: `${A}/` }, {}), routeFingerprint(A));
-  assert.equal(await opened({ ANTHROPIC_BASE_URL: A }, { ANTHROPIC_BASE_URL: B }), routeFingerprint(B), "the session's own value wins");
-  assert.equal(await opened({}, { ANTHROPIC_BASE_URL: B }), routeFingerprint(B));
-  assert.equal(await opened({ ANTHROPIC_BASE_URL: "" }, {}), undefined);
-  await files.user({ ANTHROPIC_BASE_URL: B });
-  assert.equal(await opened({ ANTHROPIC_BASE_URL: "" }, {}), routeFingerprint(B), "a settings file alone can name it");
-  await files.user({});
-  assert.equal(await opened({ ANTHROPIC_BASE_URL: A }, {}, "codex"), undefined, "only Claude has this route");
-  const secret = await opened({}, { ANTHROPIC_BASE_URL: "https://user:private@a.example" });
-  assert.ok(secret, "a URL that can never be trusted is still known to be a base URL");
-  assert.equal(secret, await opened({}, { ANTHROPIC_BASE_URL: "https://b.example/?key=private" }), "and nothing of it is kept");
-  assert.doesNotMatch(String(await opened({ ANTHROPIC_BASE_URL: A }, {})), /example/);
 });

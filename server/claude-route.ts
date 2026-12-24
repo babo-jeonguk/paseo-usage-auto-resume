@@ -1,11 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { cliHome } from "./cli-launch";
 import { string } from "./native-check";
-import type { DaemonConfig } from "./paseo";
-import { cliFor, providerLaunch } from "./provider-config";
-import { routeFingerprint } from "./session-launch";
 import { record } from "./usage-read";
 
 const CLOUD_SWITCHES = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
@@ -53,19 +49,4 @@ export async function claudeBaseUrl(env: NodeJS.ProcessEnv, cwd?: string): Promi
   ].map(settingsEnv));
   const effective: Record<string, unknown> = Object.assign({}, env, ...layers);
   return claudeCloudSwitchedOn(effective) ? undefined : string(effective.ANTHROPIC_BASE_URL);
-}
-
-/**
- * The fingerprint of the base URL a Claude session is being opened on: the session's own value,
- * else its provider's or the daemon's as configured now. Later checks compare the current route
- * with it, so a configuration changed under an open session is never taken for the session's.
- */
-export async function openedClaudeRoute(
-  config: DaemonConfig,
-  request: Pick<PluginSessionOpenRequest, "provider" | "cwd" | "env">,
-): Promise<string | undefined> {
-  if (cliFor(config, request.provider) !== "claude") return undefined;
-  const env = { ...process.env, ...providerLaunch(config, request.provider).env, ...request.env };
-  const url = await claudeBaseUrl(env, request.cwd);
-  return url && routeFingerprint(url);
 }

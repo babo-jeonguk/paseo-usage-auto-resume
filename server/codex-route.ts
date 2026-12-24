@@ -1,9 +1,5 @@
-import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
-import { trustedUrls, type TrustedGateways } from "../shared/settings";
 import { cliHome, type CliOptions } from "./cli-launch";
 import { string } from "./native-check";
-import type { DaemonConfig } from "./paseo";
-import { providerLaunch } from "./provider-config";
 import { fingerprint, NATIVE_ROUTE, routeFingerprint, UNCHECKED_ROUTE, UNREAD_ROUTE } from "./session-launch";
 import { record } from "./usage-read";
 
@@ -72,21 +68,15 @@ export async function codexBaseUrl(launchCommand: string[] | undefined, env: Nod
 }
 
 /**
- * The route a Codex session is being opened on. A base URL in the environment is known without
- * asking Codex, which is started to read its configuration only for a provider that trusts a Codex
- * gateway; without the reading a gateway is never taken for the session's.
+ * The route a Codex session is being opened on, when launched so. A base URL in the environment is
+ * known without asking Codex, which is started to read its configuration only for a provider that
+ * trusts a Codex gateway; without the reading a gateway is never taken for the session's.
  */
-export async function openedCodexRoute(
-  config: DaemonConfig,
-  request: Pick<PluginSessionOpenRequest, "provider" | "cwd" | "env">,
-  trusted: TrustedGateways | undefined,
-  read: CodexConfigReader,
-): Promise<string> {
-  const launch = providerLaunch(config, request.provider);
-  const env = { ...process.env, ...launch.env, ...request.env };
+export async function openedCodexRoute(launchCommand: string[] | undefined, options: CliOptions, trustsGateway: boolean, read: CodexConfigReader): Promise<string> {
+  const ownUrl = options.env.OPENAI_BASE_URL;
   // Codex does not report this one, which outranks its configuration.
-  if (env.OPENAI_BASE_URL) return codexRouteFingerprint("OPENAI_BASE_URL", env.OPENAI_BASE_URL);
-  if (!trustedUrls(trusted, request.provider, "codex").length) return UNCHECKED_ROUTE;
-  const effective = await codexConfig(launch.command, { cwd: request.cwd, env }, read);
-  return effective ? codexRoute(effective).opening : UNREAD_ROUTE;
+  if (ownUrl) return codexRouteFingerprint("OPENAI_BASE_URL", ownUrl);
+  if (!trustsGateway) return UNCHECKED_ROUTE;
+  const config = await codexConfig(launchCommand, options, read);
+  return config ? codexRoute(config).opening : UNREAD_ROUTE;
 }
