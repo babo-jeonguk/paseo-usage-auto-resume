@@ -6,7 +6,7 @@ import { READ_TIMEOUT_MS, record } from "./usage-read";
 // an account check needs, each in an app-server session of its own.
 
 /** Codex auth methods that name an access token rather than a saved ChatGPT login. */
-export const ACCESS_TOKEN_METHODS = ["personalAccessToken", "agentIdentity"];
+export const ACCESS_TOKEN_METHODS: readonly string[] = ["personalAccessToken", "agentIdentity"];
 
 const INITIALIZE = { id: 1, method: "initialize", params: { clientInfo: { name: "usage_auto_resume_status", version: "1.0" } } };
 
