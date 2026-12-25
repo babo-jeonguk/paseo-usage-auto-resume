@@ -2,16 +2,13 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { throwIfConnectionClosed } from "./connection";
 import type { Paseo } from "./paseo";
 
-/** The part of Paseo's plugin API that the adapter uses. */
 export type RawPaseo = Pick<PluginHandlerContext["paseo"], "agents" | "config" | "providers" | "workspaces">;
 
-/** How many of the latest timeline items a tail read asks for. */
 const TAIL_TIMELINE_ITEMS = 20;
 
 /**
- * Makes a `Paseo` of the API that a hook or request got. Paseo hands plugins one only there, so each
- * gets its own, bound to that API for good; binding asks Paseo nothing. One binder serves the plugin's
- * lifetime, because it remembers which unreadable workspaces were reported.
+ * Paseo hands plugins its API only in a hook or request, so each gets a `Paseo` bound to its own.
+ * One binder serves the plugin's lifetime, because it remembers which unreadable workspaces were reported.
  */
 export function createPaseoBinder(): (raw: RawPaseo) => Paseo {
   const unreadableWorkspaces = new Set<string>();

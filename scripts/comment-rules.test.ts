@@ -31,6 +31,7 @@ const places = ["shared/lint-sample.test.ts", "shared/lint-sample.tsx", "shared/
 
 const folders = [
   "shared/",
+  "server/paseo/",
 ];
 
 test("the rules hold in every folder and for every kind of file", async () => {

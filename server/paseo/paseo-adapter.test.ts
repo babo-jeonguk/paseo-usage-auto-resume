@@ -5,15 +5,12 @@ import { createPaseoBinder } from "./paseo-adapter";
 import type { AgentTimelineEntry, PaseoAgent } from "./paseo-types";
 import { rawPaseo, type RawAnswers } from "./test-paseo";
 
-// What the plugin asks of Paseo's own API, and what it makes of each answer and failure.
-
 const AGENT = { id: "a1", provider: "codex" } as PaseoAgent;
 const entry = (seqStart: number): AgentTimelineEntry => ({ seqStart, item: { type: "assistant_message", text: String(seqStart) } } as unknown as AgentTimelineEntry);
 const lost = () => Object.assign(new Error("lost"), { name: "DaemonConnectionError" });
 const LIST = { filter: { statuses: ["idle", "error", "closed"], includeBackground: true }, sort: [{ key: "updated_at", direction: "desc" }], page: { limit: 200 } };
 
 type Answer = () => unknown;
-/** Paseo's API with these answers, and every call it got with its arguments. */
 function host(answers: RawAnswers = {}) {
   const calls: unknown[][] = [];
   return { raw: rawPaseo(answers, (request, args) => { calls.push([request, ...args]); }), calls };
@@ -52,18 +49,14 @@ test("each agent read asks again and observes the agent and its project, its abs
 
 interface Operation {
   ask(paseo: Paseo): Promise<unknown>;
-  /** The one call it makes, however that ends. */
   call: unknown[];
   /** What Paseo answers to that call, and what the operation makes of it. */
   given: unknown;
   made: unknown;
-  /** What an ordinary failure of that call becomes, or that it rejects with it. */
   failed: "rejects" | ((cause: unknown) => unknown);
-  /** What is logged of that failure. */
   said?: (cause: string) => unknown[];
 }
 const CONFIG = { config: { providers: {} } }, PAGE = { entries: [{ agent: AGENT }] }, SNAPSHOT = { entries: [{ provider: "codex", label: " Codex Work " }] };
-/** Every operation of `Paseo`: one left out does not pass the type check. */
 const OPERATIONS: { [K in keyof Paseo]: Operation } = {
   agent: {
     ask: (paseo) => paseo.agent("a1"), call: ["agent a1"], given: { agent: AGENT, project: null }, made: { kind: "found", agent: AGENT, project: null },
@@ -88,7 +81,6 @@ const OPERATIONS: { [K in keyof Paseo]: Operation } = {
   },
 };
 const operations = Object.entries(OPERATIONS);
-/** The API on which every request ends in `answer`. */
 const all = (answer: Answer) => host({ list: answer, agent: answer, tail: answer, send: answer, workspace: answer, config: answer, providers: answer });
 
 test("however its call ends, each operation makes that one call, and answers, rejects and logs as it says", async () => {
