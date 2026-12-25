@@ -1,6 +1,12 @@
+import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { defineConfig, globalIgnores } from "eslint/config";
 import tseslint from "typescript-eslint";
+import { githubRepository } from "./scripts/comment-judgment.mts";
+import commentRules from "./scripts/eslint-comment-rules.mjs";
+
+// This repository's own issue in `owner/repo#1` form is work history too.
+const ownRepository = githubRepository(JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8")).repository);
 
 // Each side from top to bottom: a file imports only from its own folder and from folders on later lines.
 const sides = [
@@ -52,4 +58,16 @@ export default defineConfig([
     rules: { "no-restricted-syntax": ["error", { selector: "Program", message: "This folder has no place in the import order: add it to sides in eslint.config.mjs." }] },
   },
   ...importDirection,
+  {
+    files: [
+      "shared/*",
+    ],
+    plugins: { comments: commentRules },
+    rules: {
+      "comments/no-history-comment": ["error", { repository: ownRepository }],
+      "comments/no-separator-comment": "error",
+      "comments/max-comment-lines": "error",
+      "comments/no-history-title": ["error", { repository: ownRepository }],
+    },
+  },
 ]);

@@ -13,3 +13,15 @@ Each user-visible behavior has one precise description, in `docs/behavior.md`.
 ## Import direction
 
 Imports between the folders of `server/`, `client/` and `shared/` go one way, as [development](docs/development.md#how-the-plugin-works) describes. Lint rejects one against it and a folder without a place in the order (`eslint.config.mjs`). A form lint does not see, such as a path built at run time, still breaks the rule and is a finding.
+
+## Comments
+
+Comments are not guaranteed to stay current when code changes, agents imitate surrounding comments as vetted conventions, and every comment line costs context whenever an agent opens a file. Keep only what cannot be read from the code itself.
+
+- **Automated checks live in `eslint.config.mjs`.** Lint enforces `comments/no-history-comment`, `comments/no-separator-comment` and `comments/max-comment-lines` on all JS/TS files, and `comments/no-history-title` on test, suite and step titles.
+- **Keep change history out of comments and test titles.** Past behavior, review rounds and delivery scope belong in git history and PR descriptions; titles state the guarded behavior. History told without a number is a finding.
+- **Place contracts in stronger homes first.** Enforce and record contracts in order of strength: types and names, then tests, then `docs/behavior.md`. Comments are for single-site facts that fit none of those.
+- **Keep surviving comments brief and focused on "why".** They explain facts invisible in code: external constraints, reasons for counterintuitive choices, or the basis for a constant or threshold.
+- **Do not defend workarounds with comments.** Fix a fragile pattern at the root, or enforce its constraints structurally or with lint. A comment that excuses it teaches agents to copy the workaround as convention.
+
+For every added comment, ask what would be lost if it were deleted and whether types, tests or docs already cover it; remove it if nothing is lost.
