@@ -46,7 +46,7 @@ When a turn ends, the plugin decides what ended it. If a limit or an overload di
 | `client/settings/` | The settings screen: its switches, the continue prompt and the trusted gateways, and how a change is saved | A setting is shown, edited or saved differently |
 | `client/common/` | What both draw in the same way, and the names of the caches they share | Both have to change together |
 
-Within `server/`, a file imports only from its own folder, from folders below it in this table, and from `shared/`. In `client/`, `reservations/` and `settings/` do not import each other: what both use is in `client/common/`, which imports neither. A test sits beside what it tests. Tests of whole flows sit in `server/`, and so do the OpenCode reader's, which share their fixtures with OpenCode's flows.
+Within `server/`, a file imports only from its own folder, from server folders below it in this table, and from `shared/`. Within `client/`, a file imports only from its own folder, from `client/common/`, and from `shared/`, so `reservations/` and `settings/` never import each other. A test sits beside what it tests. Tests of whole flows sit in `server/`, and so do the OpenCode reader's, which share their fixtures with OpenCode's flows.
 
 These principles explain most of the code:
 
