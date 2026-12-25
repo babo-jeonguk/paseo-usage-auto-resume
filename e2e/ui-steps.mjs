@@ -1,4 +1,5 @@
-// Drives the real Paseo web app with Playwright against e2e.mjs's daemon and plugin; e2e.mjs imports it when --ui 1.
+// Drives the real Paseo web app with Playwright against e2e.mjs's daemon and plugin; e2e.mjs imports it in the claude
+// suite with --ui 1 and without --min 1.
 import assert from 'node:assert/strict';
 import { gatewaySettings, manualGateway, unfinishedGateway } from './gateway-settings.mjs';
 import { createRequire } from 'node:module';

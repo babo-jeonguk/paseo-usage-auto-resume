@@ -7,9 +7,9 @@ export const trustedGatewayIdentity = (cli: TrustedGatewayCli, url: string | nul
   identityOf("trusted-gateway", cli, url, model, provider ?? null);
 
 /**
- * Every gateway check goes through this first. `agrees`: the session's opening does not contradict the route. A stop
- * not observed in its session cannot tell which gateway it happened on, so it verifies none. `readsUsage` permits
- * asking with the gateway's key, only until the caller next awaits anything.
+ * Only this proves a gateway's identity and permits the one read made with its key, codex-lb's usage. `agrees`: the
+ * session's opening does not contradict the route. A stop not observed in its session cannot tell which gateway it
+ * happened on, so it verifies none. `readsUsage` holds only until the caller next awaits anything.
  */
 export function gatewayCheck(
   identity: string, agrees: boolean, { mode, uncertain, gatewayContext: context }: Pick<NativeRequest, "mode" | "uncertain" | "gatewayContext">,

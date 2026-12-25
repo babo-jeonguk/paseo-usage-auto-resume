@@ -41,8 +41,8 @@ const iconButton = (colors: Colors, active: boolean, unavailable = false) => ({
 const TAPPED_MS = 4000;
 
 /**
- * Hover, focus and a tap each show the meaning on their own, so losing one leaves it open for the others; a tap while
- * it shows dismisses it for all of them.
+ * Hover, focus and a tap each show the meaning on their own. Losing the focus ends a tap too, and a tap while it shows
+ * dismisses it for all of them.
  */
 function TrustedMark({ url, colors }: { url: string; colors: Colors }) {
   const [hovered, setHovered] = useState(false);

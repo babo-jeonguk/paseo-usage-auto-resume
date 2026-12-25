@@ -74,7 +74,8 @@ export function installConversationControls(client: PluginClientContext, Content
   }
 
   const unsubscribeChanges = onScheduleChanged(() => void refresh(true));
-  // Pushed changes arrive as they happen; the interval only catches renamed or moved agents.
+  // Pushed changes arrive as they happen; the interval catches renamed or moved agents, and any change while the
+  // subscription is down.
   const RETRY_DELAYS_MS = [5_000, 15_000, 60_000];
   let subscription: PluginSubscriptionHandle | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;

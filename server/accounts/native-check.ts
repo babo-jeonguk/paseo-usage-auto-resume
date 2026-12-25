@@ -12,7 +12,7 @@ export type NativeRequest = Pick<AccountRequest, "at" | "gatewayContext"> & {
   /** Gateway base URLs the user trusts for this agent's provider. */
   trusted: readonly string[];
   openedRoute?: string;
-  /** Which route the session runs on is unknown, so only a new session can prove one. */
+  /** This check cannot know which route the session runs on. */
   uncertain?: boolean;
   /** Fingerprint of the base URL a Claude session brought itself, which `env` may only mark as present. */
   ownUrl?: string;

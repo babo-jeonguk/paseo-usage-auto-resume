@@ -1,6 +1,6 @@
 // Runs the account check against a real installed CLI (`npm run test:native`). Logins are fixtures in a temporary home
 // and HTTP is answered in-process, so no credential is used or sent. NATIVE_CLI selects claude or codex;
-// NATIVE_CLI_HANDSHAKE_ONLY only starts Codex, for releases that do not answer a fixture login.
+// NATIVE_CLI_HANDSHAKE_ONLY, for a Codex that does not answer a fixture login, checks instead that it is given up on.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";

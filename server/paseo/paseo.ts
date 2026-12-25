@@ -13,7 +13,7 @@ export type AgentRead =
 export type SendResult = { sent: true } | { sent: false; cause: unknown };
 
 /**
- * What one hook, request or tick asks of Paseo. Every call is a fresh read, started before the method returns.
+ * What one hook, request or tick asks of Paseo: anew at every call, and before the method returns.
  * A closed connection rejects with its original error, and the edge of the operation stops there. Any other failure is
  * part of the answer, unless the method says that it rejects.
  */

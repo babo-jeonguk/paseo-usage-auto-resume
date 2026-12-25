@@ -45,7 +45,7 @@ export function createSettingsRetirement(deps: {
     const jobs = await rows.list();
     for (const job of jobs) {
       if (job.state !== "pending" || isProviderOn(job.provider, settings)) continue;
-      // The row stored when the write happens decides, so a reservation turned on again meanwhile stays.
+      // The row stored when the write happens decides: a replaced one goes too, one whose provider is on stays.
       await retireProvider(job, settings);
     }
     if (settings.resumeBackground || !currentPaseo()) return;
