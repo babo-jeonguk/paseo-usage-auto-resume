@@ -163,6 +163,12 @@ export function createResumer(options: {
   ): Promise<void> {
     const { resetAt: stated, at: observedAt, overload } = seen;
     const observation = origin.kind === "live" ? origin.offer.session : origin.session;
+    const admitStop = async (): Promise<Admitted | null> => {
+      if (origin.kind === "live") return origin.offer.admit(source);
+      const latest = await paseo.agent(agent.id);
+      const guard = observation.admit(seen.provider, latest, "allow");
+      return guard && { guard, seen: null, baseline: origin.baseline };
+    };
     observation.bindFirst(agent);
     if (isSubagent(agent) || agent.provider !== seen.provider) return;
     if (overload && !(await overloadRetry())) return;
@@ -203,7 +209,7 @@ export function createResumer(options: {
     if (check.auth === "api") {
       // Only the reservation may be removed here, not what `sessions` knows: the session stays open, and its next stop
       // must be judged by the same route.
-      const admitted = await admitStop(paseo, agent, source, seen, origin, observation);
+      const admitted = await admitStop();
       if (!admitted) return;
       const request: Exclude<Retire, { kind: "turnSent" }> = admitted.seen
         ? { kind: "api", provider: seen.provider, seen: admitted.seen }
@@ -215,7 +221,7 @@ export function createResumer(options: {
     const background = await paseo.isBackground(agent);
     if (background && !settings.resumeBackground) return;
     if (overload && !(await overloadRetry())) return;
-    const admitted = await admitStop(paseo, agent, source, seen, origin, observation);
+    const admitted = await admitStop();
     if (!admitted) return;
     const resetAt = admitted.confirmed ? admitted.confirmed.resetAt : stated;
     if (stated && !resetAt) return;
@@ -248,21 +254,6 @@ export function createResumer(options: {
       titleOf(agent),
     );
     if (written) await settingsRetirement.afterPlan(written);
-  }
-
-  async function admitStop(
-    paseo: Paseo,
-    agent: PaseoAgent,
-    source: UsageSource,
-    seen: SeenStop,
-    origin: StopOrigin,
-    observation: Observation,
-  ): Promise<Admitted | null> {
-    if (origin.kind === "live") return origin.offer.admit(source);
-    const read = await paseo.agent(agent.id);
-    const guard = observation.admit(seen.provider, read, "allow");
-    if (!guard) return null;
-    return { guard, seen: null, baseline: origin.baseline };
   }
 
   async function considerLiveStop(paseo: Paseo, offer: LiveStopOpportunity): Promise<void> {

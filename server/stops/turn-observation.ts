@@ -35,8 +35,9 @@ export interface LiveStopOpportunity {
   readonly stop: StopSeen;
   readonly session: Observation;
   /**
-   * `admit` must be called once, right before the reservation is written or removed: it reads the timeline and the
-   * agent again and can itself cancel or clear the reservation.
+   * `admit` may be called once at most, right before the reservation is written or removed: it reads the timeline and
+   * the agent again and can itself cancel or clear the reservation. After a call, also one that gave null, the turn is
+   * not settled again. Without one, a turn identified only later can still be settled once `consider` returns.
    */
   admit(source: UsageSource): Promise<LivePermit | null>;
 }
@@ -442,18 +443,18 @@ export function createLiveTurns(deps: {
       await settleFallback();
       return;
     }
-    let admitted = false;
+    let admissionAttempted = false;
     const offer: LiveStopOpportunity = {
       agent,
       stop: stopSeen,
       session: observation,
       admit: async (source) => {
-        admitted = true;
+        admissionAttempted = true;
         return admitLive(context, stopSeen, source);
       },
     };
     await consider(paseo, offer);
-    if (!admitted) await settleFallback();
+    if (!admissionAttempted) await settleFallback();
   }
 
   async function ended(event: TurnEnded, paseo: Paseo): Promise<void> {
