@@ -60,15 +60,15 @@ export function createRowFile<T>(options: {
   async function read(): Promise<T[]> {
     const text = await readText();
     if (text === null) return [];
-    // The parse error must not be added to this error: it can quote the file's content, and callers log the error
-    // thrown here.
+    // The parse error must not be added to this error, which callers log, nor to the report below: it can quote the
+    // file's content, for example a part of a note.
     const damaged = () => new Error(`The ${noun} file ${path} is damaged`);
     let raw: unknown;
     try {
       raw = JSON.parse(text);
-    } catch (error) {
+    } catch {
       if (strict) throw damaged();
-      report(`could not read ${noun} file; starting empty`, String(error));
+      report(`could not read ${noun} file; starting empty`);
       return [];
     }
     const storedRows = rowsIn(raw);
