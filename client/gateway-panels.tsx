@@ -12,13 +12,11 @@ import { sortProviders, trustedGatewaysLabel } from "./settings-values";
 import { bodyText, headingText, mutedText, type Colors } from "./text-styles";
 
 type Theme = PluginSurfaceProps["theme"];
-/** What the panels use of the provider settings, once those can be read. */
 type Ready = {
   settings: { values: Pick<ProviderSettings, "trustedGateways">; saving: boolean };
   edits: Pick<Extract<ProviderEdits, { status: "ready" }>, "trustedGateways" | "failureFor" | "reloadFailure">;
 };
 
-/** A row that opens what is under it. `name` is what it is called apart from other providers' rows. */
 function Disclosure({ title, detail, name, open, onToggle, colors, children }: {
   title: ReactNode;
   detail?: string;
@@ -50,20 +48,13 @@ function Disclosure({ title, detail, name, open, onToggle, colors, children }: {
   );
 }
 
-/**
- * What the rows under the switches and the Advanced list share, so a provider's gateways are the
- * same in both and open in only one of them.
- */
 type Gateways = {
   hostId: string;
   discovery: ReadonlyMap<string, GatewayDiscovery>;
-  /** Whether the Advanced list is open; kept with the provider open in it, so a reload of the settings never parts them. */
   advanced: boolean;
   showAdvanced(open: boolean): void;
-  /** The provider open under Advanced. */
   managed: string | null;
   manage(key: string | null): void;
-  /** New addresses being typed, which survive closing a panel. */
   drafts: Readonly<Record<string, string>>;
   setDraft(key: string, update: (current: string) => string): void;
 };
@@ -73,7 +64,7 @@ function useGateways(hostId: string, providers: readonly GatewayProvider[]): Gat
   const [advanced, setAdvanced] = useState(false);
   const [managed, manage] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  // A provider that is gone, runs another CLI or was another host's is not chosen again by coming back.
+  // Otherwise a provider that goes and comes back would open by itself.
   if (managed !== null && !discovery.has(managed)) manage(null);
   return {
     hostId, discovery, advanced, managed, manage, drafts,
@@ -87,7 +78,6 @@ function useGateways(hostId: string, providers: readonly GatewayProvider[]): Gat
 
 type GatewayPanelProps = { provider: GatewayProvider; gateways: Gateways; settings: Ready["settings"]; edits: Ready["edits"]; colors: Colors };
 
-/** One provider's open gateways, wherever they are shown. */
 function GatewayPanel({ provider, gateways, settings, edits, colors }: GatewayPanelProps) {
   const key = gatewayKey(gateways.hostId, provider);
   return (
@@ -108,13 +98,12 @@ function GatewayFailureNote({ provider, settings, edits, colors }: Omit<GatewayP
   return <SaveFailureNote failure={edits.failureFor(gatewaysKey(provider.id, provider.cli))} onReload={edits.reloadFailure} saving={settings.saving} colors={colors} />;
 }
 
-/** One provider's trusted gateways, under its switch: collapsed until opened. */
 function TrustedGateways(props: GatewayPanelProps) {
   const { provider, gateways, settings, colors } = props;
   const [open, setOpen] = useState(false);
   const key = gatewayKey(gateways.hostId, provider);
   const managed = gateways.managed === key;
-  // Opening it under Advanced closes it here for good.
+  // Closed, not hidden meanwhile: closing it under Advanced must not open it here again.
   if (managed && open) setOpen(false);
   const label = trustedGatewaysLabel(trustedUrls(settings.values.trustedGateways, provider.id, provider.cli).length);
   return (
@@ -136,7 +125,6 @@ function TrustedGateways(props: GatewayPanelProps) {
   );
 }
 
-/** Every provider that can use a gateway, for one whose configuration names none. */
 function AdvancedGateways({ providers, gateways, settings, edits, theme }: {
   providers: readonly GatewayProvider[];
   gateways: Gateways;
@@ -193,15 +181,9 @@ function AdvancedGateways({ providers, gateways, settings, edits, theme }: {
   );
 }
 
-/**
- * The trusted gateways of the settings screen, for its two places. Call it where the screen stays
- * mounted, not where the provider settings are ready: a failed reload of them then loses no lookup,
- * no typed address and nothing opened under Advanced.
- */
+/** Call it where the screen stays mounted, not where the provider settings are ready. */
 export function useGatewayPanels(hostId: string, providers: readonly DiscoveredProvider[], ready: Ready | null, theme: Theme): {
-  /** What goes under one provider's switch, or null: only a gateway that is saved or configured shows there; any other starts under Advanced. */
   under(provider: DiscoveredProvider): ReactElement | null;
-  /** The Advanced section, or null without a provider that can use a gateway. */
   advanced: ReactElement | null;
 } {
   const able = providers.filter(usesGateways);

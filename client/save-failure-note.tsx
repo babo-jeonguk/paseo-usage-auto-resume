@@ -3,7 +3,7 @@ import { outlined } from "./button-styles";
 import type { SaveFailure } from "./save-failure";
 import { bodyText, dangerText, type Colors } from "./text-styles";
 
-/** The failed save's message beside its control. Not a live region: the toast already announces it. */
+/** Not a live region: the toast already announces it. */
 export function SaveFailureNote({ failure, onReload, saving, colors }: { failure: SaveFailure | null; onReload(): Promise<void>; saving: boolean; colors: Colors }) {
   if (!failure) return null;
   return (

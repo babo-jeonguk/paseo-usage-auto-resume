@@ -22,7 +22,6 @@ const OVERLOAD_RETRY_FINE = "Claude, Codex and Antigravity only. Usage limits ar
 /** View accepts pointer events on web; the installed React Native types do not list them yet. */
 const HoverView = View as ComponentType<ComponentProps<typeof View> & { onPointerEnter?: () => void; onPointerLeave?: () => void }>;
 
-/** The text a continue sends. Typing keeps a draft through failed saves and other clients' changes. */
 function PromptEditor({ settings, edits, theme }: { settings: ReadyResumeSettings; edits: ReadyResumeEdits; theme: Theme }) {
   const { colors } = theme;
   const saved = settings.values.continuePrompt;
@@ -75,10 +74,7 @@ function PromptEditor({ settings, edits, theme }: { settings: ReadyResumeSetting
   );
 }
 
-/**
- * The Labs switch with an (i) that explains it on hover. SettingsCard clips its children, so this
- * card draws the same surface without clipping the tooltip above the row.
- */
+/** SettingsCard clips its children, so this draws the same surface without clipping the tooltip above the row. */
 function OverloadRetrySetting({ value, disabled, onValueChange, theme }: {
   value: boolean;
   disabled: boolean;
