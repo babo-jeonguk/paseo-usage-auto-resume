@@ -2,15 +2,9 @@ import type { UsageSource } from "../../shared/settings";
 import type { TurnEvidence } from "./timeline";
 
 const CODEX_CAPACITY = "Selected model is at capacity. Please try a different model.";
-/**
- * Claude Code's own overload classes as it renders a final API error, `API Error: <detail>`: a 529
- * status, its give-up after repeated 529s, and an `overloaded_error` body that came without one.
- * Its model-specific high-load notice is a request to switch models and is not included.
- */
 const CLAUDE_OVERLOAD = /^API Error: (?:529\b|Repeated 529 Overloaded errors\b|.*"type":"overloaded_error")/s;
 const EXCLUDED = /context[ _-](?:length|window)|(?:prompt|input) is too long|maximum context|too many (?:input )?tokens|insufficient[_ ]quota|credit[_ ]balance|billing|payment|prepaid|prepay|insufficient (?:funds|credits)|authentication|unauthorized|invalid[_ ]api[_ ]key|permission[_ ]denied/i;
 
-/** Only final provider capacity failures; see the real-CLI, fake-API fixtures in server/stops/fixtures/overload-*.json. */
 export function detectOverloadStop(turn: TurnEvidence, source: UsageSource): boolean {
   const { outcome, closing } = turn;
   if (outcome.kind === "canceled") return false;

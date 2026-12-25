@@ -3,7 +3,6 @@ import type { TurnEvidence } from "./timeline";
 // Reset-time parsing follows panrafal/paseo-plugins chat-resume (shared/usage.ts, MIT) and
 // keefeere/paseo-continuity (server/classify.ts, MIT); detection is narrowed to limits that renew.
 
-/** Phrases providers use when a subscription usage window or rate limit stopped the turn. */
 const LIMIT_PATTERNS = [
   /you(?:'|’)?ve (?:hit|reached) your (?:usage |session |weekly |daily |5-hour |five-hour )?limit/i,
   /(?:usage|session|5-hour|five-hour|weekly|rate) limit (?:has been )?(?:reached|exceeded|hit)/i,
@@ -27,7 +26,6 @@ const NOT_A_LIMIT = [
 
 const TEMPORARY_SERVER_THROTTLE = /\bserver\s+is\s+temporarily\s+limiting\s+requests\s*\(\s*not\s+your\s+usage\s+limit\s*\)/i;
 
-// Credits and spending notices are limit stops too; the usage windows decide when to continue.
 const CREDIT_NOTICE = /your workspace is out of credits|you(?:'|’)?re out of usage credits|your AI credits balance is too low|(?:you hit|you(?:'|’)?ve (?:hit|reached)) your .{0,60}(?:spend(?:ing)? (?:cap|limit)|budget)|(?:spend(?:ing)? (?:cap|limit)|shared budget) (?:has been )?(?:reached|exceeded|exhausted)/i;
 
 /** Provider notices are short. Longer text that merely mentions a limit is ordinary output. */
@@ -39,7 +37,6 @@ const LIMIT_CODES = new Set([
 ]);
 
 export interface LimitStop {
-  /** Reset instant stated by the provider, or null when the notice has none. */
   resetAt: Date | null;
 }
 
@@ -51,7 +48,6 @@ export function isLimitNotice(text: string): boolean {
   return LIMIT_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
 
-/** Detects a turn stopped by a usage/rate limit. Canceled turns and ordinary failures are null. */
 export function detectLimitStop(turn: TurnEvidence, observedAt: Date): LimitStop | null {
   const { outcome, notices, closing } = turn;
   if (outcome.kind === "canceled") return null;
@@ -188,9 +184,8 @@ function renewalValue(text: string, observedAt: Date, allowAbsolute: boolean, in
 }
 
 /**
- * Extracts the renewal instant from a limit notice. A notice is short, so one time is taken by
- * a fixed order of forms (epoch, duration, then a stated time) without asking others to agree; that
- * is why it stays apart from `statedRenewal`.
+ * A notice is short, so one time is taken by a fixed order of forms without asking others to agree; that is why it
+ * stays apart from `statedRenewal`.
  */
 export function parseResetAt(text: string, observedAt: Date): Date | null {
   return epochResetAt(text) ?? relativeResetAt(text, observedAt) ?? absoluteResetAt(text, observedAt);

@@ -16,7 +16,6 @@ import { isNotificationOnlyTurn, liveTurnView } from "./timeline";
 
 type TurnEnded = PluginHookEvents["agent.turn.after"];
 
-/** A stop at a limit or an overload as the turn saw it: on which provider, its stated reset, and when. */
 type StopSeen = Readonly<{
   provider: string;
   resetAt: Date | null;
@@ -24,7 +23,6 @@ type StopSeen = Readonly<{
   overload: boolean;
 }>;
 
-/** What the final read permits: the row ownership, planning baseline, and session guard to write through. */
 export interface LivePermit {
   readonly guard: AtWrite;
   readonly seen: TurnSeen;
@@ -33,36 +31,30 @@ export interface LivePermit {
   readonly confirmed?: LimitStop;
 }
 
-/** A potentially plannable stop offered to the scheduler, with the read that may authorize it. */
 export interface LiveStopOpportunity {
   readonly agent: PaseoAgent;
   readonly stop: StopSeen;
   readonly session: Observation;
   /**
-   * Runs the final evidence read once, immediately before the proposed plan or API cleanup, and
-   * returns the permit to write through or null when no mutation is authorized. It settles an
-   * independently proven ordinary finish itself; a caller must not call it speculatively.
+   * Runs the final evidence read, so it is called once, immediately before the proposed plan or API cleanup, and never
+   * speculatively. Null when no change is authorized. It settles an independently proven ordinary finish itself.
    */
   admit(source: UsageSource): Promise<LivePermit | null>;
 }
 
-/** One ended turn from hook to settlement. */
 export interface LiveTurns {
   /**
-   * Pins the session and reservation before any read, observes the turn's own evidence, settles
-   * what it proves, and offers at most one potentially plannable stop to `consider`, awaiting it.
-   * If `consider` returns without calling `admit`, an eligible attribution-only ordinary finish
-   * is settled here. A closed daemon connection ends the turn end quietly; other errors propagate.
+   * Pins the session and the reservation before any read, settles what the turn's own evidence proves, and offers at
+   * most one stop to `consider`. If that returns without calling `admit`, an ordinary finish that can still be proven
+   * is settled here. A closed daemon connection ends it quietly; other errors propagate.
    */
   ended(event: TurnEnded, paseo: Paseo): Promise<void>;
 }
 
-/** A stop the first judgment saw, which the late one confirms or overturns. */
 type StopVerdict =
   | { kind: "limit"; resetAt: Date | null }
   | { kind: "overload"; source: UsageSource };
 
-/** A turn's end: the table's event for an ordinary outcome, or the stop it saw. */
 type EndVerdict =
   | { kind: "finished" | "failed" | "stopped" | "notification-only" }
   | StopVerdict;
@@ -127,7 +119,6 @@ const activeTurnId = (agent: PaseoAgent | null): string | null => {
   return turnId?.trim() ? turnId : null;
 };
 
-/** A known active turn on the agent that is not the ended turn. */
 const activeTurnConflicts = (agent: PaseoAgent | null, turnId: string | null): boolean => {
   const active = activeTurnId(agent);
   if (!active) return false;
@@ -152,7 +143,6 @@ function createMarkers(
   /** Undefined before an attempt, the last attempted marker, or null once the pending row was retired. */
   let retiredMarker: string | null | undefined = undefined;
 
-  /** Keeps the latest verified marker by timestamp; an observed null stays distinct from unobserved. */
   const observe = (marker: string | null): void => {
     if (marker === null) {
       if (latestMarker === undefined) latestMarker = null;
@@ -177,12 +167,10 @@ function createMarkers(
     advanced(): boolean {
       return initialMarker !== undefined && isLater(latestMarker, initialMarker);
     },
-    /** Whether a verified marker is newer than the seen pending reservation's baseline. */
     newer(): boolean {
       return !!seenRow && seenRow.state === "pending" && typeof latestMarker === "string" &&
         isLater(latestMarker, seenRow.baseline);
     },
-    /** Independently retires the pending row seen for the latest verified newer marker, without rechecking unchanged markers. */
     async retireNewer(): Promise<void> {
       if (retiredMarker === null) return;
       const marker = latestMarker;
@@ -195,10 +183,8 @@ function createMarkers(
 }
 
 /**
- * The tail's evidence and judgment of one ended turn, built once from the entries it is given.
- * Pure: no reads, clock, log or await. `judge` holds the order for both judgments: only a
- * notification, then a limit, then overload. Overload comes back as a function because its Labs
- * and CLI reads belong to the caller, and the two judgments make them at different times.
+ * Pure: no reads, clock, log or await. Overload comes back as a function because its Labs and CLI reads belong to the
+ * caller, and the first and the late judgment make them at different times.
  */
 function tailEvidence(
   outcome: PluginTurnOutcome,
@@ -275,9 +261,8 @@ async function settlementOverloadSource(
 }
 
 /**
- * Compares the final tail's verdict with a provisional stop that was initially untagged and
- * gained turn IDs. Pure: the caller supplies the final tail, applicable CLI/Labs facts and
- * observation time.
+ * For a stop that had no turn IDs at first and gained them. Pure: the caller supplies the final tail and the CLI and
+ * Labs facts.
  */
 function finalDecision(
   evidence: TailEvidence,
@@ -296,10 +281,7 @@ function finalDecision(
   return verdict.kind === "finished" && evidence.wholeFinish ? { kind: "finished" } : { kind: "block" };
 }
 
-/**
- * One final bounded-tail read, Labs/CLI facts before the final agent refresh, then guards and
- * scoped decision. Nothing external is read between that refresh and the pinned settlement.
- */
+/** Labs and the CLI are read before the last agent read, and nothing external is read between that and the settlement. */
 async function finalEvidence(context: TurnContext, baseSource: UsageSource | null): Promise<FinalEvidence> {
   const entries = await context.paseo.tail(context.agentId);
   const evidence = tailEvidence(context.outcome, entries, context.turnId, context.observedAt);
@@ -329,7 +311,6 @@ export function createLiveTurns(deps: {
 }): LiveTurns {
   const { rows, sessions, now, overloadRetry, consider } = deps;
 
-  /** Shared settlement of a turn event's cancel or quiet sent clear against its pinned row. */
   const applyOrdinaryAction = async (
     agentId: string,
     row: ResumeJob | null,
@@ -345,7 +326,6 @@ export function createLiveTurns(deps: {
     return action;
   };
 
-  /** Applies a resolved ordinary finish to the pinned row, once the current agent is readable and eligible. */
   const settleFinalFinished = async (context: TurnContext, final: FinalEvidence): Promise<void> => {
     if (final.decision?.kind !== "finished") return;
     const latest = final.read.agent;
@@ -353,10 +333,6 @@ export function createLiveTurns(deps: {
     await applyOrdinaryAction(context.agentId, context.markers.newer() ? null : context.seenRow, latest, "finished", context.provider);
   };
 
-  /**
-   * Narrow attribution-only read for an initially untagged completed stop that could settle a
-   * pinned pending or sent row, when the path never reached the scheduled admission gate.
-   */
   const settleAttributionOnly = async (context: TurnContext): Promise<void> => {
     if (!context.provisional || context.outcome.kind !== "completed" || context.identified) return;
     const row = context.seenRow;

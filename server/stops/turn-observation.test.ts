@@ -14,9 +14,6 @@ import { createStoredReservations } from "../reservations/stored-reservations";
 import { createLiveTurns, type LivePermit, type LiveStopOpportunity } from "./turn-observation";
 import { scriptedPaseo, unreadable, type PaseoScript } from "../paseo/test-paseo";
 
-// One ended turn, from the hook to its settlement: what it reads and in which order, what it
-// settles on its own, and what it lets a stop plan.
-
 const NOW = new Date("2026-10-06T03:00:00.000Z");
 const T0 = "2026-10-06T00:30:00.000Z", T1 = "2026-10-06T01:00:00.000Z", T2 = "2026-10-06T02:00:00.000Z", T3 = "2026-10-06T02:30:00.000Z";
 const LIMIT = "You've hit your limit · resets 3pm (Asia/Seoul)", LIMIT_RESET = new Date("2026-10-06T06:00:00.000Z");

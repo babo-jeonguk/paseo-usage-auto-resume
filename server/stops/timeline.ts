@@ -1,7 +1,6 @@
 import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
 import type { AgentTimelineEntry, AgentTimelineItem } from "../paseo/paseo-types";
 
-/** A preceding provider row shows the notification turn starts within the tail. */
 export function isNotificationOnlyTurn(timeline: readonly AgentTimelineEntry[], turnId: string | null): boolean {
   if (!turnId?.trim()) return false;
   const providerRows = timeline.filter(({ item }) => item.type !== "plugin");
@@ -11,18 +10,15 @@ export function isNotificationOnlyTurn(timeline: readonly AgentTimelineEntry[], 
     item.metadata?.synthetic === true && item.metadata?.source === "claude_task_notification");
 }
 
-/** What one turn left as evidence, chosen once by the path that knows which turn it is. */
 export interface TurnEvidence {
   readonly outcome: PluginTurnOutcome;
   /** Provider rows carry turn IDs, so only rows of the exact turn can be its evidence. */
   readonly identified: boolean;
-  /** The message of each error row and each non-info notification row, in timeline order. */
   readonly notices: readonly string[];
   /** The closing assistant text of this turn's final output, or empty when it is not final. */
   readonly closing: string;
 }
 
-/** The evidence the latest tail holds about one ended turn, separate from whether to admit it. */
 export interface LiveTurnView extends TurnEvidence {
   /** A newer turn or later prompt follows this turn in the tail. */
   readonly stale: boolean;
@@ -34,7 +30,6 @@ export interface LiveTurnView extends TurnEvidence {
 
 const nonblank = (value: string | null | undefined): value is string => !!value && value.trim() !== "";
 
-/** The rows after the latest user prompt, or all rows when there is none. */
 function afterLatestPrompt<T>(rows: readonly T[], typeOf: (row: T) => string): T[] {
   const promptIndex = rows.findLastIndex((row) => typeOf(row) === "user_message");
   return rows.slice(promptIndex + 1);
@@ -49,7 +44,6 @@ function noticesOf(items: readonly AgentTimelineItem[]): string[] {
   return texts;
 }
 
-/** The evidence of the latest prompt's turn when no turn ID is known. */
 export function latestPromptEvidence(
   outcome: PluginTurnOutcome,
   items: readonly AgentTimelineItem[] = [],
@@ -58,12 +52,6 @@ export function latestPromptEvidence(
   return { outcome, identified: false, notices: noticesOf(turnItems), closing: closingAssistantText(turnItems) };
 }
 
-/**
- * Reads the latest tail for one ended turn. Tails without turn IDs keep the legacy latest-prompt
- * rule. With IDs, rows of the exact hooked turn are used after its latest prompt; a foreign
- * provider row or a submitted untagged prompt after the turn's first row makes the view stale.
- * Closing output is never joined across unknown rows or promoted past later provider activity.
- */
 export function liveTurnView(
   entries: readonly AgentTimelineEntry[],
   turnId: string | null | undefined,
@@ -118,10 +106,6 @@ export function liveTurnView(
   };
 }
 
-/**
- * Read the final provider message, ignoring rows appended by other plugins. Join only
- * chunks with the same non-empty message ID; provider activity still ends the message.
- */
 function closingAssistantText(timeline: readonly AgentTimelineItem[]): string {
   let index = timeline.length - 1;
   while (index >= 0 && timeline[index]?.type === "plugin") index--;

@@ -65,6 +65,7 @@ export default defineConfig([
       "server/session/*",
       "server/accounts/*",
       "server/reservations/*",
+      "server/stops/*",
     ],
     plugins: { comments: commentRules },
     rules: {
