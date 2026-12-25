@@ -13,7 +13,6 @@ import { createJobStore } from "./store";
 import { pinOf } from "./test-pins";
 import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings, type UsageSource } from "../shared/settings";
-import { reservationStateLine, summaryLabels } from "../client/reservation-labels";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 
 // Synthetic scenarios, not captures from paid accounts. Native status probes run real child
@@ -285,8 +284,7 @@ for (const profile of profiles) for (const limit of ["five", "week"] as const) {
     if (profile.source === "claude") assert.ok(h.keychainReads() > 0, "Claude scenarios exercise the macOS credential reader");
     const rows = await h.resumer.listScheduled(h.api);
     assert.equal(rows[0]?.title, "Simulation");
-    assert.equal(rows[0]?.waiting, undefined);
-    assert.equal(summaryLabels(rows).title, "1 agent will continue");
+    assert.deepEqual(rows.map((row) => [row.agentId, row.enabled, row.sending, row.waiting]), [[h.agent.id, true, false, undefined]]);
     h.setTime(h.reset + 2 * MINUTE - 1);
     await h.resumer.tick();
     assert.deepEqual(h.sent, []);
@@ -298,8 +296,7 @@ for (const profile of profiles) for (const limit of ["five", "week"] as const) {
       assert.deepEqual(h.sent, [], "passing the timestamp cannot override stale exhausted quota");
       assert.equal((await h.store.list())[0]?.waiting, "usage");
       const waiting = await restarted.listScheduled(h.api);
-      assert.equal(reservationStateLine("list", waiting[0]!, "now"), "Waiting for usage verification");
-      assert.equal(summaryLabels(waiting).title, "1 agent waiting for verification");
+      assert.deepEqual(waiting.map((row) => [row.agentId, row.enabled, row.sending, row.waiting]), [[h.agent.id, true, false, "usage"]]);
       h.state.outage = true;
       h.setTime(h.reset + 17 * MINUTE);
       await restarted.tick();
