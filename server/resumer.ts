@@ -1,4 +1,4 @@
-import type { SubscriptionReader } from "./accounts/account-request";
+import { forGatewayCheck, type SubscriptionReader } from "./accounts/account-request";
 import type { Paseo } from "./paseo/paseo";
 import { subscriptionModel, titleOf, type AgentTimelineEntry, type AgentTimelineItem, type PaseoAgent } from "./paseo/paseo-types";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
@@ -190,8 +190,8 @@ export function createResumer(options: {
     // A notice with a reset time, or an overload, already decides when to continue. The check then only has to identify
     // the account, so `mode` must be `identity`.
     const check = await readSubscription({
-      paseo, agent, source, at, session, mode: stated || overload ? "identity" : "usage", trustedGateways: settings.trustedGateways,
-      gatewayContext: { for: "planning", observed, holds: () => read.unchanged() && session.holds() },
+      paseo, agent, source, at, mode: stated || overload ? "identity" : "usage",
+      ...forGatewayCheck(read, session, { for: "planning", observed }),
     });
     // The provider was switched to another CLI during the check, so nothing may be planned: the reservation would name
     // the old CLI, and delivery cancels a reservation whose CLI the provider no longer runs. For a live stop the new
@@ -230,7 +230,7 @@ export function createResumer(options: {
     // still prevent the reservation. After a change of the gateway's trust, the usage read before it must not set the
     // due time.
     const plan = (): Plan | null => {
-      const allowed = read.use(check, { cli: source, gatewayUrl });
+      const allowed = read.useForRow(check, { cli: source, gatewayUrl });
       if (allowed === "none") return null;
       return resetAt ? { kind: "reset", resetAt } : planFor(allowed === "current" ? check : { auth: check.auth, status: "unknown" }, at);
     };

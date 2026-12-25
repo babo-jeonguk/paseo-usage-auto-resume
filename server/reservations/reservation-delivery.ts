@@ -1,6 +1,6 @@
 import type { ResumeNowResult, Waiting } from "../../shared/rpc";
 import { isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../../shared/settings";
-import type { SubscriptionReader } from "../accounts/account-request";
+import { forGatewayCheck, type SubscriptionReader } from "../accounts/account-request";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, CLI_CHANGED, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { continuePrompt } from "./continue-prompt";
 import type { GatewayTrust, ProviderTrust } from "../accounts/gateway-trust";
@@ -169,8 +169,7 @@ export function createReservationDelivery(deps: {
     const session = await observation.settledRoute(job.provider, job, source);
     if (!observation.current()) return stale();
     const check = await readSubscription({
-      paseo, agent, source, at, session, trustedGateways: settings.trustedGateways,
-      gatewayContext: { for: "delivery", identity: job.identity, holds: () => first.unchanged() && session.holds() },
+      paseo, agent, source, at, ...forGatewayCheck(first, session, { for: "delivery", identity: job.identity }),
     });
     if (!observation.current()) return stale();
     const withdraw = async (title: string | null): Promise<AutoResult> => {
@@ -187,7 +186,7 @@ export function createReservationDelivery(deps: {
     // What the usage check found about a gateway counts only while the trust read before the check is unchanged;
     // otherwise a reservation could be canceled, postponed or sent on outdated trust. A changed CLI does not depend on
     // trust.
-    const checkHolds = () => !!check.cliChanged || first.use(check, job) === "current";
+    const checkHolds = () => !!check.cliChanged || first.useForRow(check, job) === "current";
     const usage = decideUsage(job, mode, at, check, first);
     if ((usage.kind !== "go" || !checkHolds()) && !(await earlySessionValid())) return stale();
     if (!checkHolds()) return withdraw(title);
@@ -245,7 +244,7 @@ export function createReservationDelivery(deps: {
       if (latest.identity !== job.identity) return manual ? { result: "unverified", waiting: "auth" } : { result: "postponed" };
     }
     const sameSession = observation.against(latestAgent);
-    const authorized = () => sameSession() && session.holds() && latestRead.use(check) === "current";
+    const authorized = () => sameSession() && session.holds() && latestRead.checkIsCurrent(check);
     // The claim must be saved before the send. A crash during the send, or a tick and Resume now at the same moment,
     // could otherwise send a second continue. `rows.claim` decides on the stored row: turning the reservation off
     // during the checks blocks the claim of a tick, but not the claim of Resume now.

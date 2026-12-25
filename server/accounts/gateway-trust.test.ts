@@ -13,6 +13,7 @@ const login: SubscriptionCheck = { auth: "subscription", status: "ready", identi
 const gateway: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "route", gateway: "route" };
 const unnamed: SubscriptionCheck = { auth: "unknown", status: "unknown", gateway: null };
 const bound = { cli: "codex" as const, gatewayUrl: routeFingerprint(A) };
+const unbound = { cli: "codex" as const, gatewayUrl: undefined };
 
 test("trust is kept only while the provider's own entry stays exactly as it was", async () => {
   const start = { codex: entry(A), other: entry(A) };
@@ -60,19 +61,22 @@ test("one removal has three answers: what the read found, whether it still holds
   const trust = createGatewayTrust(async () => trusted);
   const read = await trust.read("codex");
   assert.ok(read);
-  assert.deepEqual([read.use(gateway, bound), read.use(gateway), read.use(login)], ["current", "current", "current"]);
+  assert.deepEqual([read.useForRow(gateway, bound), read.useForRow(gateway, unbound), read.useForRow(login, bound)], ["current", "current", "current"]);
+  assert.deepEqual([read.checkIsCurrent(gateway), read.checkIsCurrent(login)], [true, true]);
 
   trust.observe(settings({}));
   assert.deepEqual([read.unchanged(), read.removedAtRead(bound), trust.removedNow({ provider: "codex", ...bound })], [false, false, true]);
-  assert.deepEqual([read.use(gateway, bound), read.use(gateway)], ["none", "none"], "nothing of a removed gateway is left");
+  for (const check of [gateway, unnamed, login]) assert.equal(read.useForRow(check, bound), "none", "nothing of a removed gateway is left");
 
   for (const later of [trusted, null]) {
     trust.observe(later);
     assert.deepEqual([read.unchanged(), read.removedAtRead(bound), trust.removedNow({ provider: "codex", ...bound })], [false, false, false]);
-    for (const check of [gateway, unnamed]) assert.deepEqual([read.use(check, bound), read.use(check)], ["bound-only", "none"]);
-    assert.equal(read.use(login, bound), "bound-only", "a reservation bound to a gateway depends on its trust whatever the check found");
-    assert.equal(read.use(login, { cli: "codex", gatewayUrl: undefined }), "current", "without a gateway trust says nothing");
-    assert.equal(read.use(login), "current");
+    for (const check of [gateway, unnamed]) {
+      assert.deepEqual([read.useForRow(check, bound), read.useForRow(check, unbound), read.checkIsCurrent(check)], ["bound-only", "none", false]);
+    }
+    assert.equal(read.useForRow(login, bound), "bound-only", "a reservation bound to a gateway depends on its trust whatever the check found");
+    assert.equal(read.useForRow(login, unbound), "current", "without a gateway trust says nothing");
+    assert.equal(read.checkIsCurrent(login), true, "a login's own check never depends on trust");
   }
   assert.equal(read.removedAtRead({ cli: "codex", gatewayUrl: routeFingerprint(B) }), true, "it answers for the settings of its own read");
   assert.equal(read.removedAtRead({ ...bound, provider: "other" } as typeof bound), false, "and for its own provider");
@@ -83,7 +87,8 @@ test("another provider's change leaves what a read allows as it was", async () =
   const trust = createGatewayTrust(async () => settings({ codex: entry(A), other: entry(A) }));
   const read = await trust.read("codex");
   trust.observe(settings({ codex: entry(A) }));
-  assert.equal(read?.use(gateway, bound), "current");
+  assert.equal(read?.useForRow(gateway, bound), "current");
+  assert.equal(read?.checkIsCurrent(gateway), true);
   assert.equal(trust.removedNow({ provider: "other", ...bound }), true);
 });
 
@@ -95,8 +100,8 @@ test("a read that fails is passed on and says nothing of trust, while one that f
   answer = () => { throw busy; };
   await assert.rejects(trust.read(), (error) => error === busy);
   await assert.rejects(trust.read("codex"), (error) => error === busy);
-  assert.equal(read?.use(gateway), "current");
+  assert.equal(read?.checkIsCurrent(gateway), true);
   answer = () => null;
   assert.equal(await trust.read(), null);
-  assert.equal(read?.use(gateway), "none");
+  assert.equal(read?.checkIsCurrent(gateway), false);
 });

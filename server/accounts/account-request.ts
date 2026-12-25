@@ -1,16 +1,15 @@
-import type { TrustedGateways, UsageSource } from "../../shared/settings";
+import type { ProviderSettings, TrustedGateways, UsageSource } from "../../shared/settings";
 import type { Paseo } from "../paseo/paseo";
 import type { PaseoAgent } from "../paseo/paseo-types";
+import type { ProviderTrust } from "./gateway-trust";
 import type { SubscriptionCheck } from "./quota";
-import type { SessionRoute } from "../session/session-freshness";
+import type { AssessedRoute, SessionRoute } from "../session/session-freshness";
 
 export type CheckMode = "identity" | "usage";
-export type GatewayContext = {
-  holds: () => boolean;
-} & (
+type GatewayPurpose =
   | { for: "planning"; observed: boolean }
-  | { for: "delivery"; identity: string | undefined }
-);
+  | { for: "delivery"; identity: string | undefined };
+export type GatewayContext = GatewayPurpose & { holds: () => boolean };
 
 export interface AccountRequest {
   paseo: Pick<Paseo, "configuration">;
@@ -23,3 +22,15 @@ export interface AccountRequest {
   gatewayContext?: GatewayContext;
 }
 export type SubscriptionReader = (request: AccountRequest) => Promise<SubscriptionCheck>;
+
+export function forGatewayCheck(read: ProviderTrust, session: AssessedRoute, purpose: GatewayPurpose): {
+  session: AssessedRoute;
+  trustedGateways: ProviderSettings["trustedGateways"];
+  gatewayContext: GatewayContext;
+} {
+  return {
+    session,
+    trustedGateways: read.settings.trustedGateways,
+    gatewayContext: { ...purpose, holds: () => read.unchanged() && session.holds() },
+  };
+}

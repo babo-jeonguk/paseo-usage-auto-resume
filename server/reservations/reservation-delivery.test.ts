@@ -89,7 +89,7 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
     },
   });
   return {
-    trace, sent, store, sessions, rows, asked,
+    trace, sent, store, sessions, rows, asked, trust,
     onFinish: (run: NonNullable<typeof finishing>) => { finishing = run; },
     attempt: (mode: "auto" | "manual") => mode === "auto" ? delivery.attempt(row, paseo, AT, "auto") : delivery.attempt(row, paseo, AT, "manual"),
     row: async () => (await store.list())[0] ?? null,
@@ -423,5 +423,19 @@ test("only a reservation that knows its gateway's address reads the settings aga
     assert.equal(w.trace.filter((step) => step === "provider").length, reads, label);
     assert.deepEqual(w.sent, [], label);
     assert.deepEqual(plain(await w.row()), reads === 5 && final ? null : plain(job(fields)), label);
+  }
+});
+
+test("a gateway's reservation goes when its trust does, also when the check meanwhile found no gateway", async (t) => {
+  const bound = { cli: "codex" as const, identity: "route-a", gatewayUrl: routeFingerprint("https://gateway.example") };
+  const found = { nothing: check({ auth: "unknown", status: "unknown" }), "a used-up login": { ...usedUp, identity: "route-a" } };
+  for (const [name, usage] of Object.entries(found)) for (const mode of ["auto", "manual"] as const) {
+    let settings = provider({ trustedGateways });
+    const w = await world(t, job(bound), {
+      provider: () => settings,
+      usage: () => { settings = provider(); w.trust.observe(settings); return usage; },
+    });
+    assert.deepEqual(await w.attempt(mode), { result: "canceled", reason: "api_route" }, `${name} (${mode})`);
+    assert.deepEqual([w.sent, await w.row()], [[], null], `${name} (${mode})`);
   }
 });
