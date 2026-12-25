@@ -37,6 +37,7 @@ const folders = [
   "server/reservations/",
   "server/stops/",
   "server/",
+  "client/common/",
 ];
 
 test("the rules hold in every folder and for every kind of file", async () => {

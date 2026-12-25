@@ -10,7 +10,6 @@ const INSET = (TRACK_HEIGHT - THUMB_SIZE) / 2;
 const TRAVEL = TRACK_WIDTH - THUMB_SIZE - INSET * 2;
 const DURATION_MS = 180;
 
-/** True for a dark `#rrggbb` surface; other color formats count as light. */
 function isDark(color: string): boolean {
   const hex = /^#([0-9a-f]{6})$/i.exec(color)?.[1];
   if (!hex) return false;
