@@ -41,6 +41,7 @@ const folders = [
   "client/reservations/",
   "client/settings/",
   "scripts/",
+  "e2e/",
 ];
 
 test("the rules hold in every folder and for every kind of file", async () => {

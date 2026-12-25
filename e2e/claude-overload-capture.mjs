@@ -1,7 +1,6 @@
-// Captures how Claude Code renders each of its overload end paths, against the local fake Messages
-// API only (no account, no remote model). The Paseo e2e reaches one path; the CLI has several.
-// usage: node e2e/claude-overload-capture.mjs --out <dir> [--claude <binary>] [--port 39977]
-//   writes <out>/claude-overload-<case>.json: CLI version, case settings and the final assistant text.
+// usage: node e2e/claude-overload-capture.mjs --out <dir> [--claude <binary>] [--port 39977]. Writes
+// claude-overload-<case>.json for each way Claude Code ends a turn on an overload, against the local fake API only; the
+// Paseo e2e reaches one of them.
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,7 +12,6 @@ const { values: args } = parseArgs({ options: { out: { type: 'string' }, claude:
 if (!args.out) throw new Error('--out is required');
 const here = dirname(fileURLToPath(import.meta.url));
 
-// Each case is one way the CLI ends a turn on an overload.
 const CASES = [
   // The 529 itself, once retries are spent (the Paseo e2e sets no retries; the default is 10). A
   // claude.ai OAuth login spends every retry even on Opus.

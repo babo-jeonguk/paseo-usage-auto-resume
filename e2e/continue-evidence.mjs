@@ -1,4 +1,3 @@
-// Which continues reached the fake models, and which of them are new since a scenario acted.
 import assert from 'node:assert/strict';
 
 // The tick runs every 30 s; a CLI under load still has to start and send after it.

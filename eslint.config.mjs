@@ -71,6 +71,7 @@ export default defineConfig([
       "client/reservations/*",
       "client/settings/*",
       "scripts/*",
+      "e2e/*",
     ],
     plugins: { comments: commentRules },
     rules: {

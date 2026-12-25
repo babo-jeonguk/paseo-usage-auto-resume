@@ -1,8 +1,6 @@
-// Patches an installed copy of the plugin's index.server.ts for the e2e:
-//  1. createResumer({ readSubscription }) is driven by a control file (the real reader treats an
-//     ANTHROPIC_BASE_URL / GEMINI_API_KEY route as API billing by design),
-//  2. log-only lines in agent.turn_ended reporting timeline length and the final outcome.
-// Everything else is the real entry point.
+// For the e2e, index.server.ts takes its subscription check from a control file, since the real reader treats an
+// ANTHROPIC_BASE_URL or GEMINI_API_KEY route as API billing by design, and logs each turn end. Everything else is the
+// real entry point.
 export function patchEntry(source, controlFile) {
   if (source.includes('fixtureReader')) return source;
   let out = source.replace('import { createResumer } from "./server/resumer";', `import { createResumer } from "./server/resumer";

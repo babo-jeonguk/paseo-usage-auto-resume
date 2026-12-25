@@ -1,10 +1,6 @@
-// Fake model APIs for the Usage Auto Resume e2e: Anthropic Messages, OpenAI Responses, Gemini
-// streamGenerateContent and OpenAI-compatible chat completions (OpenCode), on ONE port. Every
-// request is logged (JSONL) so the harness can count them.
-// Control file (JSON, re-read per request), one section per API:
-//   { "claude": {"mode":"limit","resetInSec":5400}, "codex": {"mode":"limit","resetInSec":7200}, "agy": {"mode":"limit"} }
-//   mode: "text" (default, reply c.text||"Done.") | "limit" | "overload" | "overload-stream" (claude only: overloaded_error after HTTP 200) | "notice" (claude only) | "hang" (answer after c.delayMs)
-// usage: node fake-models.mjs <port> <controlFile> <logFile>
+// usage: node fake-models.mjs <port> <controlFile> <logFile>. The control file is read at each request: { "claude":
+// {"mode":"limit","resetInSec":5400}, "codex": …, "agy": … }. Modes: text (default, replies c.text), limit, overload,
+// hang (answers after c.delayMs), and for claude overload-stream (overloaded_error after HTTP 200) and notice.
 import { createServer } from 'node:http';
 import { readFileSync, appendFileSync } from 'node:fs';
 const [port, controlFile, logFile] = process.argv.slice(2);
@@ -111,7 +107,6 @@ createServer((req, res) => {
         res.write('data: [DONE]\n\n');
         return res.end();
       }
-      // agy / Gemini
       if (mode === 'overload') return json(503, {}, { error: { code: 503, message: 'No capacity available for model on the server', status: 'UNAVAILABLE', details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', domain: 'cloudcode-pa.googleapis.com', reason: 'MODEL_CAPACITY_EXHAUSTED' }] } });
       if (mode === 'limit') {
         const h = c.resetText ?? '2h';

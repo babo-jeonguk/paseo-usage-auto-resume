@@ -102,7 +102,6 @@ export async function gatewaySettings(page, provider, url, shot, settingsDir) {
   await empty.click();
 }
 
-// An unfinished edit in the web app: focus, Escape, and moving between the provider's row and Advanced.
 // The provider has a configured URL and no trusted gateways, and nothing here saves one.
 export async function unfinishedGateway(page, provider, url) {
   const button = name => page.getByRole('button', { name, exact: true });
@@ -115,8 +114,8 @@ export async function unfinishedGateway(page, provider, url) {
   const confirm = button('Confirm trust for ' + draft + ' for ' + provider);
   const expanded = item => item.getAttribute('aria-expanded');
   /**
-   * The field once it has the focus by itself; keys go to the page. The result checks that it is still
-   * that element, and focused unless told otherwise: the web field gives up the focus on Enter.
+   * The field once it has the focus by itself; keys go to the page. The result checks that it is still that element,
+   * and still focused unless told otherwise: the web field gives up the focus on Enter.
    */
   const focused = async () => {
     await input.waitFor();

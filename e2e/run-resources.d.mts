@@ -16,11 +16,9 @@ export interface RunResources<C> {
   /** The running daemon's client; throws between a stop and the next start. Read it at each use. */
   readonly client: C;
   helper(script: string, args: string[]): void;
-  /** Starts the daemon and connects to it. The one before must have stopped. */
+  /** The daemon before must have stopped. */
   start(): Promise<void>;
-  /** Stops the daemon gracefully and waits until it has exited. */
   stop(): Promise<void>;
-  /** Kills the daemon and its worker, without a graceful stop. */
   crash(): Promise<void>;
   /** Runs everything that needs these processes, then ends them all, also when it fails. */
   use<T>(scenario: () => Promise<T>): Promise<T>;

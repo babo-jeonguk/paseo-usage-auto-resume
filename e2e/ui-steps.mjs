@@ -1,5 +1,4 @@
-// UI phase of the e2e (Linux and Windows): drives the real Paseo web app with Playwright against the same
-// daemon/plugin as e2e.mjs. Imported by e2e.mjs when --ui 1.
+// Drives the real Paseo web app with Playwright against e2e.mjs's daemon and plugin; e2e.mjs imports it when --ui 1.
 import assert from 'node:assert/strict';
 import { gatewaySettings, manualGateway, unfinishedGateway } from './gateway-settings.mjs';
 import { createRequire } from 'node:module';
@@ -104,7 +103,6 @@ export async function uiPhase(run) {
   });
 
   try {
-    // ---- item 4 in the UI: presets and Change time -----------------------------------------
     const u1 = await mkAgent('UI presets');
     let j1 = await hit(u1, 'claude');
     await guarded(4, 'composer pill: +10m / +30m / +1h and Change time', async () => {
@@ -143,7 +141,6 @@ export async function uiPhase(run) {
       await panel.getByRole('button', { name: 'Change time', exact: true }).click();
       const box = panel.getByRole('textbox', { name: /^New time for / });
       const save = panel.getByRole('button', { name: 'Save time', exact: true });
-      // Before any edit: the reservation's own time, no error, Save on.
       await expect(box).toHaveValue(hhmm(due));
       await expect(panel.getByText(/^Too early/)).toHaveCount(0);
       await expect(save).toBeEnabled();
@@ -172,7 +169,6 @@ export async function uiPhase(run) {
       return `opened on ${hhmm(due)} (${iso(due)}) with Save on and no error; Cancel and unchanged Save kept it off at that time; ${hhmm(due - 60000)} refused, earliest ${hhmm(first)} saved and turned on`;
     });
 
-    // ---- item 5 in the UI: extra instructions + custom prompt --------------------------------
     const u2 = await mkAgent('UI note and prompt');
     await guarded(5, 'extra instructions (composer) + custom continue prompt (settings) are sent together; note deleted', async () => {
       const j2 = await hit(u2, 'claude');
@@ -209,7 +205,6 @@ export async function uiPhase(run) {
       const after = await jobOf(u2.id);
       assert.ok(!after || !after.note, 'note kept after sending');
       await waitFor(async () => !(await jobOf(u2.id)), 'row cleared', 200000, 1000);
-      // back to the default prompt
       await openSettings();
       await page.getByRole('button', { name: 'Reset to default' }).click().catch(() => {});
       await sleep(1000);
@@ -217,7 +212,6 @@ export async function uiPhase(run) {
       return `one continue carries the settings-screen prompt + heading + composer note (${NOTE}); note deleted after sending; settings opened from the installed plugin row in the gallery`;
     });
 
-    // ---- item 6 in the UI: Resume now ---------------------------------------------------------
     const u3 = await mkAgent('UI resume now');
     await guarded(6, 'composer Resume now: toasts for used up / unverified, then one continue', async () => {
       const j3 = await hit(u3, 'claude');
@@ -248,7 +242,6 @@ export async function uiPhase(run) {
       return 'toasts "Usage is still used up until ..." and "Couldn’t verify the account..." with reservation unchanged and nothing sent; then "Continue sent", exactly 1 continue, history manual';
     });
 
-    // ---- item 9 in the UI: provider switch ---------------------------------------------------
     const u4 = await mkAgent('UI provider off', 'claude-sub');
     await guarded(9, 'Auto Resume names the Claude Sub row by its Paseo name, at phone width too', async () => {
       await hit(u4, 'claude');
@@ -282,7 +275,6 @@ export async function uiPhase(run) {
       return 'history canceled/provider_off right after the switch; switched back on; settings opened from the installed plugin row in the gallery';
     });
 
-    // ---- item 22 in the UI: settings save failures ----------------------------------------
     const settingsDir = join(home, 'plugin-settings', 'usage-auto-resume');
     const u22 = await mkAgent('UI save failure', 'claude-sub');
     const RAW = /EACCES|\.tmp\b|plugin-settings|requestType|handler_error|Request failed/;
@@ -298,7 +290,6 @@ export async function uiPhase(run) {
       await expect(sw).toBeChecked();
       await chmod(settingsDir, 0o555);
       try {
-        // Turn off fails: the toast and the note beside the switch say so, and nothing changed.
         await sw.click();
         const off = 'Couldn’t turn off Claude Sub. Try again.';
         await expect(page.getByRole('alert').filter({ hasText: off })).toBeVisible({ timeout: 15000 });
@@ -309,7 +300,6 @@ export async function uiPhase(run) {
         await shot('ui-22-save-failed');
         assert.ok(await jobOf(u22.id), 'reservation kept after a failed save');
         assert.ok(!(await readHistory()).some((h) => h.agentId === u22.id && h.reason === 'provider_off'), 'no provider_off after a failed save');
-        // Writable again: the same click retries, clears the note and cancels the reservation.
         await chmod(settingsDir, 0o755);
         await sw.click();
         await expect(toast('Claude Sub turned off')).toBeVisible({ timeout: 15000 });
@@ -330,7 +320,6 @@ export async function uiPhase(run) {
         await expect(toast('Claude Sub turned off')).toBeVisible({ timeout: 15000 });
         await sw.click();
         await expect(toast('Claude Sub turned on')).toBeVisible({ timeout: 15000 });
-        // Labs fails the same way and keeps its saved value.
         const labs = page.getByRole('switch', { name: /Retry after a provider overload/ });
         const labsOn = await labs.isChecked();
         await chmod(settingsDir, 0o555);
@@ -338,7 +327,6 @@ export async function uiPhase(run) {
         const labsMsg = `Couldn’t turn ${labsOn ? 'off' : 'on'} Retry after a provider overload. Try again.`;
         await expect(inline(labsMsg)).toBeVisible({ timeout: 15000 });
         labsOn ? await expect(labs).toBeChecked() : await expect(labs).not.toBeChecked();
-        // The continue prompt fails and keeps the draft.
         const DRAFT = 'UI-DRAFT-' + Math.random().toString(36).slice(2, 7);
         const prompt = page.getByRole('textbox', { name: 'Continue prompt' });
         await prompt.fill(DRAFT);
@@ -356,7 +344,6 @@ export async function uiPhase(run) {
       return 'friendly toast + inline message, switch and reservation unchanged, no raw path; retry turned it off; conflict offered Reload; Labs and continue prompt kept their values';
     });
 
-    // ---- item 15: the Auto Resume screen ------------------------------------------------------
     const T1 = 'UI screen row', T2 = 'UI screen later day';
     const r1 = await mkAgent(T1), r2 = await mkAgent(T2);
     await hit(r1, 'claude'); await hit(r2, 'claude');
@@ -515,7 +502,6 @@ export async function uiPhase(run) {
       return 'switch off -> "1 skipped" in the header; at the due time history skipped, row and its note gone, 0 continues';
     });
 
-    // ---- item 21: live updates from the plugin subscription -----------------------------------
     const u5 = await mkAgent('UI live screen'), u6 = await mkAgent('UI live pill');
     await guarded(21, 'a reservation from a hook appears on the Auto Resume screen within 5 s without reloading', async () => {
       await openScreen();
@@ -539,7 +525,6 @@ export async function uiPhase(run) {
       return `${job.dueAt} pill appeared ${ms} ms after the reservation was stored, with the conversation already open (no reload)`;
     });
 
-    // ---- item 12 in the UI: Recent activity -------------------------------------------------
     await guarded(12, 'Recent activity (UI) shows continued, resume-now, skipped, canceled outcomes', async () => {
       await page.goto(origin);
       await page.getByRole('button', { name: 'Auto Resume', exact: true }).first().click({ timeout: 60000 });

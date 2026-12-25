@@ -1,5 +1,4 @@
-// The processes one end-to-end run starts: helpers, a daemon and the client connected to it. A scenario
-// says when the daemon stops, crashes or starts again; whatever happens in it, `use` ends them all.
+// A scenario says when the daemon stops, crashes or starts again; whatever happens in it, `use` ends every process.
 import { execFileSync } from 'node:child_process';
 
 const isWin = process.platform === 'win32';
