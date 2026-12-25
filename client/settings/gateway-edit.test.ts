@@ -12,7 +12,6 @@ type Inputs = Parameters<typeof gatewayEdit>[1];
 type Shown = Extract<ReturnType<typeof gatewayEdit>, { kind: "show" }>["panel"];
 type Given = { configured?: string | null; urls?: readonly string[]; saving?: boolean };
 
-/** What outlives a panel: the new address being typed. */
 const typedText = () => {
   let text = "";
   return { get: () => text, set: (update: (current: string) => string) => { text = update(text); } };
@@ -50,7 +49,6 @@ function open(given: Given = {}, draft = typedText()) {
     assert.ok(found, `no row for ${url}`);
     return found;
   };
-  /** The one open address field, wherever it is drawn. */
   const field = () => {
     const panel = show();
     const fields = [panel.configured?.field, ...panel.others.map((entry) => entry.field), "field" in panel.footer ? panel.footer.field : null].filter((entry) => !!entry);
@@ -64,7 +62,6 @@ function open(given: Given = {}, draft = typedText()) {
     give: (next: Given) => { Object.assign(props, next); show(); },
     type: (text: string) => { typing().change(text); return typing(); },
     edit: (url: string) => { row(url).actions.press(); row(url).menu!.edit.press(); return typing(); },
-    /** Every confirmation on screen. */
     confirming: () => {
       const panel = show();
       return [panel.configured, ...panel.others].flatMap((entry) => [entry?.confirmation, entry?.field?.confirmation])

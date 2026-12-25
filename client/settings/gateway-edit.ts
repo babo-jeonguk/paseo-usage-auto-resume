@@ -1,15 +1,11 @@
 import { GATEWAY_URL_MAX_CHARS, MAX_TRUSTED_GATEWAYS, normalizeGatewayUrl } from "../../shared/settings";
 
-/**
- * The one thing going on in the panel; starting another ends it. `asked` is the address the field's
- * open confirmation is for.
- */
+/** `asked` is the address the field's open confirmation is for. */
 type Local = null
-  /** The row's menu is open. */
   | { kind: "menu"; url: string }
   /** Confirming the configured address on its own row. */
   | { kind: "trust"; url: string }
-  /** The field with the new address being typed, which the caller keeps. */
+  /** The text itself is the caller's to keep. */
   | { kind: "add"; asked: string | null }
   /** The field started from an address: a saved one is replaced, a configured one only starts a new address. */
   | { kind: "edit"; from: string; replaces: boolean; text: string; asked: string | null };
@@ -65,16 +61,13 @@ type Panel = {
   cancelOnEscape: (() => void) | null;
 };
 
-/** What an opened panel starts with: nothing going on. */
 export function startGatewayEdit(): Local {
   return null;
 }
 
 /**
- * The base URL a typed gateway would be saved as, or why it cannot be added; empty text is neither.
- * `suggested` is the address already offered above the field, and `editing` the one an edit started
- * from, which left as it is offers nothing and is no mistake. Only a saved address being edited can
- * become the suggested one: that replaces it, where a new entry would repeat the row above.
+ * `suggested` is the address already offered above the field, `editing` the one an edit started from. Only a saved
+ * address being edited can become the suggested one: that replaces it, where a new entry would repeat the row above.
  */
 function gatewayDraft(
   text: string, trusted: readonly string[], suggested: string | null = null, editing: string | null = null,
@@ -90,12 +83,9 @@ function gatewayDraft(
 }
 
 /**
- * One provider's gateways and what can be done with them now, for the panel to draw. A null control
- * is not there; a disabled one is. Each press acts on the addresses, the text and the save of the
- * render it was drawn in, never on newer ones, so trust goes to the address that was on screen.
- *
- * `reconcile` means what was going on no longer fits what is saved, configured or typed: keep `next`
- * and call again before showing anything, so a confirmation that ended is never seen or brought back.
+ * A null control is not drawn. Each press acts on the addresses, the text and the save of the render it was drawn in,
+ * so trust goes to the address that was on screen. `reconcile`: what was going on no longer fits; keep `next` and call
+ * again before showing anything, so a confirmation that ended is never seen or brought back.
  */
 export function gatewayEdit(local: Local, inputs: Inputs): { kind: "reconcile"; next: Local } | { kind: "show"; panel: Panel } {
   const { label, configured, urls, saving, draft, setLocal, onDraft, onSave } = inputs;
@@ -113,7 +103,6 @@ export function gatewayEdit(local: Local, inputs: Inputs): { kind: "reconcile"; 
   if (local?.kind === "trust" && !(configuredOffered && local.url === configured)) return { kind: "reconcile", next: null };
   if (replaces !== null && !urls.includes(replaces)) return { kind: "reconcile", next: null };
   if (typing && typing.asked !== null && typing.asked !== typed) {
-    // An address found to be the configured one while it is being confirmed goes on in its own row.
     return {
       kind: "reconcile",
       next: configuredOffered && typing.asked === configured && replaces === null

@@ -41,8 +41,8 @@ const iconButton = (colors: Colors, active: boolean, unavailable = false) => ({
 const TAPPED_MS = 4000;
 
 /**
- * The mark of a trusted address. Hover, focus and a tap each show what it means on their own, so
- * losing one leaves it open for the others; a tap while it shows dismisses it for all of them.
+ * Hover, focus and a tap each show the meaning on their own, so losing one leaves it open for the others; a tap while
+ * it shows dismisses it for all of them.
  */
 function TrustedMark({ url, colors }: { url: string; colors: Colors }) {
   const [hovered, setHovered] = useState(false);
@@ -107,15 +107,10 @@ type Row = NonNullable<Panel["configured"]>;
 type Field = NonNullable<Row["field"]>;
 type Confirmation = NonNullable<Row["confirmation"]>;
 
-/**
- * One provider's gateways while its row is open: the address its own configuration names, then the
- * other saved ones. Trusting any takes a second, separate press under that address. It is mounted per
- * host, provider and CLI, and closing the row drops everything unfinished but the new address typed.
- */
+/** Mounted per host, provider and CLI; closing the row drops everything unfinished but the new address typed. */
 export function GatewaySettings({ provider, discovery, urls, saving, draft, onDraft, onSave, colors }: {
   provider: Pick<GatewayProvider, "label">;
   discovery: GatewayDiscovery;
-  /** The saved trusted addresses. */
   urls: readonly string[];
   saving: boolean;
   /** The new address being typed; an edit keeps its own text and leaves this one alone. */
