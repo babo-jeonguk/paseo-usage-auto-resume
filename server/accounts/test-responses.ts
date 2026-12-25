@@ -1,7 +1,3 @@
-/**
- * An answer whose headers arrived and whose body fails only when the request is aborted. `reading` settles
- * once the body is read; check `aborted` before awaiting the reader, which otherwise never ends.
- */
 export function stalledBody() {
   let started = () => {};
   let ended = false;

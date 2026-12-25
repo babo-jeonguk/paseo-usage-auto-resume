@@ -18,7 +18,6 @@ export function NoteEditor(props: {
   dispatch(event: EditEvent): void;
   hostId: string;
   theme: Theme;
-  /** Saving is off, as while the reservation could not be refreshed; the typed text stays. */
   locked?: boolean;
 }) {
   const { job, session, dispatch, theme } = props;
@@ -36,7 +35,6 @@ export function NoteEditor(props: {
   const { draft: text, problem } = session;
   const busy = session.saving;
   const blocked = busy || !!props.locked;
-  // Save compares with the saved note, which another surface may have changed meanwhile.
   const unchanged = text.trim() === (job.note ?? "");
   const left = charactersLeft(text.length, NOTE_MAX_CHARS);
   const button = (label: string, onPress: () => void, unavailable: boolean) => (

@@ -1,7 +1,6 @@
 import { chmod } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 
-// Run in the isolated daemon only. The provider starts with a configured URL and no trusted gateways.
 export async function gatewaySettings(page, provider, url, shot, settingsDir) {
   const button = name => page.getByRole('button', { name: name + ' for ' + provider, exact: true });
   const actions = address => button('Gateway actions for ' + address);
@@ -50,7 +49,6 @@ export async function gatewaySettings(page, provider, url, shot, settingsDir) {
   await trust.waitFor();
   assert.equal(await icon.count(), 0);
 
-  // Correct a suggestion without changing the provider's own configuration.
   const manual = 'https://manual.example/v1';
   const changed = 'https://manual.example/v2';
   await actions(url).click();
@@ -102,7 +100,6 @@ export async function gatewaySettings(page, provider, url, shot, settingsDir) {
   await empty.click();
 }
 
-// The provider has a configured URL and no trusted gateways, and nothing here saves one.
 export async function unfinishedGateway(page, provider, url) {
   const button = name => page.getByRole('button', { name, exact: true });
   const row = button('Trusted gateways for ' + provider);
@@ -164,7 +161,6 @@ export async function unfinishedGateway(page, provider, url) {
   assert.equal(await row.count(), 1, 'nothing was saved');
 }
 
-// The provider has no detected or saved address. Advanced is the only way to add its first gateway.
 export async function manualGateway(page, provider, shot) {
   const button = name => page.getByRole('button', { name, exact: true });
   const advanced = button('Trusted gateways');

@@ -65,7 +65,6 @@ async function providerEmail(config: DaemonConfig, provider: string, source: Usa
     }
     case "claude":
       return await claudeEmail(accountDirectoryOverride(config, provider, "claude", process.env));
-    // Antigravity and OpenCode have no email this plugin can read.
     case "antigravity":
     case "opencode":
       return null;
@@ -108,7 +107,6 @@ export async function discoverGateway(
     const url = configured && !/[?#]/.test(configured) ? normalizeGatewayUrl(configured) : null;
     return { url: url && url.length <= GATEWAY_URL_MAX_CHARS && SUGGESTED_PATHS.includes(new URL(url).pathname) ? url : null };
   } catch (error) {
-    // A suggestion that cannot be read is left out; a closed connection is not that provider's answer.
     throwIfConnectionClosed(error);
     return { url: null };
   }

@@ -9,12 +9,9 @@ export type NativeRequest = Pick<AccountRequest, "at" | "gatewayContext"> & {
   options: { cwd: string; env: NodeJS.ProcessEnv };
   model: string | undefined;
   mode: CheckMode;
-  /** Gateway base URLs the user trusts for this agent's provider. */
   trusted: readonly string[];
   openedRoute?: string;
-  /** This check cannot know which route the session runs on. */
   uncertain?: boolean;
-  /** Fingerprint of the base URL a Claude session brought itself, which `env` may only mark as present. */
   ownUrl?: string;
 };
 export type NativeCheck = (request: NativeRequest) => Promise<SubscriptionCheck>;
@@ -45,7 +42,6 @@ export function rolling(windows: QuotaWindow[], identity: string): SubscriptionC
 }
 
 export function nativeHttp(fetchApi: typeof fetch) {
-  /** A status and body, for an endpoint whose refusal carries meaning. */
   const answer = (url: string, headers: Record<string, string>) =>
     timedRead(fetchApi, url, headers, async (response) => ({
       ok: response.ok, status: response.status, body: await response.json().catch(() => undefined),

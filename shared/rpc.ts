@@ -9,7 +9,6 @@ export const changesSubscription = defineSubscription({
   event: z.object({ revision: z.number().int().nonnegative() }),
 });
 
-/** The check a reservation waits on instead of a promised continue: the account, or its usage. */
 export const WaitingSchema = z.enum(["auth", "usage"]);
 
 export type Waiting = z.infer<typeof WaitingSchema>;
@@ -20,18 +19,15 @@ export const ScheduledJobSchema = z.object({
   agentId: z.string(),
   provider: z.string(),
   providerLabel: z.string().optional(),
-  /** Absent from older servers; null when unavailable. */
   workspaceId: z.string().nullable().optional(),
   title: z.string().nullable(),
   projectName: z.string().nullable(),
   workspaceName: z.string().nullable(),
-  /** Null while the reset is unknown. */
   resetAt: z.string().nullable(),
   dueAt: z.string(),
   enabled: z.boolean(),
   sending: z.boolean(),
   waiting: WaitingSchema.optional(),
-  /** Absent without extra instructions, and from older servers. */
   note: z.string().optional(),
   background: z.boolean(),
 });
@@ -98,12 +94,10 @@ export const HistoryOutcomeSchema = z.enum([
 export type HistoryOutcome = z.infer<typeof HistoryOutcomeSchema>;
 
 export const HistoryReasonSchema = z.enum([
-  // canceled
   "turn_started", "new_message", "turn_finished", "agent_missing", "archived",
   "provider_changed", "model_changed", "agent_busy", "permission",
   "account_changed", "api_route", "provider_off", "background_off", "unsupported_cli", "overload_off",
   "subagent",
-  // gave_up
   "attempts", "retries", "overload_retries",
 ]);
 
@@ -162,9 +156,7 @@ export const DiscoveredProviderSchema = z.object({
   id: z.string(),
   label: z.string(),
   cli: z.enum(USAGE_SOURCES),
-  /** False when the provider is turned off in Paseo itself, so it starts no agents. */
   paseoEnabled: z.boolean(),
-  /** Email the CLI signs in as; null for Antigravity or OpenCode, or when it cannot be read. */
   account: z.string().nullable(),
 });
 

@@ -29,7 +29,6 @@ type SendEnd =
   | { kind: "sent"; title: string | null; trigger?: "manual" }
   | { kind: "failed"; title: string | null; trigger?: "manual"; cause: unknown };
 
-/** Every stored change to a reservation: matching, writing, logging and history belong here. */
 export interface StoredReservations {
   list(): Promise<ResumeJob[]>;
   plan(planned: PlannedStop, kind: "limit" | "overload", origin: Origin, guard: AtWrite, title: string | null): Promise<ResumeJob | null>;
@@ -94,7 +93,6 @@ export function createStoredReservations(deps: {
       const stop: Stop = { ...planned, plan: schedule };
       const next = kind === "overload" ? replanOverload(current, stop, random) : replan(current, stop);
       if (!next) return { next: undefined, result: { ended: null, written: null } };
-      // A plan only ends the row it found.
       const ended = next.end && current ? { row: current, outcome: next.end } : null;
       if (ended) log(`${ended.outcome.outcome} ${stop.agentId}: ${ended.outcome.detail}`);
       const job = next.write;
@@ -107,10 +105,6 @@ export function createStoredReservations(deps: {
     return outcome.written;
   }
 
-  /**
-   * Whether a matching job was removed. One that changed meanwhile is left alone, and a sent record is only cleared;
-   * neither is recorded.
-   */
   async function retire(
     agentId: string,
     request: Exclude<Retire, { kind: "turnSent" }>,
@@ -136,17 +130,12 @@ export function createStoredReservations(deps: {
     }));
   }
 
-  /** Each agent's latest opened route until its save succeeds. A route whose session is no longer current changes nothing. */
   const unsavedRoutes = new Map<string, (row: ResumeJob) => ResumeJob | undefined>();
   async function saveRoute(agentId: string, route: (row: ResumeJob) => ResumeJob | undefined): Promise<void> {
     await transact(agentId, (row) => ({ next: row ? route(row) : undefined, result: undefined }));
     if (unsavedRoutes.get(agentId) === route) unsavedRoutes.delete(agentId);
   }
 
-  /**
-   * Saved with the agent's reservation in any state, while that session is current. A route that could not be saved is
-   * kept for `rerouteAgain` and for a claim given back before it.
-   */
   async function reroute(agentId: string, provider: string, opening: LaunchContext, current: AtWrite): Promise<void> {
     const route = (row: ResumeJob) => current() ? rerouted(row, provider, opening) : undefined;
     unsavedRoutes.set(agentId, route);
@@ -154,7 +143,6 @@ export function createStoredReservations(deps: {
   }
 
   let reroutingAgain = false;
-  /** Tries once more, never rejecting, to save the routes that failed to be; the first failure was reported. */
   async function rerouteAgain(): Promise<void> {
     if (reroutingAgain) return;
     reroutingAgain = true;
@@ -165,7 +153,6 @@ export function createStoredReservations(deps: {
     } finally { reroutingAgain = false; }
   }
 
-  /** Stale when the session was invalidated while the write was queued. */
   async function verifyHeld(checked: ResumeJob, facts: Remember, current: AtWrite): Promise<"kept" | "stale"> {
     if (!current()) return "stale";
     if (!verified(checked, facts)) return "kept";
@@ -179,7 +166,6 @@ export function createStoredReservations(deps: {
     return "kept";
   }
 
-  /** Stale when the observed session was invalidated. */
   async function postpone(checked: ResumeJob, hold: Hold, current: AtWrite): Promise<"postponed" | "stale"> {
     if (!current()) return "stale";
     return transact<"postponed" | "stale">(checked.agentId, (row) => {
@@ -192,8 +178,8 @@ export function createStoredReservations(deps: {
   }
 
   /**
-   * A lost claim answers `sending` for a row being sent and `changed` for any other. The note comes from the claimed
-   * row rather than the checked one: a note saved while the agent was being checked must go with it.
+   * The note comes from the claimed row rather than the checked one: a note saved while the agent was being checked
+   * must go with it.
    */
   async function claim(
     checked: ResumeJob,
@@ -210,10 +196,6 @@ export function createStoredReservations(deps: {
     });
   }
 
-  /**
-   * `restore` gives back the exact prior row, but for the route of a session really opened since, saved or not. A row
-   * that is no longer this send is left alone, while a sent or failed attempt still records its own result.
-   */
   async function finish(ticket: ClaimTicket, end: SendEnd): Promise<void> {
     const action: "restore" | "failed" | "sent" =
       end.kind === "restore" ? "restore" : end.kind === "failed" ? "failed" : "sent";

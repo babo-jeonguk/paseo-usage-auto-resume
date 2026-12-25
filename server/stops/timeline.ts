@@ -15,16 +15,12 @@ export interface TurnEvidence {
   /** Provider rows carry turn IDs, so only rows of the exact turn can be its evidence. */
   readonly identified: boolean;
   readonly notices: readonly string[];
-  /** The closing assistant text of this turn's final output, or empty when it is not final. */
   readonly closing: string;
 }
 
 export interface LiveTurnView extends TurnEvidence {
-  /** A newer turn or later prompt follows this turn in the tail. */
   readonly stale: boolean;
-  /** A nonblank provider row of the exact hooked turn is present in this tail. */
   readonly present: boolean;
-  /** A provider row precedes that first exact row, so the turn is not clipped at the tail boundary. */
   readonly preceded: boolean;
 }
 

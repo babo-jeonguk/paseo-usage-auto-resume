@@ -25,11 +25,6 @@ async function openedClaudeRoute(opening: Opening): Promise<string | undefined> 
   return url && routeFingerprint(url);
 }
 
-/**
- * The caller hands over its read of the configuration while that is in flight, and takes a rejection, of that read or
- * of any made here, for `UNREAD_ROUTE`. Undefined when there is no route to save: nothing was read for the session,
- * Claude opened on no base URL, or its CLI has no such route.
- */
 export async function readOpenedRoute(
   reading: Promise<Opening | undefined>,
   readSettings: () => Promise<Pick<ProviderSettings, "trustedGateways"> | null>,

@@ -53,8 +53,7 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
         }
       }
     } catch (error) {
-      // stderr and API bodies can contain credentials. Log neither. A closed daemon connection
-      // is not an unreadable account: the caller stops instead of treating it as unknown.
+      // stderr and API bodies can contain credentials. Log neither.
       throwIfConnectionClosed(error);
       return unknownCheck();
     }

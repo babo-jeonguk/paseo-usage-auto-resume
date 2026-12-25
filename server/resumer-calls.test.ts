@@ -7,8 +7,8 @@ import { routeFingerprint } from "./session/session-launch";
 import { ended, failed, NOW, PROMPTED, STOPPED, world, type Flow, type World } from "./test-flows";
 import { trustedGatewayIdentity } from "./accounts/trusted-gateway";
 
-// Every call a flow makes on Paseo, in one order with the settings, the stored rows and the account checks. A read
-// added, dropped or moved can let a continue go twice or to the wrong conversation, so each trace is compared whole.
+// A read added, dropped or moved can let a continue go twice or to the wrong conversation, so each trace is compared
+// whole.
 
 const LIMIT = "You've hit your usage limit. Try again in 2 hours.";
 const NO_RESET = "You've hit your usage limit.";
@@ -23,7 +23,6 @@ const job = (fields: Partial<ResumeJob> = {}): ResumeJob => ({
 const says = (text: string): AgentTimelineItem[] => [{ type: "user_message", text: "Go" }, { type: "assistant_message", text }];
 
 const ROUTE = routeFingerprint(GATEWAY);
-/** A due reservation on a trusted gateway: the longest way to a send, for the tick and Resume now alike. */
 const ON_GATEWAY: Given = {
   agents: { a1: { provider: "claude", model: "m" } }, providers: { claude: { env: { ANTHROPIC_BASE_URL: GATEWAY } } },
   settings: settings({ trustedGateways: { claude: { cli: "claude", urls: [GATEWAY] } } }),
@@ -40,7 +39,6 @@ const SEND = (id: string) => `send ${id} {"activeTurnBehavior":"steer"}`;
 
 test("a turn that stops at a limit is planned from these reads, in this order", async (t) => {
   const seen = ["rows", "agent a1", TAIL("a1")];
-  // Offered, then planned: the second CLI read belongs to the account check.
   const offered = ["agent a1", "settings", "config"];
   const last = [TAIL("a1"), "agent a1"];
   const swept = ["write a1", "settings", "write a1", "resume settings"];
@@ -158,7 +156,6 @@ test("a send cut by a closed connection goes out once and keeps its claim, for R
     if (on === "own ") await assert.rejects(run(), (error) => error === cut);
     else await run();
     assert.deepEqual(w.trace, UP_TO_SEND(on), `${on}: nothing after the send`);
-    // Connected again, the next tick does not send what may already have gone.
     w.now.send = () => undefined;
     await w.resumer.tick();
     assert.deepEqual(w.trace, [...UP_TO_SEND(on), "rows"], `${on}: nor by the next tick`);

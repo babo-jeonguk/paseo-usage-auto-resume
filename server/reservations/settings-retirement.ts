@@ -10,7 +10,6 @@ export function createSettingsRetirement(deps: {
   rows: Pick<StoredReservations, "list" | "retire">;
   readSettings: () => Promise<ProviderSettings | null>;
   overloadRetry: () => Promise<boolean | null>;
-  /** The connection there is by now; the sweep asks for it again before each agent. */
   currentPaseo: () => Paseo | null;
 }): { reconcileProviders(): Promise<void>; reconcileOverload(): Promise<void>; afterPlan(written: ResumeJob): Promise<void> } {
   const { rows, readSettings, overloadRetry, currentPaseo } = deps;
@@ -19,7 +18,6 @@ export function createSettingsRetirement(deps: {
     console.log(`[usage-auto-resume] ${message}`);
   }
 
-  // One reservation when an id is given; without one, whatever the agent has when the write happens.
   const only = (id?: string) => (id === undefined ? {} : { id });
 
   function retireProvider(job: ResumeJob, settings: ProviderSettings, id?: string): Promise<boolean> {
@@ -45,7 +43,6 @@ export function createSettingsRetirement(deps: {
     const jobs = await rows.list();
     for (const job of jobs) {
       if (job.state !== "pending" || isProviderOn(job.provider, settings)) continue;
-      // The row stored when the write happens decides: a replaced one goes too, one whose provider is on stays.
       await retireProvider(job, settings);
     }
     if (settings.resumeBackground || !currentPaseo()) return;

@@ -1,6 +1,5 @@
 export type SaveTarget = { kind: "switch"; label: string; on: boolean } | { kind: "named"; name: string } | { kind: "unknown" };
 
-/** A failed save as the user sees it. The raw error stays out of it; log that instead. */
 export interface SaveFailure {
   message: string;
   reload: boolean;

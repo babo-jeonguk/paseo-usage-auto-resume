@@ -16,7 +16,6 @@ const discover = (entries: Entry[], providers: Record<string, unknown>) => disco
 const jwt = (claims: Record<string, unknown>) => ["header", Buffer.from(JSON.stringify(claims)).toString("base64url"), "signature"].join(".");
 const profile = (email: string) => ({ "https://api.openai.com/profile": { email } });
 
-/** `text` is written as is. */
 async function homes(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "providers-"));
   t.after(() => rm(root, { recursive: true, force: true }));

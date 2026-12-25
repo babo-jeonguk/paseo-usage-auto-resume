@@ -11,15 +11,12 @@ const ROUTE_WAIT_MS = 2_000;
 /** Synchronous, so that it can be read at the point of use, inside a serialized mutation. */
 export type AtWrite = () => boolean;
 
-/** Kept over a restart. Any call can fail. */
 export interface RouteConflicts {
   list(): Promise<Array<{ agentId: string; provider: string }>>;
-  /** Saved only if `current` still holds when it is written. */
   mark(agentId: string, provider: string, current: AtWrite): Promise<void>;
   clear(agentId: string): Promise<void>;
 }
 
-/** Takes what a real opening read of its route, for what was saved of the session before it. */
 export type RouteOpened = (agentId: string, provider: string, launch: LaunchContext, current: AtWrite) => Promise<unknown>;
 
 type SavedRoute = { provider: string; launch?: LaunchContext };
@@ -35,57 +32,28 @@ export interface SessionRoute {
 }
 
 export interface AssessedRoute extends SessionRoute {
-  /**
-   * Whether the operation is current and nothing seen since leaves the route in doubt. A conflict
-   * revokes it at once, before any save, while the stop that revealed it may still be planned.
-   */
   holds: AtWrite;
 }
 
 export interface Observation {
   bindFirst(agent: PaseoAgent | null | undefined): void;
   route(provider: string, saved: SavedRoute | null | undefined): SessionRoute;
-  /**
-   * `cli` is null when the provider no longer names one. It counts for the session the operation began in, even for a
-   * stale operation, and never for a session opened since.
-   * Settles, never rejecting, once saving a conflict it revealed was attempted; `saveAgain` retries a failed save.
-   */
   stopped(provider: string, cli: UsageSource | null): Promise<void>;
-  /** Settles, never rejecting, once the saves of all `stopped` calls so far were attempted. */
   noted(): Promise<void>;
-  /**
-   * `route`, once what is still being read of the session is in or a bounded wait is over. Uncertain only for a
-   * `source` whose routes are verified.
-   */
   settledRoute(provider: string, saved: SavedRoute | null | undefined, source: UsageSource): Promise<AssessedRoute>;
   saw(provider: string): boolean;
-  /**
-   * Whether the agent's session has not been opened, refreshed, closed or forgotten since the
-   * observation began. Only this lets an operation write or send; its evidence outlives it.
-   */
   current: AtWrite;
-  /** Whether the observation is still current and `agent` shows no other runtime session ID than the observed one. */
   against(agent: PaseoAgent | null | undefined): AtWrite;
-  /** Null when the read may not authorize the operation. The guard is to be read again inside the mutation. */
   admit(provider: string, read: AgentRead, unreadable: "allow" | "deny"): AtWrite | null;
   beforeEarlyResult(provider: string, read: () => Promise<AgentRead>): Promise<boolean>;
 }
 
 export interface SessionFreshness {
-  /**
-   * Counts at once, only for an interactive session that is not a subagent's. A refresh keeps what the running session
-   * opened on and only compares its `route` and `cli` with that. If either rejects, both are unknown, a conflict for a
-   * refresh. Settles, never rejecting, once saving what they changed was attempted. A failed save is retried.
-   */
   opened(request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; labels?: PluginSessionOpenRequest["labels"] | null }, route?: Promise<string | undefined>, cli?: Promise<UsageSource | undefined>): Promise<void>;
-  /** Whether what was saved before this start still counts: not once the agent was really opened or forgotten here. */
   awaitsSaved(agentId: string): boolean;
-  /** Counts only for a session not seen opening here. */
   recalled(saved: SavedRoute & { agentId: string; cli?: UsageSource }): void;
   closed(agentId: string): void;
-  /** Invalidates in-flight session observations and drops the captured launch for a fresh start; settles once saving that was attempted. */
   forgotten(agentId: string): Promise<void>;
-  /** Never rejects. */
   saveAgain(): Promise<void>;
   begin(agentId: string): Observation;
 }
@@ -94,19 +62,13 @@ export function eligibleFor(agent: PaseoAgent | null | undefined, provider: stri
   return !!agent && !agent.archivedAt && agent.provider === provider;
 }
 
-/**
- * Replaced only by a real opening or a forget. An operation or a reading keeps the one it began in, so what it learns
- * late never changes a newer session.
- */
 interface Session {
   state: SessionState;
-  /** Settles, never rejecting, once every reading so far is in `state`. */
   reading: Promise<unknown>;
 }
 
 interface Agent {
   session: Session;
-  /** Advanced by every open, refresh, close and forget, which end the operations begun before. */
   version: number;
 }
 
@@ -124,7 +86,6 @@ const runtimeSessionId = (agent: PaseoAgent | null | undefined): string | null =
 export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?: RouteOpened): SessionFreshness {
   /** Launches hold automation token values, which stay in this map and are never saved or logged. */
   const agents = new Map<string, Agent>();
-  // Without a file there is nothing to restore.
   const newSession = (): Session => ({ state: { ...unknownSession, restored: !conflicts }, reading: Promise.resolve() });
   const agentOf = (agentId: string): Agent => {
     const known = agents.get(agentId);
@@ -134,7 +95,6 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
     return agent;
   };
 
-  // A failure lasts until its file is mended, so each is reported once.
   const reported = new Set<string>();
   const report = (problem: string, error: unknown) => {
     const text = `${problem}: ${String(error)}`;
@@ -157,7 +117,6 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
     unsaved.set(agentId, change);
     await store(agentId, change);
   };
-  /** A write still queued when a newer session begins changes nothing. */
   const run = async (agentId: string, effect: SessionEffect, current: AtWrite): Promise<void> => {
     if (effect.kind === "saveRoute") {
       await routeOpened?.(agentId, effect.provider, effect.launch, current).catch((error) => report("could not save a session's route", error));
@@ -165,7 +124,6 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
       await save(agentId, () => effect.kind === "clearConflict" ? conflicts.clear(agentId) : conflicts.mark(agentId, effect.provider, current));
     }
   };
-  /** Only the agent's current session saves what changed. Settles, never rejecting, once those saves were attempted. */
   const apply = (agentId: string, session: Session, event: SessionEvent): Promise<unknown> => {
     const { state, effects } = transition(session.state, event);
     session.state = state;
@@ -178,7 +136,6 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
     return { session, saves: apply(agentId, session, event) };
   };
 
-  /** The agents with a conflict saved before this start; null until they could be read. */
   let saved: ReadonlySet<string> | null = null;
   let loading: Promise<void> | null = null;
   const restore = async (agentId: string, session: Session): Promise<void> => {
@@ -195,7 +152,6 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
 
   return {
     async opened(request, route, cli) {
-      // A subagent's session belongs to its parent; nothing here is resumed on its own.
       if (request.purpose !== "interactive" || isSubagent(request)) return;
       const { agentId, provider } = request;
       const agent = agentOf(agentId);
@@ -238,7 +194,6 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
     begin(agentId) {
       const agent = agentOf(agentId);
       const { session, version } = agent;
-      /** Undefined until the first agent read binds it; null when that read had no ID. */
       let sessionId: string | null | undefined = undefined;
       let saves: Promise<unknown> = Promise.resolve();
       const current: AtWrite = () => agent.version === version;

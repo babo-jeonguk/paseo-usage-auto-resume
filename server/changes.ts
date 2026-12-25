@@ -1,4 +1,3 @@
-/** Notified by every successful write to the job or history store; the client then refetches through the existing RPCs. */
 export function createChangeFeed() {
   let revision = 0;
   const listeners = new Set<(revision: number) => void>();

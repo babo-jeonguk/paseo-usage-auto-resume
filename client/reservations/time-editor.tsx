@@ -50,12 +50,10 @@ export function TimeEditor(props: {
   job: ScheduledJob;
   now: number;
   compact: boolean;
-  /** Composer popovers can be narrower than the screen's compact list rows. */
   stackDays?: boolean;
   theme: Theme;
   time: TimeDraft;
   onChange(entry: TimeEntry): void;
-  /** Saving is off, as while the reservation could not be refreshed; the typed time stays. */
   locked?: boolean;
   onSave(dueAt: string): void;
   onCancel(): void;
@@ -71,10 +69,8 @@ export function TimeEditor(props: {
     const result = field.save();
     if (result.kind === "close") props.onCancel();
     else if (result.kind === "move") props.onSave(result.dueAt);
-    // An enabled field that stays means the time fell out of range since it was drawn; draw it again to say why.
     else if (!blocked) redraw();
   };
-  // A third day (a weekly reset) does not fit beside the field and buttons on a phone.
   const daysBelow = props.stackDays || (props.compact && choices.length > 2);
 
   const days = (

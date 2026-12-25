@@ -13,9 +13,7 @@ const TICK_MS = 30_000;
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(providerSettings);
   const promptSettings = server.registerSettings(resumeSettings);
-  // The tick reads these on every send; the same failure is reported once, not every time.
   let resumeError: string | null = null;
-  // Every write to a store pushes a revision, so open screens and composer pills refetch at once.
   const changes = createChangeFeed();
   const changeSubscriptions = createChangeSubscriptions(changes);
   const notifyChange = () => changes.notify();
@@ -45,7 +43,6 @@ export default function contribute(server: PluginServerContext) {
   const report = (error: unknown) => console.error("[usage-auto-resume] hook failed", String(error));
   void resumer.recover();
 
-  // Turning background resumption on can reveal stops earlier scans skipped, so it rescans.
   let resumeBackground = false;
   const onProviderSettings = (current: Awaited<ReturnType<typeof settings.read>>) => {
     resumer.providerSettingsChanged(current.status === "ready" ? current.values : null);

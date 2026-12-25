@@ -1,8 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { historyQueryKey, jobsQueryKey } from "../common/query-keys";
 
-// Both entry points edit the same queue: wake the composer directory after a mutation rather than waiting for its next
-// poll. Each installation owns a listener.
 const listeners = new Set<() => void>();
 
 export type OpenSurface = "list" | "controls";

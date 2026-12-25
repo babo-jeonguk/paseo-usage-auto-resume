@@ -76,7 +76,6 @@ test("a turned-off check or a continue being sent does not add a misleading chec
 });
 
 test("the header names the earliest check and continue whatever order the list arrives in", () => {
-  // A surface that moved one reservation can hand over a list that is no longer sorted by time.
   const at = (hours: number, minutes: number) => new Date(2026, 9, 6, hours, minutes).toISOString();
   assert.deepEqual(summaryLabels([job({ dueAt: at(21, 0) }), job({ dueAt: at(20, 0) })]), {
     title: "2 agents will continue", detail: "Next at 20:00",

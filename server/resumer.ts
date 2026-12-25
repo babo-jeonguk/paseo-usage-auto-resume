@@ -32,12 +32,10 @@ const SCAN_WINDOW_MS = 12 * 3_600_000;
 
 type SeenStop = LiveStopOpportunity["stop"];
 
-/** `baseline` is the message time the agent was listed with, before any other read. */
 type StopOrigin =
   | { kind: "live"; offer: LiveStopOpportunity }
   | { kind: "scan"; session: Observation; baseline: string | null };
 
-/** A live offer's permit, or the scan's own admission, which saw no turn. */
 type Admitted = LivePermit | (Pick<LivePermit, "guard" | "baseline" | "confirmed"> & { readonly seen: null });
 
 const itemsOf = (entries: readonly AgentTimelineEntry[]): AgentTimelineItem[] => entries.map((entry) => entry.item);
@@ -62,9 +60,7 @@ export function createResumer(options: {
   history?: HistoryStore;
   now?: () => Date;
   random?: () => number;
-  /** Null means unreadable settings. */
   readSettings?: () => Promise<ProviderSettings | null>;
-  /** Null means unreadable settings. */
   readResumeSettings?: () => Promise<ResumeSettings | null>;
   readSubscription?: SubscriptionReader;
   readCodexConfig?: CodexConfigReader;
@@ -89,7 +85,6 @@ export function createResumer(options: {
   const readSubscription: SubscriptionReader = async (request) => {
     try { return await readAccount(request); }
     catch (error) {
-      // An unreadable account is that check's fallback; a closed connection says nothing about it.
       throwIfConnectionClosed(error);
       return unknownCheck();
     }
@@ -110,8 +105,7 @@ export function createResumer(options: {
 
   /**
    * Only the fields read here, so the request type can grow across Paseo versions. It has only the session's own
-   * variables, so the route a Claude or Codex session gets from its provider is read as it opens. The session counts as
-   * opened at once; the promise settles once that is read and saving what it changed was attempted.
+   * variables, so the route a Claude or Codex session gets from its provider is read as it opens.
    */
   function rememberSession(
     request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; cwd?: string; labels?: PluginSessionOpenRequest["labels"] | null },
@@ -132,7 +126,6 @@ export function createResumer(options: {
     return sessions.opened(request, readOpenedRoute(reading, readSettings, options.readCodexConfig).catch(() => UNREAD_ROUTE), reading.then((read) => read?.cli, () => undefined));
   }
 
-  /** The CLI behind a provider, null when it names no supported one, or undefined, unread, when it is turned off. */
   async function resumableSource(paseo: Paseo, provider: string, settings: ProviderSettings): Promise<UsageSource | null | undefined> {
     if (!isProviderOn(provider, settings)) return undefined;
     return cliFor((await paseo.configuration()).config, provider);
@@ -153,9 +146,8 @@ export function createResumer(options: {
   }
 
   /**
-   * A stop belongs to the provider it happened on, so one of a provider the agent has left changes nothing. The account
-   * check takes seconds, so the agent is read again just before either write (the plan, or the cleanup for API
-   * billing), which an agent archived, deleted or switched meanwhile does not get.
+   * The account check takes seconds, so the agent is read again just before either write (the plan, or the cleanup for
+   * API billing), which an agent archived, deleted or switched meanwhile does not get.
    */
   async function schedule(
     paseo: Paseo,
@@ -167,22 +159,16 @@ export function createResumer(options: {
     const { resetAt: stated, at: observedAt, overload } = seen;
     const observation = origin.kind === "live" ? origin.offer.session : origin.session;
     observation.bindFirst(agent);
-    // Only a parent agent's stops are resumed; a subagent's reservation is never planned.
     if (isSubagent(agent) || agent.provider !== seen.provider) return;
     if (overload && !(await overloadRetry())) return;
     // A stop right after a restart waits for what was saved about its session.
     await ready();
     const previous = (await rows.list()).find((job) => job.agentId === agent.id);
-    // A missed stop is planned unless a reservation is still waiting or being sent; after a sent
-    // continue it counts as one more.
-    // A pending row of a provider the agent has left does not wait: `replan` replaces it.
     if (origin.kind === "scan" && scanWaits(previous, seen.provider)) return;
-    // The session may have closed or been replaced while the stop was being observed; never read
-    // credentials for a route that no longer matches this observation. A live turn's proven finish
-    // is still settled by the turn itself.
+    // The session may have closed or been replaced while the stop was being observed; never read credentials for a
+    // route that no longer matches this observation.
     if (!observation.against(agent)()) return;
-    // A live stop's CLI was noted as it was read. A scan reads the CLI only as it is now, so it
-    // counts once the stop is known to be missed.
+    // A scan reads the CLI only as it is now, so it counts once the stop is known to be missed.
     if (origin.kind === "scan") await observation.stopped(seen.provider, source);
     const session = await observation.settledRoute(seen.provider, previous, source);
     if (!observation.against(agent)()) return;
@@ -205,9 +191,7 @@ export function createResumer(options: {
       return;
     }
     if (check.auth === "api") {
-      // Only this provider's reservation still waiting is canceled; a continue already sent was
-      // reported. The session stays open, so its capture stays too: its next stop must find the
-      // same route. A turn event acts only on the row it saw for both its pending row and sent record.
+      // The session stays open, so its capture stays too: its next stop must find the same route.
       const admitted = await admitStop(paseo, agent, source, seen, origin, observation);
       if (!admitted) return;
       const request: Exclude<Retire, { kind: "turnSent" }> = admitted.seen
@@ -229,9 +213,7 @@ export function createResumer(options: {
     const { launch } = observation.route(seen.provider, previous);
     // A verified gateway is the one the session opened on.
     const gatewayUrl = bound && onGateway(check) && check.identity ? routeUrl(launch?.route) : undefined;
-    // Decided as the row is written, since trust can still change while that waits. Trust that changed since the check
-    // leaves only a stop on a gateway known to be still trusted, without the usage read before the change; its delivery
-    // reads usage again.
+    // Decided as the row is written, since trust can still change while that waits.
     const plan = (): Plan | null => {
       const allowed = read.use(check, { cli: source, gatewayUrl });
       if (allowed === "none") return null;
@@ -253,7 +235,6 @@ export function createResumer(options: {
     if (written) await settingsRetirement.afterPlan(written);
   }
 
-  /** Final admission just before a write: the live offer's permit, or one scan agent read. */
   async function admitStop(
     paseo: Paseo,
     agent: PaseoAgent,
@@ -274,8 +255,7 @@ export function createResumer(options: {
     if (!settings) return;
     const source = await resumableSource(paseo, offer.agent.provider, settings);
     if (source === undefined) return;
-    // Noted before anything else is read, so a send in progress sees at once a stop that contradicts
-    // its route. A provider that names no supported CLI can contradict it too, though nothing is planned.
+    // Noted before anything else is read, so a send in progress sees at once a stop that contradicts its route.
     if (offer.agent.provider === offer.stop.provider) void offer.session.stopped(offer.stop.provider, source);
     if (!source) return;
     await schedule(paseo, offer.agent, source, offer.stop, { kind: "live", offer });
@@ -286,10 +266,7 @@ export function createResumer(options: {
     return rows.retire(agentId, { kind: "newer", seen: row, marker }, NEW_MESSAGE);
   }
 
-  /**
-   * Finds limit stops whose `turn_ended` this plugin never saw. A closed agent's timeline is not read: that would load
-   * the agent again on Paseo 0.18 and earlier.
-   */
+  /** A closed agent's timeline is not read: that would load the agent again on Paseo 0.18 and earlier. */
   async function scan(paseo: Paseo): Promise<void> {
     const settings = await readSettings();
     if (!settings) return;
@@ -393,10 +370,6 @@ export function createResumer(options: {
     });
   }
 
-  /**
-   * Hands each job's evidence to its session, so it outlives the job in one that stays open. Resolves with the sends
-   * that first read found cut off.
-   */
   const recall = untilDone(async () => {
     const jobs = await rows.list();
     for (const job of jobs) sessions.recalled(job);
@@ -406,8 +379,8 @@ export function createResumer(options: {
   const dropFailed = (error: unknown) => console.error("[usage-auto-resume] could not drop interrupted continues", String(error));
   /**
    * Drops the continues cut off by the last stop, which may already have been delivered. Nothing is claimed before it,
-   * so every send that first read found is a cut-off one. Rejects while the jobs cannot be read. Scans need it too: a
-   * send still stored as `sending` would hide a missed stop.
+   * so every send that first read found is a cut-off one. Scans need it too: a send still stored as `sending` would
+   * hide a missed stop.
    */
   const ready = untilDone(async () => {
     for (const job of await recall()) {
@@ -415,7 +388,6 @@ export function createResumer(options: {
     }
   });
 
-  /** `ready` for a start or a hook, which goes on without it: whatever needs it tries again. */
   const recover = (): Promise<void> => ready().catch(dropFailed);
 
   return {

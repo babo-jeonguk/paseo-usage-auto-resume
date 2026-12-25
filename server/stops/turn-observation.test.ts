@@ -36,7 +36,6 @@ const agent = (fields: Record<string, unknown> = {}): PaseoAgent => ({
   id: "a1", provider: "claude", title: null, status: "idle", archivedAt: null, lastUserMessageAt: T1, activeTurn: null,
   pendingPermissions: [], attentionReason: null, labels: {}, ...fields,
 }) as unknown as PaseoAgent;
-/** A prompt and a closing message; with a turn ID, both rows and an earlier one carry theirs. */
 const tail = (text: string, turnId?: string): Rows => [
   ...(turnId ? [{ item: { type: "assistant_message", text: "Earlier" } as AgentTimelineItem, turnId: "turn-0" }] : []),
   { item: { type: "user_message", text: "Go" } as AgentTimelineItem, ...(turnId ? { turnId } : {}) },
@@ -51,11 +50,9 @@ const notification: Rows = [
 ];
 
 interface World {
-  /** One entry per agent read; the last one repeats. */
   agents?: PaseoScript["agent"];
   tails?: Array<Step<Rows>>;
   labs?: Step<boolean | null>;
-  /** Runs when the provider settings are read, to fail that read. */
   cli?: () => Promise<never>;
   consider?: (offer: LiveStopOpportunity) => Promise<void>;
 }
@@ -126,7 +123,6 @@ test("an unreadable agent is read once more; a missing one, or one without a mes
   await found.ended();
   assert.deepEqual(found.trace, ["agent", ...FIRST, "tail", "agent"]);
 
-  // Both failed, so the read after the tail supplies the message the plan starts from.
   const late = await world(t, null, { agents: [UNREADABLE, UNREADABLE, agent({ lastUserMessageAt: T2 })], tails: [tail(LIMIT)] });
   await late.ended();
   assert.deepEqual([late.permits[0]!.baseline, late.permits[0]!.seen], [T2, { row: null, initialMarker: T2 }]);
@@ -203,7 +199,6 @@ test("a stop whose turn becomes known only later is judged once more by that tur
   const same = await run(tail(LATER_LIMIT, "turn-1"));
   assert.deepEqual(same.permits[0]!.confirmed, { resetAt: LATER_RESET });
   assert.deepEqual(same.trace, [...FIRST, "tail", "labs", "agent"], "Labs is read before the last agent read");
-  // The first notice was another turn's: its reset is gone, not kept.
   const none = await run(tail("You've hit your usage limit", "turn-1"));
   assert.deepEqual(none.permits[0]!.confirmed, { resetAt: null });
   const overload = await run(tail(OVERLOAD, "turn-1"), { labs: true }, OVERLOAD);
@@ -219,7 +214,6 @@ test("a stop whose turn becomes known only later is judged once more by that tur
   ] as Array<[Rows, World, string]>) assert.equal((await run(final, script, first)).permits[0], null);
 });
 
-/** A turn's own warning row beside its closing message. */
 const warned = (rows: Rows, message: string, turnId?: string): Rows => [
   ...rows, { item: { type: "notification", level: "warning", message } as unknown as AgentTimelineItem, ...(turnId ? { turnId } : {}) },
 ];
@@ -247,7 +241,6 @@ test("a late judgment reads its overload facts before the last agent read, whate
   const foreign: Rows = [{ item: { type: "assistant_message", text: "Earlier" } as AgentTimelineItem, turnId: "turn-0" }];
   const newer: Rows = [...tail(LIMIT, "turn-1"), ...tail("More", "turn-2").slice(1)];
   const busy = agent({ activeTurn: { turnId: "turn-2" } });
-  // An admitted stop knows its CLI already; one never admitted looks it up.
   for (const [name, final, last, asked, reads] of [
     ["the same limit", tail(LIMIT, "turn-1"), agent(), true, ["tail", "labs", "agent"]],
     ["another turn runs", tail(LIMIT, "turn-1"), busy, true, ["tail", "labs", "agent"]],
@@ -280,7 +273,6 @@ test("overload facts that cannot be read leave the finish Labs off would see, fi
   await late.ended();
   assert.deepEqual(late.trace, [...FIRST, "tail", "labs", "cli", "agent", "jobs", "history"]);
   assert.deepEqual([await late.row(), late.said.includes(said)], [null, false]);
-  // The switch itself failing late is no verdict at all: the turn end fails before the last agent read.
   const failing = await world(t, job(), { labs: broken, tails: [tail(LIMIT), tail("All done.", "turn-1")] });
   await assert.rejects(failing.ended(), /settings are busy/);
   assert.deepEqual(failing.trace, [...FIRST, "tail", "labs"]);
@@ -335,7 +327,6 @@ test("a turn proven ordinary late ends its own reservation once, whatever became
     const sent = await run(job({ state: "sent" }), done);
     assert.equal(await sent.row(), null);
     assert.deepEqual(await sent.results(), []);
-    // Neither a claim, a replacement, an unproven finish nor an agent that cannot be confirmed.
     assert.equal((await (await run(job({ state: "sending" }), done)).row())!.state, "sending");
     const replaced = await run(job(), done, agent(), async (w) => { await w.store.update("a1", () => job({ id: "B" })); });
     assert.equal((await replaced.row())!.id, "B");
@@ -361,7 +352,6 @@ test("a declined stop is read once more only when that could settle its reservat
   assert.equal(await tailReads(job({ state: "sending" }), tail(LIMIT)), 1);
   assert.equal(await tailReads(job(), tail(LIMIT, "turn-1")), 1);
   assert.equal(await tailReads(job(), tail("x"), { kind: "failed", error: { message: LIMIT } }), 1);
-  // A stop that is never offered is treated the same: a subagent's, and an overload the pending row outranks.
   const sub = await world(t, job(), { tails: [tail(LIMIT), tail("All done.", "turn-1")] });
   await sub.ended(completed, { parentAgentId: "p1" });
   assert.deepEqual([sub.offers.length, await sub.row()], [0, null]);
@@ -400,7 +390,6 @@ test("a retirement that found nothing is tried again only for a later message", 
   const run = async (lastMarker: string) => {
     const w = await world(t, job(), {
       agents: [
-        // A continue holds the row while the first retirement is tried, and gives it back.
         async () => { await w.store.update("a1", () => job({ state: "sending", claimId: "c" })); return agent({ lastUserMessageAt: T2 }); },
         agent({ lastUserMessageAt: T2 }),
         agent({ lastUserMessageAt: lastMarker }),

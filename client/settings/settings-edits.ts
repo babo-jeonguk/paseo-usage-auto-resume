@@ -6,10 +6,7 @@ import { promptToSave } from "./settings-values";
 
 export const OVERLOAD_RETRY_LABEL = "Retry after a provider overload";
 
-/**
- * The failure key of a provider's trusted gateways on one CLI, so an ID reused for another CLI does
- * not show it. Paseo provider IDs cannot contain a colon.
- */
+/** Paseo provider IDs cannot contain a colon. */
 export const gatewaysKey = (providerId: string, cli: TrustedGatewayCli): string => `gateways:${cli}:${providerId}`;
 
 type Providers = SettingsState<typeof ProviderSettingsSchema>;
@@ -24,7 +21,6 @@ type Effects = {
 type Feedback = {
   failureFor(key: string): SaveFailure | null;
   reloadFailure(): Promise<void>;
-  /** Reloads an unreadable document directly, without touching a save's failure. */
   retryRead(): Promise<void>;
 };
 type PReady = {
@@ -47,13 +43,11 @@ export type ProviderEdits = Bind<Providers, PReady>;
 export type ResumeEdits = Bind<Resume, RReady>;
 type Bound<T> = {
   edits: T;
-  /** Runs after every commit. */
   afterCommit(): void;
 };
 type Doc<S, V> = {
   subscribe(listener: Repaint): () => void;
   snapshot(): number;
-  /** Pure: bind to the current render's settings; intents use that render's values and revision. */
   bind(settings: S, effects: Effects): Bound<V>;
 };
 
@@ -149,14 +143,12 @@ function bindProviders(state: State, settings: Providers, effects: Effects): Bou
       ...feedback,
       status: "ready",
       provider: async (provider, on) => {
-        // The switch shows the saved value, so a failed save leaves it as it was and cancels nothing.
         const saved = await state.run(provider.id, { kind: "switch", label: provider.label, on }, () =>
           settings.save(switchProvider(values, provider.id, on), revision));
         if (saved) effects.success(`${provider.label} turned ${on ? "on" : "off"}`);
         return saved;
       },
       background: async (on) => {
-        // Its own key, so a provider's failure never shows under this card.
         const saved = await state.run("background", { kind: "switch", label: "Resume background agents", on }, () =>
           settings.save({ ...values, resumeBackground: on }, revision));
         if (saved) effects.success(`Background agents turned ${on ? "on" : "off"}`);

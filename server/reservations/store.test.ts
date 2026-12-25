@@ -66,7 +66,6 @@ test("a saved field this version cannot read is dropped or mapped alone, and rea
   await writeFile(path, text);
   const rows = await createJobStore(path).list();
   assert.equal(Object.hasOwn(rows[0]!, "addedLater"), false);
-  // A dropped field may stay as a key without a value, which the file never shows.
   assert.deepEqual(JSON.parse(JSON.stringify(rows)), [
     { ...row("a1"), id: "r1", waiting: "usage", note: "x".repeat(2000) },
     { ...row("a2"), id: "r2" },

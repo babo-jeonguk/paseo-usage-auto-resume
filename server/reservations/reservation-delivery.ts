@@ -90,10 +90,7 @@ export function createReservationDelivery(deps: {
     catch { trust.observe(null); return null; }
   };
   const overloadRetry = async () => (await readResumeSettings())?.overloadRetry ?? null;
-  /**
-   * What to save of a check. The session goes with the account: after a token rotation, a restart only has the new
-   * token.
-   */
+  /** The session goes with the account: after a token rotation, a restart only has the new token. */
   const verifiedFacts = (job: ResumeJob, check: SubscriptionCheck, session: AssessedRoute) =>
     check.identity && !unprovenGateway(job, check) && session.holds() ? { identity: check.identity, launch: session.launch } : {};
 
@@ -139,7 +136,6 @@ export function createReservationDelivery(deps: {
         const removed = await rows.retire(job.agentId, { kind: "checkedSkip", checked: job }, { outcome: "skipped", detail: "turned off in Auto Resume" });
         return removed ? { result: "skipped" } : stale();
       }
-      // agentGate returned null, which it only does for an agent it found.
       return agent!;
     };
 
@@ -167,21 +163,16 @@ export function createReservationDelivery(deps: {
       gatewayContext: { for: "delivery", identity: job.identity, holds: () => first.unchanged() && session.holds() },
     });
     if (!observation.current()) return stale();
-    // An attempt that may no longer send leaves its row, unless its gateway's trust is known to be gone and the row
-    // unchanged.
     const withdraw = async (title: string | null): Promise<AutoResult> => {
       if (!job.gatewayUrl || !(await readSettingsOrUnreadable())) return stale();
       // Asked of the latest settings again inside the write, so trust given back by then keeps the row.
       const removed = () => trust.removedNow(job);
       return removed() ? cancel({ ...API_ROUTE, title }, () => observation.current() && removed()) : stale();
     };
-    // Cancels for what a check found, unless trust changed before the write: only its removal counts then.
     const cancelChecked = async (outcome: Cancellation, trustHolds: AtWrite): Promise<AutoResult> => {
       const answer = await cancel(outcome, () => observation.current() && trustHolds());
       return answer.result === "changed" ? withdraw(outcome.title ?? null) : answer;
     };
-    // What the check says of a gateway, or of leaving one, counts only with the trust it began with.
-    // A changed CLI is decided without it.
     const checkHolds = () => !!check.cliChanged || first.use(check, job) === "current";
     const usage = decideUsage(job, mode, at, check, first);
     if ((usage.kind !== "go" || !checkHolds()) && !(await earlySessionValid())) return stale();
@@ -224,8 +215,7 @@ export function createReservationDelivery(deps: {
     if (onGateway(check)) {
       const latest = await readSubscription({ paseo, agent: rechecked, source, at, session, mode: "identity", trustedGateways: latestRead.settings.trustedGateways });
       if (!observation.current()) return stale();
-      // That check takes seconds too, so what it found is decided with the trust there is now. Trust that changed
-      // without losing this gateway, even back again, leaves the reservation for the next attempt.
+      // That check takes seconds too, so what it found is decided with the trust there is now.
       const confirmed = await providerGate(latestTitle);
       if ("result" in confirmed) return confirmed;
       if (!latestRead.unchanged() && !confirmed.removedAtRead(job)) return withdraw(latestTitle);
@@ -238,7 +228,6 @@ export function createReservationDelivery(deps: {
       }
       if (latest.identity !== job.identity) return manual ? { result: "unverified", waiting: "auth" } : { result: "postponed" };
     }
-    // The one permission to send, asked inside the claim's write and again right before the send.
     const sameSession = observation.against(latestAgent);
     const authorized = () => sameSession() && session.holds() && latestRead.use(check) === "current";
     // Claim before sending so a crash mid-send, or a tick and Resume now at once, never delivers
@@ -256,7 +245,6 @@ export function createReservationDelivery(deps: {
     // could not settle what is trusted allows nothing, even if no change to this provider was seen.
     const trustSettled = !onGateway(check) || !!(await readSettingsOrUnreadable());
     if (!trustSettled || !authorized()) {
-      // Gives the row back, and only while it is still this claim, never a newer or replaced one.
       await rows.finish(ticket, { kind: "restore" });
       return withdraw(latestTitle);
     }

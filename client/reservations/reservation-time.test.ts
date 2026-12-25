@@ -32,7 +32,6 @@ test("a new time before the reset or over a week out is explained before it is s
   );
   assert.equal(rescheduleProblem(job({}), new Date(2026, 9, 13, 18, 2).toISOString(), now), "Pick a time within 7 days.");
   assert.equal(rescheduleProblem(job({}), new Date(2026, 9, 13, 18, 1).toISOString(), now), null);
-  // A reset with seconds: the first whole minute after it is the earliest a user can type.
   const seconds = job({ resetAt: new Date(2026, 9, 6, 18, 51, 27).toISOString() });
   assert.equal(
     rescheduleProblem(seconds, new Date(2026, 9, 6, 18, 53).toISOString(), now),

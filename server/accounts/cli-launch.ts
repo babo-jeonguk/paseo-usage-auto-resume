@@ -7,20 +7,14 @@ import type { Readable, Writable } from "node:stream";
 export interface CliLaunch {
   file: string;
   args: string[];
-  /** Set for cmd.exe, whose command line is already quoted. */
   windowsVerbatimArguments?: boolean;
 }
 
 export interface CliOptions {
-  /** A relative command path is resolved from here. */
   cwd: string;
   env: NodeJS.ProcessEnv;
 }
 
-/**
- * On Windows a status server is given this long to exit after its input closes, so its shim tree
- * winds down as a whole before anything is ended by force.
- */
 const CLI_STOP_GRACE_MS = 2_000;
 
 const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
@@ -53,7 +47,6 @@ function resolveWindows(command: string, options: CliOptions, exists: (path: str
   return null;
 }
 
-/** A `.cmd`/`.bat` launcher whose path or arguments cmd.exe would reinterpret, so it is not started. */
 export class UnsafeShimError extends Error {
   constructor() { super("The CLI path cannot be passed to cmd.exe safely"); }
 }
@@ -98,15 +91,10 @@ type BoundedCli = CliOptions & { timeoutMs: number; maxBytes: number };
 interface CliRun<T> {
   timedOut: string;
   tooLarge: string;
-  /** It runs until its input closes, so every end closes that and stops it; otherwise only a failure does. */
   serves: boolean;
   drive(child: StartedCli, end: (result: T) => void, fail: (error: unknown) => void): (chunk: string) => void;
 }
 
-/**
- * The first end counts, whether a result, a failure or a limit, and a CLI that has to be stopped is stopped before the
- * caller hears.
- */
 function superviseCli<T>(command: string, args: string[], options: BoundedCli, run: CliRun<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     const child = spawnCli(command, args, options);
@@ -144,10 +132,6 @@ export function runCli(command: string, args: string[], options: BoundedCli): Pr
   });
 }
 
-/**
- * Sends `first`, then hands each JSON object the CLI writes to `onFrame`, until that returns a result or throws. The
- * CLI is stopped before the call ends either way.
- */
 export function talkToCli<T extends object>(
   command: string, args: string[], options: BoundedCli,
   first: unknown,

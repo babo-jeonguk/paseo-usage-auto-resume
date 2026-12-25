@@ -107,8 +107,6 @@ const CLOCK_TIME = /(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b(?:\s*\(([^)]+)\))?/i;
 const STATED_ISO_INSTANT = new RegExp("^" + ISO_INSTANT.source, "i");
 const STATED_CLOCK_TIME = new RegExp("^" + CLOCK_TIME.source, "i");
 const STATED_DATE = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*|\s+)\d{4}(?:\s+\d{1,2}:\d{2}(?:\s*[ap]m)?)?\b/i;
-// What every renewal rule reads as a cue. Each rule adds its own prepositions, boundaries and colon
-// handling; `retry` counts only before a duration or in a structured error.
 const RENEWAL_CUE_SOURCE = "(?:resets?|renews?|try again|available again)";
 const CLOCK_RESET = new RegExp(`${RENEWAL_CUE_SOURCE}(?:\\s+(?:at|after|until))?\\s+` + CLOCK_TIME.source, "i");
 const RENEWAL_CUE = new RegExp(`\\b(${RENEWAL_CUE_SOURCE}|retry)\\b(?:\\s*:\\s*|\\s+)`, "gi");

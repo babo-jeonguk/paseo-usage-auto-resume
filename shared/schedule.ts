@@ -6,7 +6,6 @@ export const MAX_AHEAD_MS = 7 * 24 * 3_600_000 + 3_600_000;
 export const RETRY_DELAYS_MS = [15, 30, 60].map((minutes) => minutes * 60_000);
 export const MAX_ATTEMPTS = 24;
 
-/** A typed time has no seconds, so this is the earliest one a user can enter at or after `time`. */
 export function wholeMinuteAtOrAfter(time: number): number {
   return Math.ceil(time / 60_000) * 60_000;
 }

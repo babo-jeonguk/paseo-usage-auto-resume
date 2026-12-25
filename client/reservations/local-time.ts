@@ -5,7 +5,6 @@ export function clockLabel(iso: string): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-/** Rounded up, so it is never less than the real wait; null once it is due. */
 function timeLeft(iso: string, now: number): { days: number; hours: number; minutes: number } | null {
   const total = Math.ceil((Date.parse(iso) - now) / 60_000);
   if (total <= 0) return null;

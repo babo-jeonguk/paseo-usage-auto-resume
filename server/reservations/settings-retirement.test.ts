@@ -24,7 +24,6 @@ async function fixture(t: TestContext, jobs: ResumeJob[], given: {
   settings?: () => ProviderSettings | null;
   labs?: boolean | null;
   agent?: (agentId: string) => PaseoAgent | AgentRead | null;
-  /** Runs after the rows were listed, as a concurrent change would. */
   afterList?: () => Promise<unknown>;
 }) {
   const dir = await mkdtemp(join(tmpdir(), "settings-retirement-"));
@@ -68,7 +67,6 @@ test("a sweep judges a disabled provider without an agent, and background agents
   await f.retirement.reconcileProviders();
   assert.deepEqual(await f.recorded(), ["off canceled/provider_off", "missing canceled/background_off", "live canceled/background_off"]);
   assert.deepEqual(await f.left(), ["unreadable-1", "subagent-1", "foreground-1", "closed-1", "after-1"]);
-  // The switch is read again only once an agent is judged, just before its row goes.
   assert.deepEqual(f.reads, ["settings", "missing", "settings", "unreadable", "subagent", "live", "settings", "closed"]);
   assert.equal(f.logged.filter((line) => line.includes("provider reconciliation stopped")).length, 1);
 });
@@ -126,7 +124,6 @@ test("a sweep takes the row stored when it writes; the check after a plan only t
     await swept.retirement[sweep]();
     assert.deepEqual(await swept.recorded(), [`a canceled/${reason}`]);
 
-    // One that no longer belongs to the switch stays.
     const other = await fixture(t, [planned], { settings: () => off, labs: false, afterList: () => other.store.update("a", () => row("a", { id: "a-2", provider: "claude" })) });
     await other.retirement[sweep]();
     assert.deepEqual(await other.left(), ["a-2"]);

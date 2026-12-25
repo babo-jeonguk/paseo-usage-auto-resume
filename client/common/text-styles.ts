@@ -2,7 +2,6 @@ import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 
 export type Colors = PluginSurfaceProps["theme"]["colors"];
 
-// The sidebar keeps its own sheet.
 export const bodyText = (colors: Colors) => ({ color: colors.foreground, fontSize: 14 });
 export const headingText = (colors: Colors) => ({ color: colors.foreground, fontSize: 16, fontWeight: "600" as const });
 export const mutedText = (colors: Colors) => ({ color: colors.foregroundMuted, fontSize: 13, lineHeight: 19 });

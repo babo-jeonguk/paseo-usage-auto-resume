@@ -10,7 +10,6 @@ export interface ClaudeCredentials {
   accessToken: string;
   expiresAt?: number;
 }
-/** `configDirectory` is where the CLI reported its configuration, when it said. */
 export type ClaudeCredentialReader = (env: NodeJS.ProcessEnv, configDirectory?: string) => Promise<ClaudeCredentials | null>;
 
 const exec = promisify(execFile);

@@ -1,6 +1,3 @@
-// For the e2e, index.server.ts takes its subscription check from a control file, since the real reader treats an
-// untrusted ANTHROPIC_BASE_URL or a GEMINI_API_KEY route as API billing by design, and logs each turn end. Everything
-// else is the real entry point.
 export function patchEntry(source, controlFile) {
   if (source.includes('fixtureReader')) return source;
   let out = source.replace('import { createResumer } from "./server/resumer";', `import { createResumer } from "./server/resumer";

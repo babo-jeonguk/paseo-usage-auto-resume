@@ -21,7 +21,6 @@ async function claudeFiles(t: TestContext) {
     project: (env: Record<string, string>) => put(join(cwd, ".claude", "settings.json"), env),
     local: (env: Record<string, string>) => put(join(cwd, ".claude", "settings.local.json"), env),
     bytes: (contents: string | Buffer) => writeFile(join(home, "settings.json"), contents),
-    /** A user file that is there but cannot be read. */
     unreadable: async () => { await rm(join(home, "settings.json"), { force: true }); await mkdir(join(home, "settings.json")); },
   };
 }
@@ -52,8 +51,6 @@ test("outside any project only the user's own settings file counts", async (t) =
   assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A })), B);
 });
 
-// It also proves that the path read here is the one `test-home` knows for the platform it runs on: any
-// other would leave the tests to the machine's own file, or be another platform's, and miss the URL.
 test("an administrator's settings file outranks every other one, in a project or outside", async (t) => {
   const files = await claudeFiles(t);
   t.after(() => rm(managedSettings, { force: true }));

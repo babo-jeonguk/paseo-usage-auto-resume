@@ -14,28 +14,19 @@ import { createJobStore } from "./reservations/store";
 import { createSubscriptionReader } from "./accounts/subscription";
 import { rawPaseo } from "./paseo/test-paseo";
 
-// The whole plugin core on a fake Paseo, for the tests of whole flows: real stores in a folder of
-// their own, the real account checks on fake CLIs and endpoints, and one trace of all it asks for.
-
 export const NOW = new Date("2026-10-06T03:00:00.000Z");
 export const PROMPTED = "2026-10-06T02:00:00.000Z", STOPPED = "2026-10-06T02:30:00.000Z";
 
-/** What stands around the core. A test may change any of it while a flow runs. */
 export interface World {
   agents: Record<string, Record<string, unknown>>;
   timelines: Record<string, AgentTimelineItem[]>;
   providers: Record<string, Record<string, unknown>>;
-  /** Null while they cannot be read. */
   settings: ProviderSettings | null;
   resume: ResumeSettings;
   codexConfig: Record<string, unknown>;
-  /** Whether Codex reports its status; Claude never does. */
   codexAnswers: boolean;
-  /** What codex-lb answers for its pooled usage. */
   usage: () => unknown;
-  /** How Paseo takes a continue. */
   send: () => unknown;
-  /** Awaited at each step of the trace, before the step has its answer. */
   during: (step: string) => unknown;
 }
 
@@ -56,7 +47,6 @@ export async function world(t: TestContext, given: Partial<World> & { rows?: Res
     pendingPermissions: [], attentionReason: null, archivedAt: null, labels: {}, ...now.agents[id],
   });
   const bind = createPaseoBinder();
-  /** Paseo as one hook or request got it; `name` starts each of its steps. */
   const host = (name = "") => bind(rawPaseo({
     list: () => ({ entries: Object.keys(now.agents).map((id) => ({ agent: snapshot(id), project: null })) }),
     agent: (id) => (now.agents[id as string] ? { agent: snapshot(id as string), project: null } : null),

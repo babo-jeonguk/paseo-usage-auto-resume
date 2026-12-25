@@ -4,7 +4,6 @@ import { rescheduleProblem } from "./reservation-time";
 
 export type EditorKind = "time" | "note";
 
-/** `day` counts from the day the editor opened. */
 export interface TimeEntry {
   text: string;
   day: number;
@@ -25,12 +24,10 @@ interface TimeField {
 }
 
 export interface EditSession {
-  /** This opening of the editor, so a save made in an earlier one never lands in it. */
   opened: object;
   agentId: string;
   reservation: string;
   kind: EditorKind;
-  /** The reservation's time when the editor opened. */
   pin: string;
   draft: string;
   initial: string;
@@ -39,7 +36,6 @@ export interface EditSession {
   problem: string | null;
 }
 
-/** Surfaces build an open event with `openEditor`, which reads the clock as the editor opens. */
 export type EditEvent =
   | { type: "open"; kind: EditorKind; job: ScheduledJob; now: number }
   | { type: "type"; text: string }
@@ -138,7 +134,6 @@ type EntryCheck =
   | { kind: "move"; dueAt: string }
   | { kind: "problem"; message: string };
 
-/** An unchanged entry keeps the reservation's own time, with the seconds the field does not show. */
 function checkTime(time: TimeDraft, job: ScheduledJob, now: number): EntryCheck {
   const typed = parseTime(time.entry.text);
   if (!typed) return { kind: "problem", message: "Enter a time like 07:30." };
@@ -151,10 +146,7 @@ function checkTime(time: TimeDraft, job: ScheduledJob, now: number): EntryCheck 
   return problem ? { kind: "problem", message: problem } : { kind: "move", dueAt };
 }
 
-/**
- * Call it on every render with the job as last refreshed. Save checks the entry again, since the field may have been
- * drawn seconds ago.
- */
+/** Save checks the entry again, since the field may have been drawn seconds ago. */
 export function readTimeField(time: TimeDraft, job: ScheduledJob, locked: boolean): TimeField {
   const check = checkTime(time, job, Date.now());
   const feedback: TimeField["feedback"] = check.kind === "problem"

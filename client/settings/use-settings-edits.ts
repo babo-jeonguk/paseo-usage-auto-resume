@@ -21,7 +21,6 @@ export function useProviderEdits(settings: Providers): ProviderEdits {
   useSyncExternalStore(doc.subscribe, doc.snapshot, doc.snapshot);
   const bound = doc.bind(settings, effectsFor(toast));
   useEffect(() => {
-    // Runs after every commit, so a save error that arrives a render later is announced.
     bound.afterCommit();
   });
   return bound.edits;

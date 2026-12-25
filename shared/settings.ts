@@ -38,7 +38,6 @@ export const ProviderSettingsSchema = z.object({
 export type ProviderSettings = z.output<typeof ProviderSettingsSchema>;
 export const DEFAULT_PROVIDER_SETTINGS = ProviderSettingsSchema.parse({});
 
-/** Version 1 chose one exact provider ID per CLI. Read only to tell a valid file from a damaged one. */
 const LegacyProviderId = z.string().trim().regex(/^[a-z][a-z0-9-]*$/);
 const ProviderSettingsV1Schema = z
   .object({
@@ -51,8 +50,6 @@ const ProviderSettingsV1Schema = z
 export const providerSettings = defineSettings({
   id: "providers",
   scope: "host",
-  // A stored version 2 file without `resumeBackground` or `trustedGateways` takes their defaults, so it needs no
-  // migration.
   version: 2,
   schema: ProviderSettingsSchema,
   // A damaged version 1 file has to throw, so that resumes wait instead of taking the defaults.

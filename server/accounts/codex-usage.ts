@@ -80,7 +80,6 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
     if (gateway && route.kind === "custom") {
       if (!model) return { ...unknownCheck(), gateway: null };
       const identity = trustedGatewayIdentity("codex", gateway, model, route.name);
-      // A launch without a route, such as one saved before it was read, leaves the stop's own reading to decide.
       const { check, readsUsage } = gatewayCheck(identity, !openedRoute || openedRoute === route.opening, request);
       if (!readsUsage) return check;
       const usageUrl = codexLbUsageUrl(gateway);

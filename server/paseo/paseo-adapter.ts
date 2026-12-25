@@ -6,10 +6,7 @@ export type RawPaseo = Pick<PluginHandlerContext["paseo"], "agents" | "config" |
 
 const TAIL_TIMELINE_ITEMS = 20;
 
-/**
- * Paseo hands plugins its API only in a hook or request, so each gets a `Paseo` bound to its own.
- * One binder serves the plugin's lifetime, because it remembers which unreadable workspaces were reported.
- */
+/** Paseo hands plugins its API only in a hook or request, so each gets a `Paseo` bound to its own. */
 export function createPaseoBinder(): (raw: RawPaseo) => Paseo {
   const unreadableWorkspaces = new Set<string>();
   return (raw) => ({

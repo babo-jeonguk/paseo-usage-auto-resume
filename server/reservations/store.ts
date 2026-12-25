@@ -22,10 +22,6 @@ export function createJobStore(path = defaultStorePath(), onChange?: () => void)
   return {
     conflicts: createConflictStore(join(dirname(path), "route-conflicts.json")),
     list: () => file.list(),
-    /**
-     * `change` returns the job to store, null to remove it, or undefined to keep it. A job without an id is a new
-     * reservation and gets one.
-     */
     update: (agentId: string, change: (current: ResumeJob | null) => StoredJob | null | undefined) =>
       file.edit((jobs) => {
         const index = jobs.findIndex((job) => job.agentId === agentId);
@@ -40,5 +36,4 @@ export function createJobStore(path = defaultStorePath(), onChange?: () => void)
 }
 
 type StoreFiles = ReturnType<typeof createJobStore>;
-/** Without `conflicts`, a restart forgets a route conflict no reservation saved. */
 export type JobStore = Omit<StoreFiles, "conflicts"> & Partial<Pick<StoreFiles, "conflicts">>;

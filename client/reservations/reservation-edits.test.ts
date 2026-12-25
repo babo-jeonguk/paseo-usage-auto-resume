@@ -31,7 +31,6 @@ function fixture(t: TestContext, seed?: ScheduledJob[]) {
   if (seed) queryClient.setQueryData(key, seed);
   const cancel = queryClient.cancelQueries.bind(queryClient);
   queryClient.cancelQueries = (async (filters: never, options: never) => { log.push("cancel"); await cancel(filters, options); }) as typeof queryClient.cancelQueries;
-  /** What an invalidation of each key waits for, so a test sees which ones a change awaits. */
   const refetch: Record<string, Promise<void>> = {};
   queryClient.invalidateQueries = (async (filters: { queryKey: unknown[] }) => {
     const name = filters.queryKey[1] as string;
@@ -66,8 +65,6 @@ function list(f: ReturnType<typeof fixture>, rpc: Partial<Parameters<typeof list
 function controls(f: ReturnType<typeof fixture>, rpc: Partial<Parameters<typeof controlsEdits>[0]>) {
   return controlsEdits({ ...f.common, agentId: "a", close: () => { f.log.push("close"); }, setEnabled: unused, reschedule: unused, resumeNow: unused, ...rpc });
 }
-
-// The Auto Resume list: changes show at once and are undone when they fail.
 
 test("a list switch shows at once, sends the pin the row showed and ends without a toast", async (t) => {
   const a = job("a", 1), b = job("b", 2);
@@ -125,7 +122,6 @@ test("a failed list change undoes only its own row, whatever else changed meanwh
     const answer = deferred<never>();
     const done = start(list(f, { setEnabled: () => answer.promise, reschedule: () => answer.promise }));
     await settle();
-    // Meanwhile a refresh changed another row, dropped one, added one and brought this row a note.
     const added = job("added", 4);
     f.setJobs([...f.jobs()!.filter((entry) => entry.id !== gone.id).map((entry) =>
       entry.id === b.id ? { ...entry, enabled: false } : entry.id === a.id ? { ...entry, note: "later" } : entry), added]);
@@ -222,7 +218,6 @@ test("a stale list switch or move sends the time it showed and never previews on
   for (const { name, start, events } of cases) {
     const f = fixture(t, [moved, b]);
     const sent: unknown[] = [];
-    // Looked at before the refusal: afterwards an undone preview reads the same.
     const refuse = <R>(answer: R) => async (input: unknown): Promise<R> => { sent.push(input); assert.deepEqual(f.jobs(), [moved, b], name); return answer; };
     await assert.rejects(start(f, list(f, { setEnabled: refuse({ changed: false }), reschedule: refuse({ changed: false, reason: "changed" } as const) })), { message: CHANGED });
     assert.deepEqual(sent, [{ ...pin(shown), ...(name === "toggle" ? { enabled: false } : { newDueAt: at(5) }) }]);
@@ -256,14 +251,11 @@ test("a bulk switch leaves a row that moved since it was shown as it is, whateve
     const f = fixture(t, [...before]);
     const sent: unknown[] = [];
     await f.run(list(f, { setAllEnabled: async (input) => { sent.push(input); assert.deepEqual(f.jobs(), after); return { changed }; } }).bulk, { enabled: false, jobs: [...jobs] });
-    // The server judges every row that was shown; the count names none of them, so nothing is undone.
     assert.deepEqual(sent, [{ enabled: false, jobs: jobs.map(pin) }]);
     assert.deepEqual(f.jobs(), after);
     assert.ok(f.log.includes(`toast plain: ${changed} ${changed === 1 ? "schedule" : "schedules"} turned off`));
   }
 });
-
-// The conversation popover: nothing changes until the server acknowledges it.
 
 test("a popover change waits for the answer, then updates the shared list and confirms", async (t) => {
   const a = job("a", 1, { enabled: false }), b = job("b", 2);
@@ -277,7 +269,6 @@ test("a popover change waits for the answer, then updates the shared list and co
   answer.resolve({ changed: true, dueAt: at(6) });
   await done;
   assert.deepEqual(sent, [{ ...pin(a), newDueAt: at(5) }]);
-  // The time the user chose is shown until the refresh brings the stored one.
   assert.deepEqual(f.jobs(), [b, { ...a, dueAt: at(5), enabled: true }]);
   assert.deepEqual(f.log, ["cancel", "dispatch moved", "toast plain: Resume time updated", "wake", "invalidate jobs"]);
 
@@ -328,7 +319,6 @@ test("only a sent continue leaves the list and closes the popover, after its toa
     [{ result: "unavailable" }, "error: Auto Resume settings couldn’t be read."],
   ];
   for (const [result, toast] of results) {
-    // The row moved while the agent was checked; a sent one goes wherever it is.
     const f = fixture(t, [{ ...a, dueAt: at(3) }, b]);
     const sent: unknown[] = [];
     const answer = await f.run(controls(f, { resumeNow: async (input) => { sent.push(input); return result; } }).resume, a);
@@ -342,11 +332,9 @@ test("only a sent continue leaves the list and closes the popover, after its toa
 test("an open Resume now confirmation lasts only while the same reservation is shown at the same time", () => {
   const shown = job("a", 5);
   const key = resumeConfirmKey(shown);
-  // A refresh brings a new object, and may change what the confirmation is not about.
   for (const same of [{}, { enabled: false }, { sending: true }, { title: "Renamed" }, { note: "Rerun the tests" }]) {
     assert.equal(resumeConfirmKey({ ...shown, ...same }), key, JSON.stringify(same));
   }
-  // A message sent at the limit replaces the reservation with one for the same reset, so at the same time.
   assert.notEqual(resumeConfirmKey({ ...shown, id: "a-2" }), key, "replaced at the same time");
   assert.notEqual(resumeConfirmKey({ ...shown, dueAt: at(6) }), key, "moved");
   assert.notEqual(resumeConfirmKey(job("b", 5, { id: shown.id })), key, "another conversation");
@@ -370,8 +358,6 @@ test("a Resume now without an answer says so, refreshes both lists and waits for
     assert.deepEqual(f.log, ["cancel", "toast error: Resume now didn’t finish. Refresh to see whether the continue was sent.", "wake", "invalidate jobs", "invalidate history"]);
   }
 });
-
-// Extra instructions belong to the reservation, not to its time.
 
 test("a saved note follows its reservation wherever it moved and answers its own opening", async (t) => {
   const a = job("a", 1), opened = {};

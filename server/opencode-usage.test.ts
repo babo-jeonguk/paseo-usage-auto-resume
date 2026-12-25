@@ -37,7 +37,6 @@ const LIVE_FREE_IDLE = {
     retryAfterMs: 48986000,
   },
 };
-/** created + retryAfterMs of the record above. */
 const LIVE_FREE_RESET = "2026-11-03T00:54:45.374Z";
 
 const goWindow = (status: "ok" | "rate-limited", percent: number, resetsAt: string) => ({ status, percent, resetsAt });
@@ -55,7 +54,6 @@ async function openCodeData(t: TestContext) {
     try { db.close(); } catch { /* closed */ }
     await rm(root, { recursive: true, force: true });
   });
-  // A throwaway file: waiting for the disk after every row only slows the tests.
   db.exec("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY");
   db.exec(`
     CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT NOT NULL, label TEXT, value TEXT,
@@ -71,10 +69,6 @@ async function openCodeData(t: TestContext) {
     async authFile(content: unknown) {
       await writeFile(join(dir, "auth.json"), typeof content === "string" ? content : JSON.stringify(content));
     },
-    /**
-     * The OpenCode session this database hosts. `version` is what OpenCode recorded for it: the
-     * creating runtime's, or a fork's parent's. It says nothing about the server writing it now.
-     */
     session(id: string, version = "2.2.5") {
       db.prepare("INSERT INTO session_v2 (id, version) VALUES (?, ?)").run(id, version);
     },
@@ -97,7 +91,6 @@ function fakes(body: () => unknown = () => goBody(), status = 200) {
   const calls = { spawns: 0, fetches: 0, logs: [] as string[] };
   return {
     calls,
-    // The OpenCode reader never runs a process: the session's runtime, not a local CLI, decides support.
     run: async (_command: string, _args: string[]) => {
       calls.spawns++;
       return VERSION;
@@ -476,8 +469,6 @@ test("reader: credentials for another Console server are skipped, malformed meta
     assert.ok(fGo.calls.logs.some((line) => line.includes("invalid_credential")), otherServer);
   }
 
-  // Malformed Console metadata is invalid, not another Console server: it must block the fallback and never send any
-  // key to opencode.ai.
   const malformedMetadata: unknown[] = [
     [],
     "corrupt",
@@ -520,7 +511,6 @@ test("reader: credentials for another Console server are skipped, malformed meta
     assert.ok(fGo.calls.logs.some((line) => line.includes("invalid_credential")), JSON.stringify(metadata));
   }
 
-  // auth.json entries must also validate metadata / metadata.server and map retired console.opencode.ai.
   for (const rejectedMetadata of [{ server: "https://self-hosted.example/console" }, { server: "https://console.opencode.ai/other" }, ...malformedMetadata]) {
     const foreignFile = await openCodeData(t);
     foreignFile.session(SESSION);
@@ -922,8 +912,6 @@ test("OpenCode Go synthetic: a failed fallback after Console 403 neither binds a
     return goStatus === 200 ? new Response(JSON.stringify(goBody()), { status: 200 }) : new Response("down", { status: goStatus });
   };
 
-  // Unbound: a Console 403 with a fallback 503 must not bind the fallback identity, or a later successful Console check
-  // would cancel as account_changed.
   const s1 = await scenario(t, GO_MODEL, GO_MESSAGE, "2026-11-02T13:00:00.000Z", fetchPair);
   s1.data.credential("cred_console", "opencode", { type: "key", key: consoleKey }, 1, 200);
   s1.data.credential("cred_go", "opencode-go", { type: "key", key: GO_KEY }, 1, 100);
@@ -943,7 +931,6 @@ test("OpenCode Go synthetic: a failed fallback after Console 403 neither binds a
   await s1.resumer.tick();
   assert.equal(s1.sent.length, 1, "subsequent Console success continues instead of canceling as account_changed");
 
-  // Bound to the Console key: the same answers postpone instead of canceling.
   consoleBody = goBody(goWindow("rate-limited", 100, "2026-11-02T17:00:00Z"));
   const s2 = await scenario(t, GO_MODEL, GO_MESSAGE, "2026-11-02T13:00:00.000Z", fetchPair);
   s2.data.credential("cred_console", "opencode", { type: "key", key: consoleKey }, 1, 200);
@@ -987,7 +974,6 @@ test("OpenCode Go synthetic: a blocked Resume now binds the first confirmed iden
   s.data.credential("cred_console", "opencode", { type: "key", key: consoleKey }, 1, 200);
   s.data.credential("cred_go", "opencode-go", { type: "key", key: GO_KEY }, 1, 100);
 
-  // Stated reset uses identity mode, which defers binding when both Console and fallback keys exist.
   await s.resumer.onTurnEnded(s.event, s.api);
   const [planned] = await s.store.list();
   assert.ok(planned, "reservation scheduled from stated reset");
@@ -1026,13 +1012,11 @@ test("OpenCode Go synthetic: a failed Console usage check never binds an unconfi
   s.data.credential("cred_console", "opencode", { type: "key", key: consoleKey }, 1, 200);
   s.data.credential("cred_go", "opencode-go", { type: "key", key: GO_KEY }, 1, 100);
 
-  // Starts unbound because both keys exist in identity mode.
   await s.resumer.onTurnEnded(s.event, s.api);
   const [planned] = await s.store.list();
   assert.ok(planned);
   assert.equal(planned.identity, undefined);
 
-  // Go row becomes transiently unusable while Console returns 503 during a check.
   s.data.rekey("cred_go", { type: "oauth", access: "temporary-non-key" });
   const manual = await s.resumer.resumeNow(s.api, planned.agentId, { id: planned.id, dueAt: planned.dueAt });
   assert.deepEqual(manual, { result: "unverified", waiting: "usage" });

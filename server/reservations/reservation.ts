@@ -6,9 +6,6 @@ import { sameRoute, withRoute, type LaunchContext } from "../session/session-lau
 import type { ResumeJob } from "./reservation-row";
 import { isProviderOn, type ProviderSettings } from "../../shared/settings";
 
-// Each transition states which fields it keeps, sets or drops, so that no writer builds a row by hand.
-
-/** `dueAt` is left out for a change that does not concern the time. */
 export interface Pin {
   id: string;
   dueAt?: string;
@@ -63,31 +60,20 @@ export interface Stop {
   stoppedAt: string;
   cli?: ResumeJob["cli"];
   identity?: string;
-  /** The identity is a trusted gateway's route rather than an account. */
   gateway?: boolean;
-  /** The fingerprint of that gateway's base URL, when it is known. */
   gatewayUrl?: string;
   model?: string;
   launch?: ResumeJob["launch"];
   background?: boolean;
 }
 
-/**
- * The plan may be left to the write itself, which asks for it once the row is its own to change, without awaiting
- * anything; null then leaves the row as it is.
- */
 export type PlannedStop = Omit<Stop, "plan"> & { plan: Plan | (() => Plan | null) };
 
-/**
- * `end` is how the stored reservation ended, `write` the row to store. With neither, the row is removed; null leaves it
- * as it is.
- */
 export type Replan = { write?: ResumeJob; end?: Outcome } | null;
 
 /**
- * A stop concerns the agent, so it plans against whatever row is stored when it writes. A pending reservation planned
- * again counts nothing, since no continue was sent, and one whose own stop verified no route never takes a gateway's
- * from a later stop.
+ * A pending reservation planned again counts nothing, since no continue was sent, and one whose own stop verified no
+ * route never takes a gateway's from a later stop.
  */
 export function replan(current: ResumeJob | null, stop: Stop): Replan {
   const { plan, at } = stop;
@@ -138,9 +124,8 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
 }
 
 /**
- * `kept` is planned again, `previous` is the row whose continues count, and `end` is how a replaced row ends. A row of
- * another provider is one the agent has left. The turn event already cancels for a new message; the check here covers a
- * row another stop wrote after that event read the agent.
+ * The turn event already cancels for a new message; the check here covers a row another stop wrote after that event
+ * read the agent.
  */
 function priorOf(current: ResumeJob | null, stop: Pick<Stop, "provider" | "cli" | "baseline">): { kept: ResumeJob | null; previous: ResumeJob | null; end?: Outcome } {
   if (current && current.provider !== stop.provider) {
@@ -180,7 +165,7 @@ export function verified(current: ResumeJob, update: { identity?: string; launch
 
 /**
  * Once the agent's session was really opened again, the new one's route replaces what the row saved of the old one's,
- * so a restart never judges the new session by it. The account and the rest of the launch stay as they were verified.
+ * so a restart never judges the new session by it.
  */
 export const rerouted = (current: ResumeJob, provider: string, opening: LaunchContext): ResumeJob | undefined =>
   current.provider !== provider || sameRoute(current.launch, opening) ? undefined
@@ -201,16 +186,11 @@ export const sent = (current: ResumeJob): ResumeJob => {
   return { ...rest, state: "sent", note: undefined, userChosenTime: undefined };
 };
 
-/** What a turn event saw: the row, and the latest user message time its first agent read gave. */
 export interface TurnSeen {
   row: ResumeJob | null;
   initialMarker: string | null | undefined;
 }
 
-/**
- * `interrupted` is a send left in flight by a crash. With an `id`, a switch retires only that reservation.
- * `backgroundOff` without settings: the caller has already seen the switch off.
- */
 export type Retire =
   | { kind: "turnPending"; seen: ResumeJob | null }
   | { kind: "turnSent"; seen: ResumeJob | null }
@@ -224,7 +204,6 @@ export type Retire =
   | { kind: "backgroundOff"; settings?: ProviderSettings; id: string }
   | { kind: "overloadOff"; id?: string };
 
-/** `cleared`: a sent record goes quietly. */
 export type Retirement = "removed" | "cleared" | "kept";
 
 const sawRow = (current: ResumeJob, seen: ResumeJob | null, stateName: ResumeJob["state"]): boolean =>
@@ -297,7 +276,6 @@ export function claimEligible(current: ResumeJob | null, checked: ResumeJob, mod
   return current !== null && isSameJob(current, checked) && (mode === "manual" || current.enabled);
 }
 
-/** The row a winning claim started from, the row it checked, and the claim id and launch it wrote. */
 export interface ClaimTicket {
   prior: ResumeJob;
   checked: ResumeJob;

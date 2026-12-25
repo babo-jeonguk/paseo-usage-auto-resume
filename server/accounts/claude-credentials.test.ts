@@ -51,7 +51,6 @@ for (const first of ["absent", "denied", "timeout", "malformed", "missing-token"
   });
 }
 
-// The third value is the configDirectory the CLI reports for that environment.
 for (const [selection, path, reported] of [
   [{}, "/tmp/fixture-home/.claude/.credentials.json", undefined],
   [{}, "/tmp/reported/.credentials.json", "/tmp/reported"],

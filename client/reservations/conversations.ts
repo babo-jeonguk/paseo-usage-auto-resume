@@ -14,7 +14,6 @@ function composerLabel(job: ScheduledJob, now: number): string {
   return `${shortDay(job.dueAt, now) ?? "Resume"} ${time}`;
 }
 
-/** One directory poll per installation, including reservations in background workspaces. */
 export function installConversationControls(client: PluginClientContext, Content: ComponentType<PluginButtonContentProps>) {
   type Registration = { workspaceId: string; label: string; button: PluginButtonRegistration };
   const registrations = new Map<string, Registration>();
@@ -74,8 +73,6 @@ export function installConversationControls(client: PluginClientContext, Content
   }
 
   const unsubscribeChanges = onScheduleChanged(() => void refresh(true));
-  // Pushed changes arrive as they happen; the interval catches renamed or moved agents, and any change while the
-  // subscription is down.
   const RETRY_DELAYS_MS = [5_000, 15_000, 60_000];
   let subscription: PluginSubscriptionHandle | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
@@ -92,7 +89,7 @@ export function installConversationControls(client: PluginClientContext, Content
   function listen() {
     if (stopped) return;
     const next = client.subscribe(changesSubscription, {}, () => void refresh(true), {
-      // The daemon closed it: a handler error or a plugin stop. Keep polling, then try again.
+      // The daemon closed it: a handler error or a plugin stop.
       onClosed: () => { void refresh(true); resubscribe(); },
     });
     subscription = next;

@@ -9,7 +9,6 @@ export function tooEarlyLabel(job: ScheduledJob, earliest: number): string {
 
 export const TOO_LATE = "Pick a time within 7 days.";
 
-/** Why the server would refuse `dueAt`; null when it is allowed. */
 export function rescheduleProblem(job: ScheduledJob, dueAt: string, now: number): string | null {
   const { earliest, latest } = rescheduleWindow(job.resetAt, now);
   const target = Date.parse(dueAt);

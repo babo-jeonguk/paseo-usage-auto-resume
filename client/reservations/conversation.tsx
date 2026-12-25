@@ -33,7 +33,6 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
   const queryClient = useQueryClient();
   const toast = useToast();
   const queryKey = jobsQueryKey(host.id);
-  // The full refresh is a safety net; pushed changes and local actions update it at once.
   const query = useQuery({ queryKey, queryFn: async () => (await list({})).jobs, refetchInterval: 120_000 });
   useScheduleChanges(queryClient, host.id, "controls");
   const job = query.data?.find((entry) => entry.agentId === agentId);
@@ -86,10 +85,8 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
             {job?.background ? <Text style={muted}>Background</Text> : null}
           </View>
         ) : job?.background ? (
-          // The compact sheet has no heading, so the label stands on its own.
           <Text style={muted}>Background</Text>
         ) : null}
-        {/* A failed refresh keeps what was shown, with every change off until it loads. */}
         {query.isError && query.data ? <View style={{ gap: 8 }}>
           <Text accessibilityRole="alert" style={muted}>Couldn’t refresh this reservation.</Text>
           {button("Refresh status", () => void query.refetch(), "RefreshCw", query.isFetching)}
@@ -101,7 +98,6 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
           <Text style={muted}>Nothing scheduled for this conversation.</Text>
           {button("Close", close, "X", false)}
         </> : <>
-          {/* The time and the controls that move it stay together; the editor replaces all of them. */}
           {editing === "time" && !busy && session?.time ? <TimeEditor key={job.dueAt} job={job} now={now} compact stackDays theme={theme} locked={disabled}
             time={session.time} onChange={(entry) => dispatch({ type: "set-time", entry })}
             onSave={(dueAt) => action.mutate({ kind: "move", job, dueAt })} onCancel={() => dispatch({ type: "cancel" })} /> : (

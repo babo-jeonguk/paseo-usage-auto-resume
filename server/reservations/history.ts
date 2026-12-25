@@ -14,7 +14,7 @@ export function defaultHistoryPath(): string {
   return join(home, "plugin-data", "usage-auto-resume", "history.json");
 }
 
-/** Kept apart from jobs.json so that a failed write here never affects a resume. Entries are stored oldest first. */
+/** Kept apart from jobs.json so that a failed write here never affects a resume. */
 export function createHistoryStore(options: { path?: string; now?: () => Date; onChange?: () => void } = {}): {
   list(): Promise<HistoryEntry[]>;
   append(record: HistoryRecord): Promise<void>;

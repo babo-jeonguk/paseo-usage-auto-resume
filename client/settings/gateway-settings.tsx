@@ -40,10 +40,6 @@ const iconButton = (colors: Colors, active: boolean, unavailable = false) => ({
 /** How long a tap shows the explanation in the mobile app, where tapping elsewhere takes no focus away. */
 const TAPPED_MS = 4000;
 
-/**
- * Hover, focus and a tap each show the meaning on their own. Losing the focus ends a tap too, and a tap while it shows
- * dismisses it for all of them.
- */
 function TrustedMark({ url, colors }: { url: string; colors: Colors }) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -107,13 +103,11 @@ type Row = NonNullable<Panel["configured"]>;
 type Field = NonNullable<Row["field"]>;
 type Confirmation = NonNullable<Row["confirmation"]>;
 
-/** Mounted per host, provider and CLI; closing the row drops everything unfinished but the new address typed. */
 export function GatewaySettings({ provider, discovery, urls, saving, draft, onDraft, onSave, colors }: {
   provider: Pick<GatewayProvider, "label">;
   discovery: GatewayDiscovery;
   urls: readonly string[];
   saving: boolean;
-  /** The new address being typed; an edit keeps its own text and leaves this one alone. */
   draft: string;
   onDraft(update: (current: string) => string): void;
   onSave(urls: string[], message: string): Promise<boolean>;
@@ -160,7 +154,6 @@ export function GatewaySettings({ provider, discovery, urls, saving, draft, onDr
           accessibilityLabel={`Trusted gateway base URL for ${label}`}
           value={entry.text}
           onChangeText={entry.change}
-          // Enter only asks; trusting always takes the confirm button.
           onSubmitEditing={entry.ask.press}
           onKeyPress={(event) => { if (event.nativeEvent.key === "Escape" && !entry.cancel.disabled) entry.cancel.press(); }}
           editable={entry.editable}

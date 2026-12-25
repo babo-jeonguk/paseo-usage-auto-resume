@@ -24,7 +24,6 @@ type Step<T> = () => T | Promise<T>;
 
 function world(options: {
   jobs?: ResumeJob[]; entries?: HistoryEntry[];
-  /** An agent not named here is gone. */
   agents?: Record<string, Step<Live | AgentRead>>;
   labels?: Step<Map<string, string>>;
   background?: Step<boolean>;
@@ -133,7 +132,6 @@ test("a closed connection fails the request, whichever read meets it, and leaves
     const rows = { jobs: [job("a1", { background: undefined }), job("a2")], entries: [entry("a1"), entry("a2")] };
     const agents = { a1: () => ({}), a2: () => ({}) };
     for (const [name, w] of Object.entries({
-      // Nothing else would notice: no row needs a name.
       "labels, with no rows": world({ labels: closed }),
       "every read": world({ ...rows, labels: closed, agents: { a1: closed, a2: closed } }),
       "one agent": world({ ...rows, agents: { ...agents, a2: closed } }),
@@ -161,7 +159,6 @@ test("of two connection errors the request fails with the one that came first, f
       const failed = assert.rejects(lists[list](paseo), (error) => error === first, `${list}: ${first.message}`);
       await settled();
       fail.get(first)!();
-      // An agent's error passes two more joins than the labels'; one turn more, and it would lose here.
       await null;
       await null;
       fail.get(first === agentLost ? labelsLost : agentLost)!();

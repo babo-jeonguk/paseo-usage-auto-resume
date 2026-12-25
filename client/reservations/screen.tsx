@@ -82,7 +82,6 @@ function createStyles(theme: Theme, compact: boolean) {
       letterSpacing: -0.5,
       fontVariant: ["tabular-nums" as const],
     },
-    // Dotted like an editable value; a solid underline would read as a link.
     timeEditable: {
       textDecorationLine: "underline" as const,
       textDecorationStyle: "dotted" as const,
@@ -187,7 +186,6 @@ function JobRow(props: {
   job: ScheduledJob;
   now: number;
   divided: boolean;
-  /** The one editor open in the list, on this row or another. */
   session: EditSession | null;
   dispatch(event: EditEvent): void;
   compact: boolean;
@@ -212,8 +210,6 @@ function JobRow(props: {
   const bumpUnavailable = busy || !!bump.problem;
   const status = reservationStateLine("list", job, relativeLabel(job.dueAt, now));
   const resetSpoken = job.kind === "overload" ? "overload retry" : job.resetAt ? `limit resets at ${clockLabel(job.resetAt)}` : "reset time unknown, checks again";
-  // Beside the other controls on wide layouts; on a phone it ends the title line instead, so
-  // the time and title keep the width they had.
   const noteButton = (
     <Pressable
       accessibilityRole="button"
@@ -290,7 +286,6 @@ function JobRow(props: {
             ) : null}
           </View>
         </View>
-        {/* The editor needs the row's width on compact layouts, so the row's own controls step aside. */}
         {editing ? null : (
           <>
             <Pressable
@@ -329,7 +324,6 @@ function JobRow(props: {
           </>
         )}
       </View>
-      {/* Below the time and title, which stay in view so a refused save can be checked against them. */}
       {session && editing === "note" ? (
         <View style={styles.noteEditor}>
           <NoteEditor job={job} session={session} dispatch={dispatch} hostId={props.hostId} theme={theme} locked={busy} />
@@ -417,7 +411,6 @@ function HistorySection(props: {
                     </Text>
                   </View>
                 </View>
-                {/* A deleted agent has no button; an archived one cannot be opened, so its button is off. */}
                 {onOpen && entry.workspaceId ? (
                   <Pressable
                     accessibilityRole="button"
@@ -454,7 +447,6 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
 
   const historyKey = useMemo(() => historyQueryKey(host.id), [host.id]);
 
-  // The full refresh is a safety net for renamed or moved agents, not the update path.
   const query = useQuery({
     queryKey,
     queryFn: async () => (await listScheduled({})).jobs,
@@ -593,7 +585,6 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
         ) : undefined
       }
     >
-      {/* A failed refresh keeps the list it has, which may be out of date. */}
       {query.isError && query.data ? (
         <View style={styles.stale}>
           <Icon name="TriangleAlert" size={16} color={theme.colors.statusDanger} />

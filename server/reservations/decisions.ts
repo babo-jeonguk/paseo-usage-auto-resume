@@ -3,10 +3,6 @@ import { subscriptionModel, type PaseoAgent } from "../paseo/paseo-types";
 import type { ResumeJob } from "./reservation-row";
 import type { UsageSource } from "../../shared/settings";
 
-// These functions only decide, as the table in docs/behavior.md states it: the resumer reads the agent and the store,
-// and writes what they return.
-
-/** The history keeps the codes; `detail` is only the log's wording. */
 export interface Outcome {
   outcome: HistoryOutcome;
   reason?: HistoryReason;
@@ -41,7 +37,6 @@ export const hasNewMessage = (agent: PaseoAgent, job: ResumeJob) => isLater(agen
 export const isLater = (message: string | null | undefined, baseline: string | null) =>
   message != null && (baseline === null || Date.parse(message) > Date.parse(baseline));
 
-/** How a turn event reads in the table: a stop is `limit` only when a limit notice ended it. */
 export type TurnEvent = "started" | "finished" | "failed" | "stopped" | "limit" | "overload" | "notification-only";
 
 export interface TurnAction {
@@ -52,7 +47,7 @@ export interface TurnAction {
 
 /**
  * A message or a finished turn concerns the conversation, whichever provider runs it: Paseo 0.19 switches a
- * conversation's provider under the same agent. Only a stop is per provider.
+ * conversation's provider under the same agent.
  */
 export function turnAction(row: ResumeJob | null, agent: PaseoAgent | null, event: TurnEvent, provider: string): TurnAction {
   const schedules = event === "limit" || event === "overload";
@@ -79,10 +74,7 @@ function runsModel(agent: PaseoAgent, model: string, source: UsageSource): boole
 
 export type Gate = Cancellation | "wait" | "skip" | null;
 
-/**
- * Due-time checks 3 to 8 of docs/behavior.md, in that order. A reservation turned off still waits for a turn, whose end
- * decides it.
- */
+/** Due-time checks 3 to 8 of docs/behavior.md, in that order. */
 export function agentGate(job: ResumeJob, agent: PaseoAgent | null, mode: "auto" | "manual", source: UsageSource): Gate {
   if (!agent) return canceled("agent_missing", "agent no longer exists");
   if (agent.archivedAt) return canceled("archived", "agent is archived");

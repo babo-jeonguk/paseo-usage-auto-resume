@@ -29,7 +29,6 @@ async function fixture(t: TestContext, contents?: string) {
     add: (name: string) => file.edit((rows) => ({ rows: [...rows, row(name)], result: rows.length })),
     names: async () => (await file.list()).map(({ name }) => name),
     beside: async () => (await readdir(join(dir, "data"))).sort(),
-    /** Puts a directory in the file's place, so it can be neither read nor replaced; returns how to put the file back. */
     block: () => {
       renameSync(path, join(dir, "aside"));
       mkdirSync(join(path, "in the way"), { recursive: true });
@@ -116,7 +115,6 @@ test("a file that cannot be read is not an empty one: nothing is decided, writte
   assert.deepEqual(await f.names(), ["a", "b", "c"]);
 });
 
-/** Refuses the next reads, on a clock the test moves. */
 function refusing(t: TestContext, times: number) {
   const refused = Object.assign(new Error("EBUSY: rows.json"), { code: "EBUSY" });
   const readFile = disk.readFile;

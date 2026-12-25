@@ -40,9 +40,8 @@ function pin(job: ScheduledJob, agentId = job.agentId): Pin {
 }
 
 /**
- * The key of an open Resume now confirmation: the pin Send would carry, so the question lasts
- * exactly as long as what it would send. Time alone is not enough, because a new message at the
- * limit replaces a reservation with another for the same reset, so at the same time.
+ * Time alone is not enough, because a new message at the limit replaces a reservation with another for the same reset,
+ * so at the same time.
  */
 export function resumeConfirmKey(job: ScheduledJob): string {
   return JSON.stringify(pin(job));
@@ -78,10 +77,7 @@ function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: 
   });
 }
 
-/**
- * Applies an edit to the cached rows the change was shown on. A row is matched by its time too,
- * because a refresh may have moved the reservation since it was shown.
- */
+/** A row is matched by its time too, because a refresh may have moved the reservation since it was shown. */
 function applyEdit(queryClient: QueryClient, queryKey: readonly unknown[], edit: Edit, touched?: Touched[]) {
   const shown = edit.kind === "bulk" ? edit.jobs : [edit.job];
   const shownAt = new Map(shown.map((job) => [job.id, job.dueAt]));
@@ -96,7 +92,6 @@ function applyEdit(queryClient: QueryClient, queryKey: readonly unknown[], edit:
       touched?.push({ before: entry, after });
       return after;
     });
-    // A move changes the order; the list header and rows read it earliest first.
     return edit.kind === "move" ? byDueAt(next) : next;
   });
 }
@@ -109,7 +104,6 @@ export function listEdits(d: Common & ListRpc): {
   const { hostId, queryClient, toast, dispatch, setEnabled, reschedule, setAllEnabled } = d;
   const queryKey = jobsQueryKey(hostId);
   const historyKey = historyQueryKey(hostId);
-  // A change never records a result itself, but one may have come due meanwhile.
   const settle = () => {
     notifyScheduleChanged();
     void queryClient.invalidateQueries({ queryKey: historyKey });
@@ -147,7 +141,6 @@ export function listEdits(d: Common & ListRpc): {
     onSettled: settle,
   };
 
-  // Only the rows on screen change; one being sent cannot be turned off any more.
   const bulk: Mutation<Bulk, number, Undo> = {
     mutationFn: async ({ jobs, enabled }) =>
       (await setAllEnabled({ enabled, jobs: jobs.map((job) => pin(job)) })).changed,
@@ -191,7 +184,6 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
     onSettled: settle,
   };
 
-  // The server checks the agent and its usage first, which can take several seconds.
   const resume: Mutation<ScheduledJob, ResumeNowResult> = {
     mutationFn: async (shown) => {
       await queryClient.cancelQueries({ queryKey });
@@ -229,7 +221,6 @@ export function noteEdit(d: Common & NoteRpc & { agentId: string }): Mutation<No
       return setNote({ agentId, id: reservation, note });
     },
     onSuccess: (result, { note, reservation, opened }) => {
-      // Refused only once the reservation is gone, replaced or being sent: the list then closes the editor.
       if (!result.changed) return dispatch({ type: "refused", opened, problem: noteRefusal(result.reason) });
       const saved = note.trim() || undefined;
       queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) =>
@@ -261,15 +252,10 @@ function refusalLabel(job: ScheduledJob, result: Extract<RescheduleResult, { cha
   }
 }
 
-/** When Resume now got no result at all: the daemon may still have finished, and sent. */
 const RESUME_NOW_UNFINISHED = "Resume now didn’t finish. Refresh to see whether the continue was sent.";
 
 interface ResumeNowToast {
   message: string;
-  /**
-   * A block or a removed reservation warns, a result the user already has or a stale screen
-   * informs, and only a send that failed or settings that could not be read are errors.
-   */
   tone: "success" | "info" | "warning" | "error";
 }
 
@@ -303,10 +289,6 @@ function resumeNowToast(result: ResumeNowResult, now: number): ResumeNowToast {
   }
 }
 
-/**
- * Why a note was not saved; the editor stays open with the text until the list closes it. A note
- * follows its reservation wherever it moves, so a refusal is never solved by saving again.
- */
 function noteRefusal(reason: Extract<SetNoteResult, { changed: false }>["reason"]): string {
   return reason === "sending"
     ? "This reservation is being sent, so its extra instructions can’t change."

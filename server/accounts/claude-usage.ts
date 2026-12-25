@@ -46,11 +46,6 @@ function claudeUsage(usage: Record<string, unknown>, identity: string, model: st
   return rolling(windows, identity);
 }
 
-/**
- * Null leaves the ordinary checks. The route a continue would take now, read from the session's own value and the
- * settings files, and the one the session opened on must both be trusted, and only when they are the same does the
- * check prove an identity.
- */
 async function claudeGateway(request: NativeRequest): Promise<SubscriptionCheck | null> {
   const { options, model, trusted, openedRoute: opened, ownUrl } = request;
   const { env, cwd } = options;
@@ -59,7 +54,6 @@ async function claudeGateway(request: NativeRequest): Promise<SubscriptionCheck 
   if (!url && env.ANTHROPIC_BASE_URL) return null;
   const openedRoute = gatewayRoute(opened);
   if (!trusted.length) return url || openedRoute ? apiCheck() : null;
-  // The session brought its own URL, which only its fingerprint can name.
   if (url === PLACEHOLDER && !ownUrl) return unknownCheck();
   const route = url === PLACEHOLDER ? ownUrl : url && routeFingerprint(url);
   if (!route && !openedRoute) return null;

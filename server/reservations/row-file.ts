@@ -4,22 +4,19 @@ import { dirname } from "node:path";
 
 const READ_RETRY_MS = [50, 200, 1000];
 
-/** The file is `{ version: 1, [field]: rows }`, changed by one owner at a time. */
 export function createRowFile<T>(options: {
   path: string;
   noun: "job" | "history" | "route conflict";
   field: "jobs" | "entries" | "conflicts";
-  /** Null when this version cannot read the row; the other rows are kept. */
   decode: (raw: unknown) => T | null;
   /**
    * Fail instead of reading damaged content, or a row this version cannot read, as empty. A change fails too, so what
-   * is there is never written over. Only a missing file is empty.
+   * is there is never written over.
    */
   strict?: boolean;
   onChange?: () => void;
 }): {
   list(): Promise<T[]>;
-  /** Decides on the rows as stored now, in one turn of the queue. Without `rows` nothing is written or announced. */
   edit<R>(change: (rows: T[]) => { rows?: readonly T[]; result: R }): Promise<R>;
 } {
   const { path, noun, field, decode, strict, onChange } = options;
@@ -30,7 +27,6 @@ export function createRowFile<T>(options: {
     tail = next.catch(() => undefined);
     return next;
   };
-  // Each problem is reported once, not on every 30-second read.
   const reported = new Set<string>();
   const report = (problem: string, detail?: string) => {
     if (reported.has(problem)) return;

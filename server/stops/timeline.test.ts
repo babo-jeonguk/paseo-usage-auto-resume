@@ -32,7 +32,6 @@ test("a tail that names turns is judged by its latest prompt only when no turn i
   assert.deepEqual(scanned(entries), RESET);
   assert.deepEqual(live(entries, "new"), RESET);
   for (const turnId of [null, " ", "elsewhere"]) assert.equal(live(entries, turnId), null, `asked for ${turnId}`);
-  // The old turn's own error does not survive the later prompt.
   assert.equal(live(entries, "old"), null);
 });
 

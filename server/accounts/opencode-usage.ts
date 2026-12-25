@@ -183,7 +183,6 @@ export function createOpenCodeUsageReader(deps: {
   const fetchApi = deps.fetch ?? fetch;
   const log = deps.log ?? ((message: string) => console.warn(`[usage-auto-resume] ${message}`));
 
-  /** Null when the call itself failed. */
   async function goAnswer(key: string): Promise<{ ok: boolean; status: number; body?: unknown } | null> {
     try {
       return await timedRead(fetchApi, GO_USAGE_URL, { Authorization: `Bearer ${key}`, Accept: "application/json" }, async (response) => {
@@ -240,7 +239,6 @@ export function createOpenCodeUsageReader(deps: {
       });
       if (!idle) return unavailable("database_unavailable");
       if ("reason" in idle) return unavailable(idle.reason);
-      // The free route is local, so identity and usage modes read the same record and never fetch.
       const check = freeUsage(idle.data, at);
       if (check.auth === "unknown" && check.status === "unknown") reason("no_free_limit_record");
       return check;
@@ -289,7 +287,6 @@ export function createOpenCodeUsageReader(deps: {
         const retry = await goAnswer(goCandidate.key);
         if (retry?.ok) return parseGoResult(retry.body, goCandidate.identity);
       }
-      // A temporary failure, or a rejected Console key with a failed fallback, never binds a Console key.
       reason("usage_unavailable");
       return { auth: "subscription", status: "unknown" };
     }

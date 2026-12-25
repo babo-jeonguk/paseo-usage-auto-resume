@@ -5,7 +5,6 @@ import { continueEvidence, type ModelRequest } from "../e2e/continue-evidence.mj
 const MARK = "Continue the work.";
 const request = (api: string, last: string, fields: Partial<ModelRequest> = {}): ModelRequest => ({ api, counted: true, url: "/v1/messages", last, ...fields });
 
-/** A model log and a clock that only moves when the code waits; `later` adds requests at a time on it. */
 function world(log: ModelRequest[] = [], later: Array<[atMs: number, ...ModelRequest[]]> = []) {
   let now = 0;
   const trace: string[] = [];
@@ -53,7 +52,6 @@ test("Antigravity repeats earlier turns in each request, so a turn counts once",
 });
 
 test("a second continue fails the check, whether it comes with the first or shortly after", async () => {
-  // Found at 5 s; the second look is at 11 s.
   for (const later of [[[5000, request("claude", MARK), request("claude", MARK)]], [[5000, request("claude", MARK)], [11_000, request("claude", MARK)]]] as Array<Array<[number, ...ModelRequest[]]>>) {
     const w = world([], later);
     await assert.rejects(w.continues("claude").one(), /2 new continues to claude/);
@@ -68,7 +66,6 @@ test("no continue in time fails by naming the suite", async () => {
 
 test("after a restart every look first hands the plugin its API, and a daemon not yet ready is no failure", async () => {
   const w = world([], [[6000, request("claude", MARK)]]);
-  // It takes a moment, and the log is not read before it is over.
   w.state.handOver = async () => { await new Promise((resolve) => setImmediate(resolve)); w.trace.push("answered"); throw new Error("no daemon yet"); };
   const fresh = w.continues("claude");
   await fresh.one({ afterRestart: true });

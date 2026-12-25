@@ -1,5 +1,4 @@
-// Runs the account check against a real installed CLI (`npm run test:native`). Logins are fixtures in a temporary home
-// and HTTP is answered in-process, so no credential is used or sent. NATIVE_CLI selects claude or codex;
+// Runs the account check against a real installed CLI (`npm run test:native`). NATIVE_CLI selects claude or codex;
 // NATIVE_CLI_HANDSHAKE_ONLY, for a Codex that does not answer a fixture login, checks instead that it is given up on.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -16,7 +15,6 @@ const tool = process.env.NATIVE_CLI as "claude" | "codex" | undefined;
 const handshakeOnly = !!process.env.NATIVE_CLI_HANDSHAKE_ONLY;
 const onWindows = process.platform === "win32";
 const skip = tool ? false : "set NATIVE_CLI to claude or codex";
-/** 2100-01-01. */
 const FAR_FUTURE_SECONDS = 4_102_444_800;
 
 // Only the fixture homes below may decide which login the CLI and the plugin see.

@@ -81,7 +81,6 @@ export function planActions(tags: DistTags, pinned: string, issues: WatchIssue[]
   return actions;
 }
 
-/** `texts` are the issue body and its comments; an issue without a marker is not a watch issue. */
 export function readIssue(number: number, texts: string[]): WatchIssue | null {
   let line: string | undefined;
   const versions: string[] = [];

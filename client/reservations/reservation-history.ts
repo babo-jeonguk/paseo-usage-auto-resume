@@ -37,7 +37,6 @@ export function outcomeLabel(entry: Pick<HistoryEntry, "outcome" | "reason" | "k
       return "Dropped · interrupted by a restart";
     case "gave_up":
       if (entry.reason === "overload_retries") return "Gave up · overload retries exhausted";
-      // The bound counts limit and overload stops alike, so the label names neither.
       if (entry.reason === "attempts") return `Gave up · stopped ${MAX_ATTEMPTS} times in a row`;
       if (entry.reason === "retries") return `Gave up · stopped again after ${RETRY_DELAYS_MS.length} retries`;
       return "Gave up";
@@ -66,7 +65,6 @@ export function historySummary(entries: ReadonlyArray<Pick<HistoryEntry, "outcom
     .join(" · ");
 }
 
-/** The list spans two days, so every row carries its date. */
 export function historyDateLabel(iso: string): string {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }

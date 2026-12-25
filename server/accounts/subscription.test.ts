@@ -441,10 +441,6 @@ for (const [label, snapshot] of [
   });
 }
 
-/**
- * A `codex` that runs: it checks nothing, records each line it is sent, and answers with `replies`
- * by id. Ids 2 to 4 are answered together once all are in, last first, among lines to be skipped.
- */
 async function fakeCodex(t: TestContext, replies: Record<number, unknown>) {
   const dir = await mkdtemp(join(tmpdir(), "fake codex "));
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
@@ -490,7 +486,6 @@ test("a running Codex is asked for its login in one session, and for rate limits
     return { result, sent: await codex.sent() };
   };
 
-  // The same answers through the injected check give the same reading.
   const access = accessLaunch();
   const injected = await accessTokenReader(() => ({})).read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: access });
   assert.equal(injected.status, "limited");
@@ -500,12 +495,10 @@ test("a running Codex is asked for its login in one session, and for rate limits
     assert.deepEqual(token.sent, [...CODEX_REQUESTS, RATE_LIMITS_REQUEST]);
   }
 
-  // Refused rate limits are missing ones; the account was still read.
   const unread = await check({ ...answers, 5: refused }, access);
   assert.deepEqual(unread.result, { auth: "subscription", status: "unknown" });
   assert.deepEqual(unread.sent, [...CODEX_REQUESTS, RATE_LIMITS_REQUEST]);
 
-  // A saved login is read from the home Codex reports, and its rate limits are never asked of Codex.
   const saved = await codexLogin(t);
   const launch = { ...saved!, env: { ...saved!.env, CODEX_HOME: join(saved!.env.CODEX_HOME!, "missing") } };
   const login = await check({ 1: { result: { codexHome: saved!.env.CODEX_HOME } }, 2: { result: { account: { type: "chatgpt" } } }, 3: { result: { config: {} } }, 4: { result: { authMethod: "chatgpt" } } }, { launch });
@@ -514,7 +507,6 @@ test("a running Codex is asked for its login in one session, and for rate limits
   assert.deepEqual(login.sent, CODEX_REQUESTS);
 
   // An older Codex refuses the auth status, which leaves the login unknown; a refused account fails the check.
-  // With a token login the refused account could still be followed by the rate limits request.
   for (const refusal of [{ 4: refused }, { 2: refused, 4: { result: { authMethod: "chatgpt" } } }]) {
     const { result, sent } = await check({ ...answers, ...refusal }, access);
     assert.deepEqual(result, UNBOUND);
@@ -689,14 +681,12 @@ test("an inherited command with arguments cannot be probed, except by the CLIs t
 
 const GATEWAY = "https://gateway.example";
 const OPUS = "claude-opus-4-6";
-/** A home without Claude settings files, so the machine running the tests does not decide the route. */
 async function claudeHome(t: TestContext) {
   const home = await mkdtemp(join(tmpdir(), "resume-gateway-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   return home;
 }
 const trust = (provider: string, cli: "claude" | "codex", ...urls: string[]): TrustedGateways => ({ [provider]: { cli, urls } });
-/** The launch of a session whose requests were seen to go to `url`; `env` holds only its own values. */
 const openedOn = (url: string | null, env: Record<string, string> = {}) =>
   url === null ? captureLaunch({ env }) : routed(captureLaunch({ env }), routeFingerprint(url));
 
@@ -897,7 +887,6 @@ test("a gateway only Claude's settings files name is API billing until it is tru
   await writeFile(join(g.home, "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: GATEWAY } }));
   for (const launch of [undefined, openedOn(null), openedOn(GATEWAY)]) assert.deepEqual(await check(launch), { auth: "api", status: "unknown" });
   assert.equal(g.probes(), 0);
-  // A file Claude itself passes over leaves an ordinary login to its own check.
   await writeFile(join(g.home, "settings.json"), "");
   await check(undefined);
   assert.equal(g.probes(), 1);
@@ -926,7 +915,6 @@ test("a Codex configuration that leaves its own service in any way is no native 
   })({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(launch) });
   const builtin = (fields: Record<string, unknown>) => ({ model_providers: { openai: fields } });
   for (const config of [
-    // Values Codex would not write still leave the native login unproven.
     { model_provider: "" }, { model_provider: 7 }, builtin({ base_url: { url: GATEWAY } }),
     builtin({ env_key: "KEY" }), builtin({ experimental_bearer_token: "fixture" }), builtin({ auth: {} }), builtin({ requires_openai_auth: false }),
     { model_provider: "pool" }, { model_provider: "pool", model_providers: { pool: { env_key: "KEY" } } },
@@ -936,7 +924,6 @@ test("a Codex configuration that leaves its own service in any way is no native 
     assert.deepEqual(await check(config, "chatgpt"), { auth: "api", status: "unknown" }, label);
   }
   assert.equal(fetches, 0, "no usage is read for any of them");
-  // The controls: another provider's entry, and top-level values that are no URL, change nothing.
   for (const config of [{}, { model_provider: "openai", model_providers: { pool: { base_url: GATEWAY } } }, { openai_base_url: 7, chatgpt_base_url: GATEWAY }]) {
     assert.ok((await check(config, "chatgpt")).identity, JSON.stringify(config));
   }

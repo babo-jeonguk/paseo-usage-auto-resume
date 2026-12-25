@@ -31,7 +31,6 @@ test("countdowns of a day or more switch to days and hours, rounded up to the ho
   assert.equal(relativeLabel(after(168 * HOUR + 1 * MIN), now), "in 7d 1h");
   assert.equal(relativeLabel(after(168 * HOUR + 59 * MIN), now), "in 7d 1h");
   assert.equal(relativeLabel(after(169 * HOUR), now), "in 7d 1h");
-  // Seconds round the minute up first, which carries 23h 59m 30s over the day boundary.
   assert.equal(relativeLabel(after(23 * HOUR + 59 * MIN + 30_000), now), "in 1d");
 });
 

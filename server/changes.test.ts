@@ -68,7 +68,6 @@ test("a change listener is released on abort and the rest on cleanup", () => {
   subscriptions.clear();
   feed.notify();
   assert.deepEqual([first, second], [[0, 1], [0, 1, 2]], "cleanup releases the remaining listener");
-  // An abort after cleanup must not touch another subscription's listener.
   two.abort();
   feed.notify();
   assert.deepEqual(second, [0, 1, 2]);

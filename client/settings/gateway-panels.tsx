@@ -181,7 +181,6 @@ function AdvancedGateways({ providers, gateways, settings, edits, theme }: {
   );
 }
 
-/** Call it where the screen stays mounted, not where the provider settings are ready. */
 export function useGatewayPanels(hostId: string, providers: readonly DiscoveredProvider[], ready: Ready | null, theme: Theme): {
   under(provider: DiscoveredProvider): ReactElement | null;
   advanced: ReactElement | null;

@@ -68,7 +68,6 @@ for (const plan of ["pro", "max", "team"]) for (const window of ["five", "week"]
     const env = { ...authEnv, USER: "fixture-user", CLAUDE_CONFIG_DIR: home, CLAUDE_SECURESTORAGE_CONFIG_DIR: home };
     const service = `Claude Code-credentials-${createHash("sha256").update(home.normalize("NFC")).digest("hex").slice(0, 8)}`;
     const keychainRecord = JSON.stringify({ claudeAiOauth: { accessToken: "keychain-fixture-token", expiresAt: reset + 86_400_000 } });
-    // A stale fallback file must not shadow the valid selected Keychain record.
     await writeFile(join(home, ".credentials.json"), '{"claudeAiOauth":{"accessToken":"stale-file","expiresAt":1}}');
     let ready = false, reads = 0;
     const read = createSubscriptionReader({

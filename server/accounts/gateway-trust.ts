@@ -5,39 +5,21 @@ import { routeFingerprint } from "../session/session-launch";
 type BoundGateway = { cli?: UsageSource; gatewayUrl?: string };
 type ProviderGateway = BoundGateway & { provider: string };
 
-/**
- * Whether these settings no longer trust the gateway a reservation is bound to. Its other URLs do
- * not matter, and a row saved without its URL never counts.
- */
 const trustRemoved = ({ provider, cli, gatewayUrl }: ProviderGateway, settings: Pick<ProviderSettings, "trustedGateways">): boolean =>
   !!cli && !!gatewayUrl && !trustedUrls(settings.trustedGateways, provider, cli).some((url) => routeFingerprint(url) === gatewayUrl);
 
 export interface ProviderTrust {
   readonly settings: ProviderSettings;
-  /**
-   * Whether nothing else observed since the read began has changed the provider's trust, not even a change that was
-   * undone. What the read itself found new does not count. It holds for any check, with a gateway or without.
-   */
   unchanged(): boolean;
   removedAtRead(bound: BoundGateway): boolean;
-  /**
-   * Of trust alone, not of the session or the row. `bound-only`: trust changed since, so nothing the check read counts,
-   * its usage least of all, and only the bound gateway is left, which is not known to be removed.
-   */
   use(check: SubscriptionCheck, bound?: BoundGateway): "current" | "bound-only" | "none";
 }
 
 export interface GatewayTrust {
-  /** Takes the settings as they are now; null while they cannot be read. */
   observe(settings: ProviderSettings | null): void;
-  /**
-   * Reads and observes the settings in one step, so they are never paired with trust observed later. A read that
-   * disagrees with a change observed while it ran cannot tell which is newer. Null when that happens twice, or while
-   * the settings cannot be read.
-   */
+  /** A read that disagrees with a change observed while it ran cannot tell which is newer. */
   read(): Promise<ProviderSettings | null>;
   read(provider: string): Promise<ProviderTrust | null>;
-  /** `removedAtRead` by the settings last observed, without a read; false while they cannot be read. */
   removedNow(bound: ProviderGateway): boolean;
 }
 
@@ -46,7 +28,6 @@ const changedProviders = (left: TrustedGateways, right: TrustedGateways): string
     .filter((provider) => JSON.stringify(left[provider]) !== JSON.stringify(right[provider]));
 
 interface Revisions {
-  /** Advanced for every provider at once when the settings become unreadable or readable again. */
   readonly shared: number;
   readonly own: ReadonlyMap<string, number>;
 }
@@ -55,9 +36,7 @@ const sameRevision = (left: Revisions, right: Revisions, provider: string): bool
   left.shared === right.shared && left.own.get(provider) === right.own.get(provider);
 
 export function createGatewayTrust(source: () => Promise<ProviderSettings | null>): GatewayTrust {
-  /** Undefined before the first settings, which advance no revision. */
   let last: TrustedGateways | null | undefined;
-  /** Replaced whenever `last` changes, by the first settings too, so another object means another observation. */
   let now: Revisions = { shared: 0, own: new Map() };
   const trustIn = (settings: ProviderSettings | null) => settings && (settings.trustedGateways ?? {});
   const isLast = (next: TrustedGateways | null) => last && next ? !changedProviders(last, next).length : last === next;

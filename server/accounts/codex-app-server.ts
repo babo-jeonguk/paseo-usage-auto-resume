@@ -24,11 +24,8 @@ export const readCodexConfig: CodexConfigReader = (command, args, options) =>
 export interface CodexSnapshot {
   account: unknown;
   config: unknown;
-  /** `codexHome` from the initialize response, where this Codex keeps its login. */
   home?: unknown;
-  /** `getAuthStatus` without tokens; undefined when Codex refused it. */
   authStatus?: unknown;
-  /** `account/rateLimits/read`, asked only of an access token; undefined when refused. */
   rateLimits?: unknown;
 }
 

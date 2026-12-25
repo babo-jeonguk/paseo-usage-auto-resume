@@ -1,10 +1,6 @@
 import type { UsageSource } from "../../shared/settings";
 import { agrees, gatewayRoute, routed, type LaunchContext, type LaunchTokens, type RouteReading } from "./session-launch";
 
-// What is known of one session, from a real opening or a forget until the next. Pure: `session-freshness` keeps the
-// states, feeds them the events and runs the effects.
-// An event that completes late still goes to the session it began in.
-
 interface Launched {
   readonly provider: string;
   readonly launch: LaunchContext;
@@ -12,22 +8,11 @@ interface Launched {
 }
 
 export interface SessionState {
-  /** It began with an opening or a forget seen here, so nothing saved before counts for it. */
   readonly started: boolean;
-  /** The conflicts saved before this start were read for it. */
   readonly restored: boolean;
   readonly latest: Launched | null;
-  /**
-   * The only proof of the route: what the session opened on. `seen` is false when only a refresh or a reservation told
-   * of it, which never makes a gateway eligible.
-   */
   readonly opening: { readonly provider: string; readonly launch: LaunchContext; readonly seen: boolean; readonly reading: boolean } | null;
-  /**
-   * The CLI refreshes and stops found each provider running, null when a stop found no supported
-   * one. It reveals conflicts and proves nothing.
-   */
   readonly observed: ReadonlyMap<string, UsageSource | null>;
-  /** Refreshes read before the opening was, still to be compared with it. */
   readonly waiting: readonly Refreshed[];
   readonly pending: number;
   readonly conflict: boolean;
@@ -36,19 +21,16 @@ export interface SessionState {
 interface Refreshed { readonly launch: LaunchContext; readonly read: RouteReading }
 
 export type SessionEvent =
-  /** A real opening; `reading` when its route is still being read. */
   | ({ kind: "opened"; reading: boolean } & Launched)
   | { kind: "openingRead"; read: RouteReading | null }
   /** A refresh can fail and leave the session it was for running. */
   | ({ kind: "refreshed"; reading: boolean } & Launched)
   | { kind: "refreshRead"; provider: string; launch: LaunchContext; read: RouteReading | null }
-  /** `cli` is null when the provider no longer names one. */
   | { kind: "stopped"; provider: string; cli: UsageSource | null }
   | { kind: "recalled"; provider: string; launch: LaunchContext | undefined; cli: UsageSource | undefined }
   | { kind: "restored"; conflict: boolean }
   | { kind: "forgotten" };
 
-/** What to save after an event, in order. */
 export type SessionEffect =
   | { kind: "clearConflict" }
   | { kind: "markConflict"; provider: string }
@@ -64,7 +46,6 @@ function observe(state: SessionState, provider: string, cli: UsageSource | null)
   return { ...state, observed: new Map(state.observed).set(provider, cli), conflict: state.conflict || (known !== undefined && known !== cli) };
 }
 
-/** The opening against all it can be compared with now, whichever became known last. */
 function compared(state: SessionState): SessionState {
   const { opening } = state;
   if (!opening || opening.reading) return state;
@@ -134,7 +115,6 @@ export function transition(before: SessionState, event: SessionEvent): { state: 
   const state = compared(next(before, event));
   const effects: SessionEffect[] = [];
   if (event.kind === "opened" || event.kind === "forgotten") effects.push({ kind: "clearConflict" });
-  // A restored conflict is in the file already.
   else if (state.conflict && !before.conflict && event.kind !== "restored") {
     const provider = "provider" in event ? event.provider : state.opening!.provider;
     effects.push({ kind: "markConflict", provider });
@@ -145,13 +125,8 @@ export function transition(before: SessionState, event: SessionEvent): { state: 
   return { state, effects };
 }
 
-/** Whether routes are verified for a CLI at all; the others have no gateway to confuse with a login. */
 export const verifiesRoute = (source: UsageSource): boolean => source === "claude" || source === "codex";
 
-/**
- * Whether nothing leaves in doubt that the session runs `source` on the route `launch` tells of.
- * Every permission to send rests on this, read again at the moment it is used.
- */
 export function certain(state: SessionState, provider: string, launch: LaunchContext | undefined, source: UsageSource): boolean {
   if (!verifiesRoute(source)) return true;
   const cli = launch?.cli ?? state.observed.get(provider);

@@ -4,8 +4,7 @@ import { codexRoute } from "./codex-route";
 
 const A = "https://a.example", B = "https://b.example";
 
-// `opening` is saved with reservations, so its exact text must stay what earlier versions wrote. It is
-// written out here as they did: the base URL's fingerprint, then the model provider's.
+// `opening` is saved with reservations, so its exact text must stay what earlier versions wrote.
 const AT_A = "5224b8d23cc5bb9b85488acd4a74c927d6608ec0af7a8ca25a306e9c995dcee5";
 const AT_B = "b9b554a1a63bdbba0b4fb46444c5124ecf8e49611e1c2e816e687a90515e3e9a";
 const NOWHERE = "2dfd2d52735b1678a87a74efd47bc8dd478f3e7abe11e307e7283bc4d6fdcca7";

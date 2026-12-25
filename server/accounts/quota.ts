@@ -3,22 +3,14 @@ import type { UsageSource } from "../../shared/settings";
 
 export interface QuotaWindow { id: string; usedPct: number; resetAt: string | null }
 
-/** Every provider's readiness and renewal use this one rule. */
 export const isExhausted = (window: QuotaWindow): boolean => window.usedPct >= 100;
 
 export interface SubscriptionCheck {
   auth: "subscription" | "api" | "unknown";
   status: "ready" | "limited" | "unknown";
-  /** Account/organization and model scope, hashed; independent of rotating access tokens. */
   identity?: string;
   windows?: QuotaWindow[];
-  /**
-   * The identity of the trusted gateway route this check sees, null when its model is not known. `identity` equals it
-   * only when nothing leaves the session's route in doubt: a Claude session has to have opened on it, and a Codex one
-   * too when its opening was read.
-   */
   gateway?: string | null;
-  /** The provider now runs `to`, null for no supported CLI, so nothing else was read. */
   cliChanged?: { to: UsageSource | null };
 }
 
@@ -43,10 +35,6 @@ export function usageHold(check: SubscriptionCheck, at: Date): UsageHold {
   return { kind: "ready" };
 }
 
-/**
- * For a used-up window its own renewal, never the notice's. Otherwise the reset the notice stated, once the account is
- * verified, even while its usage is not. For a held continue, null leaves only a check.
- */
 function renewalFor(hold: UsageHold, stated: Date | null): Date | null {
   switch (hold.kind) {
     case "used_up":

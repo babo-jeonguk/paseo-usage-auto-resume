@@ -1,4 +1,3 @@
-/** Opt-in, read-only checks of this host's configured providers. Never sends a model prompt. */
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";

@@ -27,7 +27,6 @@ test("a time editor opens on the reservation's own minute and day, as of when it
 });
 
 test("a typed time and day live with the surface, so a row drawn again under another day heading keeps them", () => {
-  // Opened at 23:59:55 for 00:30:27 tomorrow; at midnight the list files the row under Today and syncs again.
   const opened = new Date(2026, 9, 6, 23, 59, 55).getTime();
   const row = job({ dueAt: new Date(2026, 9, 7, 0, 30, 27).toISOString() });
   const typed = run({ type: "open", kind: "time", job: row, now: opened }, { type: "set-time", entry: { text: "00:45", day: 1 } }, { type: "sync", jobs: [row] });
@@ -105,7 +104,6 @@ test("Escape closes only an untouched editor, ignoring spaces at either end", ()
 test("a save's result reaches only the editor that made it", () => {
   const first = run(open("note"), { type: "save" })!;
   assert.equal(editSession(first, { type: "saved", opened: first.opened }), null);
-  // The reservation was sent while saving, and the editor opened again on the agent's next one.
   const gone = editSession(first, { type: "sync", jobs: [] });
   const again = editSession(editSession(gone, open("note", { id: "a-2", dueAt: "2026-10-06T10:02:00.000Z" })), { type: "save" });
   for (const late of [
@@ -141,7 +139,6 @@ test("an open editor's locks", () => {
 });
 
 test("opening an editor records the moment it is opened, not the surface's last clock tick", () => {
-  // A surface's clock ticks every few seconds; one sampled at 23:59:55 must not anchor an editor opened after midnight.
   for (const editor of ["time", "note"] as const) {
     const before = Date.now();
     const event = openEditor(editor, job());
@@ -152,7 +149,6 @@ test("opening an editor records the moment it is opened, not the surface's last 
 });
 
 const on = (day: number, hours: number, minutes: number, seconds = 0, ms = 0) => new Date(2026, 9, day, hours, minutes, seconds, ms);
-/** A time editor on `row`, opened at `opened`; the clock starts there and moves only when told to. */
 function timeEditor(t: TestContext, row: ScheduledJob, opened = NOW) {
   let clock = opened;
   t.mock.method(Date, "now", () => clock);
@@ -212,7 +208,6 @@ test("the reservation's own minute only closes the editor, however it is spelled
       const field = editor.read();
       assert.deepEqual([field.feedback, field.disabled, field.save()], [{ kind: "time", dueAt: row.dueAt }, false, { kind: "close" }], `${name}: ${text}`);
     }
-    // The same minute on another day is a new time, whole minutes only.
     const [hours, minutes] = [new Date(row.dueAt).getHours(), new Date(row.dueAt).getMinutes()];
     editor.type(spellings[0], 1);
     assert.deepEqual(editor.read().save(), move(on(7, hours, minutes)), `${name}: tomorrow`);
@@ -237,7 +232,6 @@ test("a changed minute is checked against the reservation's reset as last refres
 });
 
 test("an editor open across midnight keeps the days it offered when it opened", (t) => {
-  // Opened at 23:59:55 for 00:30:27 tomorrow; read again five seconds after midnight.
   const row = job({ dueAt: on(7, 0, 30, 27).toISOString() });
   const editor = timeEditor(t, row, on(6, 23, 59, 55).getTime());
   const { choices } = editor.read();
@@ -250,7 +244,6 @@ test("an editor open across midnight keeps the days it offered when it opened", 
   editor.type("23:59", 0);
   assert.deepEqual(editor.read().feedback, EARLY("00:02"), "Today is October 6, now past");
   t.mock.restoreAll();
-  // Counted from the new day, a reservation two days out would be tomorrow's and lose its own choice.
   const further = timeEditor(t, job({ dueAt: on(8, 4, 13).toISOString() }), on(6, 23, 59, 55).getTime());
   further.at(on(7, 0, 0, 5));
   assert.deepEqual(further.read().choices.map(({ offset }) => offset), [0, 1, 2]);

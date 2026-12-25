@@ -5,10 +5,8 @@ import tseslint from "typescript-eslint";
 import { githubRepository } from "./scripts/comment-judgment.mts";
 import commentRules from "./scripts/eslint-comment-rules.mjs";
 
-// This repository's own issue in `owner/repo#1` form is work history too.
 const ownRepository = githubRepository(JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8")).repository);
 
-// Each side from top to bottom: a file imports only from its own folder and from folders on later lines.
 const sides = [
   [
     ["server"],
@@ -29,7 +27,6 @@ const sides = [
 const importDirection = sides.flatMap(side => side.flatMap((line, index) => line.map((folder) => {
   const lower = side.slice(index + 1).flat();
   const open = [folder, ...lower].map(to => posix.relative(folder, `${to}/file`).slice(0, -"file".length).replaceAll(".", "\\."));
-  // Any relative path but one to a file right in an open folder.
   const closed = new RegExp(`^(?=\\.)(?!(?:\\./)?(?:${open.join("|")})[^/\\\\]*[^./\\\\]$)`).source;
   const message = `${folder}/ imports only from ${["its own folder", ...lower.map(to => `${to}/`)].join(", ")} (sides in eslint.config.mjs).`;
   return {

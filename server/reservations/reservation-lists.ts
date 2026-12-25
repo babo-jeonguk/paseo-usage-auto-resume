@@ -8,10 +8,7 @@ export function createReservationLists(deps: {
   rows: Pick<StoredReservations, "list">;
   history: Pick<HistoryStore, "list">;
 }): { listScheduled(paseo: Paseo): Promise<ScheduledJob[]>; listHistory(paseo: Paseo): Promise<HistoryRow[]> } {
-  /**
-   * An agent that is gone or cannot be read only loses its details. A closed connection would make every row look gone,
-   * so there the read rejects and the request fails.
-   */
+  /** A closed connection would make every row look gone, so there the read rejects and the request fails. */
   const shown = (read: AgentRead) => (read.kind === "found" ? read : null);
 
   async function listScheduled(paseo: Paseo): Promise<ScheduledJob[]> {
@@ -38,7 +35,6 @@ export function createReservationLists(deps: {
             sending: job.state === "sending",
             waiting: job.waiting,
             note: job.note,
-            // The stored flag is authoritative; a row written before it existed reads the agent.
             background: job.background ?? (loaded ? await paseo.isBackground(loaded.agent) : false),
           };
         }),
@@ -59,7 +55,6 @@ export function createReservationLists(deps: {
         const loaded = shown(await paseo.agent(id));
         return [id, loaded ? { agent: loaded.agent, background: await paseo.isBackground(loaded.agent) } : null] as const;
       })),
-      // Joined beside the agent reads, so either failure reaches the caller as this request's.
       labels,
     ]);
     const agents = new Map(pairs);

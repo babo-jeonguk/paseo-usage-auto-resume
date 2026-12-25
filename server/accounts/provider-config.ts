@@ -11,7 +11,6 @@ type PathItem = { id: string; entry: ProviderEntry | undefined } | null;
 /** Provider plugins that run a supported CLI under their own ID, with no `extends` to follow. */
 const PLUGIN_PROVIDERS: ReadonlyMap<string, UsageSource> = new Map([["better-paseo-antigravity", "antigravity"]]);
 
-/** `null` marks a repeat and is the last item; a missing entry ends the chain as its final ID. */
 function* lineage(config: DaemonConfig, first: string): Generator<PathItem> {
   const visited = new Set<string>();
   let id: string | undefined = first;

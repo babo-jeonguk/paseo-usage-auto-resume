@@ -23,7 +23,6 @@ interface DayGroup {
   jobs: ScheduledJob[];
 }
 
-/** Expects the jobs sorted by due time. */
 export function groupByDay(jobs: readonly ScheduledJob[], now: number): DayGroup[] {
   const groups: DayGroup[] = [];
   for (const job of jobs) {
@@ -69,7 +68,6 @@ function waitingLabel(job: ScheduledJob): string | null {
   }
 }
 
-/** `left` is compact on screen, or in words for screen readers. */
 export function reservationStateLine(surface: "list" | "controls", job: ScheduledJob, left: string): string {
   if (job.sending) return "Continuing…";
   if (!job.enabled) return surface === "list" ? "Skipped" : "Off";

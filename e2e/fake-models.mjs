@@ -28,7 +28,6 @@ createServer((req, res) => {
     const counted = api !== 'other' && !url.includes('count_tokens');
     if (logFile) appendFileSync(logFile, JSON.stringify({ t: new Date().toISOString(), api, counted, method: req.method, url: url.slice(0, 80), mode, last: last.slice(-8000), turns }) + '\n');
     const json = (status, headers, obj) => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(obj)); };
-    // Keep a turn running by answering normally only after delayMs, so a restart can interrupt it.
     if (mode === 'hang') return void setTimeout(respond, c.delayMs ?? 120000);
     return respond();
 

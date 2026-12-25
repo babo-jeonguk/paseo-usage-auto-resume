@@ -7,9 +7,6 @@ import { codexRoute } from "./accounts/codex-route";
 import { fingerprint } from "./session/session-launch";
 import { ended, failed, NOW, world } from "./test-flows";
 
-// What lets the plugin ask a trusted gateway for its usage, plan on it and send, and what takes that away. Every loss
-// meets every place that needs the permission, while the work there is under way.
-
 const NO_RESET = "You've hit your usage limit.", LIMIT = "You've hit your usage limit. Try again in 2 hours.";
 const URL = "http://codex-lb:2455/backend-api/codex", USAGE = "usage http://codex-lb:2455/v1/usage";
 const RENEWS = "2026-10-06T05:00:00.000Z";
@@ -17,14 +14,11 @@ const trustedGateways = { work: { cli: "codex" as const, urls: [URL] } };
 const TRUSTING: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways };
 const CODEX = { model_provider: "lb", model_providers: { lb: { base_url: URL, env_key: "GATEWAY_KEY" } } };
 const WORK = { extends: "codex", env: { GATEWAY_KEY: "fixture-key" } };
-/** What the agent's session opened with, which its account checks must be made with. */
 const ENV = { CODEX_HOME: "/session/codex", CODEX_ACCESS_TOKEN: "fixture-session-token" };
 const usedUp = (used: number) => ({ limits: [{ limit_type: "credits", limit_window: "5h", max_value: 100, current_value: used, reset_at: RENEWS }] });
 
-/** An agent on a trusted gateway whose usage is used up, in a session seen opening unless `opened` is false. */
 async function onGateway(t: TestContext, opened = true) {
   let reads = 0;
-  // Each read of the agent can be told apart by its title.
   const a1 = { provider: "work", model: "m", cwd: "/repo", get title() { return `read ${reads += 1}`; } };
   const w = await world(t, {
     agents: { a1 }, providers: { work: WORK }, settings: TRUSTING, codexConfig: CODEX, codexAnswers: true, usage: () => usedUp(100),
@@ -54,26 +48,21 @@ async function onGateway(t: TestContext, opened = true) {
 type Scene = Awaited<ReturnType<typeof onGateway>>;
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 
-/** How Resume now answers and what is left of the reservation, once a delivery could not go on. */
 const LEFT = {
   kept: { answer: { result: "changed" }, row: "same", results: [] },
   unread: { answer: { result: "unavailable" }, row: "same", results: [] },
-  /** Nothing is known of its usage: the tick looks again later. */
   unknown: { answer: { result: "unverified", waiting: "usage" }, row: "later", results: [] },
   distrusted: { answer: { result: "canceled", reason: "api_route" }, row: null, results: ["canceled/api_route"] },
   archived: { answer: { result: "changed" }, row: null, results: ["canceled/archived"] },
 } as const;
-/** The reset a stop is planned on: the gateway's own, none, or undefined for no reservation at all. */
 const PLANNED = { usage: RENEWS, blind: null, nothing: undefined };
 
-/** Where the permission is needed: the step of the flow, by its name and how often it came, during which it can be lost. */
 const PLANNING = { "the usage check": ["account", 1], "the write": ["write a1", 1] } as const;
 const DELIVERY = {
   "the usage check": ["account", 1], "the last route check": ["account", 2], "the claim": ["write a1", 1],
   "the prompt": ["resume settings", 1], "the last settings read": ["settings", 4],
 } as const;
 
-/** A thing that takes the permission away, and what it leaves at each place. */
 interface Loss {
   happens(w: Scene): unknown;
   planning: { [P in keyof typeof PLANNING]: keyof typeof PLANNED };
@@ -93,9 +82,7 @@ const LOSSES = {
   "the session closes": { happens: (w) => w.resumer.sessionClosed("a1"), planning: planning("nothing"), delivery: delivery("kept") },
   "another session opens": { happens: (w) => void w.open(), planning: planning("nothing"), delivery: delivery("kept") },
   "the session is refreshed": { happens: (w) => void w.open("refresh"), planning: planning("nothing"), delivery: delivery("kept") },
-  // The claim is not archived, so what it gives back is left for the next check of the agent.
   "the agent is archived": { happens: (w) => void w.resumer.forget("a1"), planning: planning("nothing"), delivery: delivery("archived", { "the prompt": "kept", "the last settings read": "kept" }) },
-  // Another stop finds the provider on another CLI, so which route the session runs on is unknown. What was read before stays.
   "the route comes into doubt": {
     async happens(w) {
       w.now.providers = { work: { extends: "acp" } };
@@ -139,7 +126,6 @@ test("a gateway's usage is asked, and a continue sent, only while its trust and 
         assert.ok(reached(), label);
         assert.equal(w.count(USAGE), loss && place === "the usage check" ? 0 : 1, label);
         assert.equal(w.count("send "), loss ? 0 : 1, label);
-        // Nothing past the claim is read once the claim was refused.
         assert.equal(w.count("resume settings"), !loss || place === "the prompt" || place === "the last settings read" ? 1 : 0, label);
         const [after = null] = await w.rows();
         if (!loss) {
@@ -171,7 +157,6 @@ test("another route found by the last route check cancels, unless trust changed 
 test("nothing runs between the last permission and the send: what takes it away first stops the continue", async (t) => {
   for (const name of ["the session closes", "trust is removed"] as const) {
     const outcomes = new Set<string>();
-    // The loss is queued ever later after the last settings were asked for, one promise turn at a time.
     for (let turns = 0; turns < 40; turns += 1) {
       const w = await onGateway(t);
       const row = await w.due();
@@ -215,7 +200,6 @@ test("an account is asked for as its agent, its session and the settings are, an
     }],
     ["Resume now", true, true, 1, async (w, paseo) => {
       const row = await w.due(), bound = await identity(w);
-      // Other settings since the first check, which the last one goes by.
       const later = { work: { cli: "codex" as const, urls: [URL, "https://other.example"] } };
       during(w, [USAGE, 1], () => { w.now.settings = { ...TRUSTING, trustedGateways: later }; });
       await w.resumer.resumeNow(paseo, "a1", { id: row.id, dueAt: row.dueAt });
@@ -229,7 +213,6 @@ test("an account is asked for as its agent, its session and the settings are, an
     assert.deepEqual(plain(w.asked.map(({ agent, paseo: _paseo, ...request }) => ({ ...request, title: agent.title }))), expected, name);
     assert.ok(w.asked.every((request) => request.paseo === paseo), name);
     assert.deepEqual([!!(await identity(w)), w.count(USAGE)], [proved, usage], name);
-    // What the checks made of it: the agent's own folder, and the session's own login over the provider's variables.
     assert.deepEqual(w.launched.map(({ cwd, env }) => [cwd, env.CODEX_HOME, env.CODEX_ACCESS_TOKEN, env.GATEWAY_KEY]),
       expected.map(() => ["/repo", ...(opened ? [ENV.CODEX_HOME, ENV.CODEX_ACCESS_TOKEN] : [process.env.CODEX_HOME, process.env.CODEX_ACCESS_TOKEN]), "fixture-key"]), name);
   }

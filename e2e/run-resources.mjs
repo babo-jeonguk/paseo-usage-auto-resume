@@ -1,4 +1,3 @@
-// A scenario says when the daemon stops, crashes or starts again; whatever happens in it, `use` ends every process.
 import { execFileSync } from 'node:child_process';
 
 const isWin = process.platform === 'win32';
@@ -16,9 +15,6 @@ const killTree = (child, signal) => {
   try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch {} }
 };
 
-/**
- * `host` starts and reaches the real things; see run-resources.d.mts. One transition runs at a time.
- */
 export function runResources(host) {
   const helpers = [];
   let daemon = null, client = null;

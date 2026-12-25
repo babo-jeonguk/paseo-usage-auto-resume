@@ -4,8 +4,6 @@ import { agentGate, turnAction, type TurnEvent } from "./decisions";
 import type { PaseoAgent } from "../paseo/paseo-types";
 import type { ResumeJob } from "./reservation-row";
 
-// One case per cell of the table in docs/behavior.md.
-
 const BASELINE = "2026-10-06T02:00:00.000Z";
 const LATER = "2026-10-06T03:00:00.000Z";
 
