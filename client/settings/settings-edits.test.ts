@@ -106,7 +106,7 @@ test("a failed save is told once, beside its own control, when its error arrives
   for (let i = 0; i < 3; i++) {
     const shown = p.ready();
     assert.deepEqual(shown.provider({ ...mine }).note, { message: "Couldn’t turn off My Codex. Try again.", reload: null });
-    assert.equal(shown.background.note, null);
+    assert.deepEqual([shown.provider({ id: "other", label: "My Codex" }).note, shown.background.note], [null, null]);
   }
   assert.deepEqual(p.said, ["warn: [usage-auto-resume] settings save failed: EACCES /secret/path", "error: Couldn’t turn off My Codex. Try again."]);
 
@@ -189,9 +189,14 @@ test("one document's failure never shows for the other", async (t) => {
   void r.ready().prompt.save("x", () => {});
   await r.doc.answer(true);
   await p.doc.answer(false);
-  p.doc.publish({ saveError: "no" });
-  assert.ok(p.ready().provider({ id: "prompt", label: "Prompt" }).note);
+  p.doc.publish({ saveError: CONFLICT });
+  const { note } = p.ready().provider({ id: "prompt", label: "Prompt" });
   assert.equal(r.ready().prompt.note, null);
+  const reloaded = press(note);
+  await p.doc.answer(true);
+  await reloaded;
+  assert.equal(p.ready().provider({ id: "prompt", label: "Prompt" }).note, null);
+  assert.deepEqual([p.doc.writes.at(-1)!.op, r.doc.writes.length], ["reload", 1], "Reload reads the document that failed");
 });
 
 test("a typed prompt is let go only once it is saved", async (t) => {
@@ -313,9 +318,8 @@ test("a provider named like another control of the screen shares no failure with
     assert.ok(damaged.status === "invalid");
     await failing(p, damaged.documentReset.save());
     p.doc.publish({ status: "ready" });
-    assert.equal(p.ready().provider(named("reset")).note, null);
-    p.doc.publish({ status: "invalid" });
-    assert.equal(told(p.render().documentReset.note), "Couldn’t save the provider settings. Try again.");
+    const shown = p.ready();
+    assert.deepEqual([told(shown.provider(named("reset")).note), told(shown.documentReset.note)], [null, "Couldn’t save the provider settings. Try again."]);
   });
   await t.test("the provider fails and the settings are damaged afterwards", async (t) => {
     const p = providers(t);
@@ -355,6 +359,7 @@ test("a trusted gateway save changes only that provider, and its failure shows b
   const shown = p.ready();
   assert.ok(shown.trustedGateways(work).note?.reload);
   assert.equal(shown.trustedGateways({ ...work, cli: "codex" }).note, null, "the same ID on another CLI has no gateway error");
+  assert.equal(shown.trustedGateways({ ...work, id: "claude-home" }).note, null, "nor has another provider of the same CLI");
   assert.ok(p.ready().trustedGateways({ ...work }).note?.reload, "a later render keeps the failure");
   assert.equal(shown.provider(work).note, null, "the provider's own switch did not fail");
   assert.equal(shown.trustedGateways({ id: "codex-sub", label: "Codex", cli: "codex" }).note, null);

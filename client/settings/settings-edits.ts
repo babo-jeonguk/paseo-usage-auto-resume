@@ -124,6 +124,7 @@ function controlsOf(
       };
       return { note, run: (target: SaveTarget, write: () => Promise<boolean>) => state.run(key, target, write) };
     },
+    retryRead: () => settings.reload(),
     afterCommit: () => shown.announce(effects),
   };
 }
@@ -144,8 +145,7 @@ function trustGateways(values: ProviderSettings, provider: { id: string; cli: Tr
 }
 
 function bindProviders(state: State, settings: Providers, effects: Effects): Bound<ProviderEdits> {
-  const { control, afterCommit } = controlsOf(state, settings, effects);
-  const retryRead = () => settings.reload();
+  const { control, retryRead, afterCommit } = controlsOf(state, settings, effects);
   const reset = control(RESET_PROVIDERS_KEY);
   if (settings.status === "ready") {
     // `values` and `revision` must come from the same render, here and in `bindResume`: Paseo refuses a save whose
@@ -156,14 +156,14 @@ function bindProviders(state: State, settings: Providers, effects: Effects): Bou
       status: "ready",
       retryRead,
       documentReset: { note: reset.note },
-      provider: (provider) => {
-        const { note, run } = control(provider.id);
+      provider: ({ id, label }) => {
+        const { note, run } = control(id);
         return {
           note,
           save: async (on) => {
-            const saved = await run({ kind: "switch", label: provider.label, on }, () =>
-              settings.save(switchProvider(values, provider.id, on), revision));
-            if (saved) effects.success(`${provider.label} turned ${on ? "on" : "off"}`);
+            const saved = await run({ kind: "switch", label, on }, () =>
+              settings.save(switchProvider(values, id, on), revision));
+            if (saved) effects.success(`${label} turned ${on ? "on" : "off"}`);
             return saved;
           },
         };
@@ -177,13 +177,13 @@ function bindProviders(state: State, settings: Providers, effects: Effects): Bou
           return saved;
         },
       },
-      trustedGateways: (provider) => {
-        const { note, run } = control(gatewaysKey(provider.id, provider.cli));
+      trustedGateways: ({ id, label, cli }) => {
+        const { note, run } = control(gatewaysKey(id, cli));
         return {
           note,
           save: async (urls, successMessage) => {
-            const saved = await run({ kind: "named", name: `trusted gateways for ${provider.label}` }, () =>
-              settings.save(trustGateways(values, provider, urls), revision));
+            const saved = await run({ kind: "named", name: `trusted gateways for ${label}` }, () =>
+              settings.save(trustGateways(values, { id, cli }, urls), revision));
             if (saved) effects.success(successMessage);
             return saved;
           },
@@ -200,8 +200,7 @@ function bindProviders(state: State, settings: Providers, effects: Effects): Bou
 }
 
 function bindResume(state: State, settings: Resume, effects: Effects): Bound<ResumeEdits> {
-  const { control, afterCommit } = controlsOf(state, settings, effects);
-  const retryRead = () => settings.reload();
+  const { control, retryRead, afterCommit } = controlsOf(state, settings, effects);
   const reset = control("reset");
   if (settings.status === "ready") {
     const { values, revision } = settings;
