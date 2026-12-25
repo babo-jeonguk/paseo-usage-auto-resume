@@ -85,7 +85,7 @@ export async function uiPhase(run) {
     // An empty list has no Turn all button; its empty state also shows that the screen loaded.
     await expect(page.getByRole('button', { name: /^Turn all (off|on)$/ }).or(page.getByText('Nothing scheduled', { exact: true }))).toBeVisible({ timeout: 60000 });
   };
-  // The section heading the screen files a reservation under, as client/format.ts dayLabel writes it.
+  // The section heading the screen files a reservation under, as client/reservations/local-time.ts dayLabel writes it.
   const dayLabel = (ms) => {
     const day = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
     const days = Math.round((day(ms) - day(Date.now())) / 86400000);

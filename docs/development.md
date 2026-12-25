@@ -42,8 +42,11 @@ When a turn ends, the plugin decides what ended it. If a limit or an overload di
 | `server/accounts/` | Which CLI, login and route a provider means, and what its account has left | A CLI changes its login, configuration or usage answer, or a rule for trusted gateways changes |
 | `server/session/` | What an agent's session was opened with, and whether that still holds | What has to be remembered of a session changes |
 | `server/paseo/` | What the plugin asks of Paseo about agents, timelines and providers, and how it sends a continue | Paseo answers one of these differently, or the plugin has to ask something new |
+| `client/reservations/` | The Auto Resume screen and a conversation's button and popover: what they show of a reservation and how they change it | A reservation is shown, worded or edited differently |
+| `client/settings/` | The settings screen: its switches, the continue prompt and the trusted gateways, and how a change is saved | A setting is shown, edited or saved differently |
+| `client/common/` | What both draw in the same way, and the names of the caches they share | Both have to change together |
 
-A file imports only from its own folder, from folders below it in this table, and from `shared/`. A test sits beside what it tests. Tests of whole flows sit in `server/`, and so do the OpenCode reader's, which share their fixtures with OpenCode's flows.
+Within `server/`, a file imports only from its own folder, from folders below it in this table, and from `shared/`. In `client/`, `reservations/` and `settings/` do not import each other: what both use is in `client/common/`, which imports neither. A test sits beside what it tests. Tests of whole flows sit in `server/`, and so do the OpenCode reader's, which share their fixtures with OpenCode's flows.
 
 These principles explain most of the code:
 
