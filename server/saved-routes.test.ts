@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { DEFAULT_PROVIDER_SETTINGS, type TrustedGateways } from "../shared/settings";
-import type { ResumeJob } from "./reservation-row";
+import type { ResumeJob } from "./reservations/reservation-row";
 import { ended, failed, PROMPTED, STOPPED, world } from "./test-flows";
-import { managedSettings } from "./test-home";
+import { managedSettings } from "./accounts/test-home";
 
 // What a reservation holds of the route its session opened on and of the gateway its stop was bound
 // to. Reservations saved by earlier versions hold the same texts and are compared with them, so each

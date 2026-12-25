@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings } from "../shared/settings";
-import type { ResumeJob } from "./reservation-row";
-import { routeFingerprint } from "./session-launch";
+import type { ResumeJob } from "./reservations/reservation-row";
+import { routeFingerprint } from "./session/session-launch";
 import { ended, failed, NOW, PROMPTED, STOPPED, world, type Flow, type World } from "./test-flows";
-import { trustedGatewayIdentity } from "./trusted-gateway";
+import { trustedGatewayIdentity } from "./accounts/trusted-gateway";
 
 // Whole flows against Paseo's own API: every call they make on it, in one order with the settings,
 // the stored rows and the account checks. A read that is added, dropped or moved can let a continue
