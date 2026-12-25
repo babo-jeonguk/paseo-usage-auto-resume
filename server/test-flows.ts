@@ -5,14 +5,14 @@ import type { TestContext } from "node:test";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings } from "../shared/settings";
-import type { AccountRequest } from "./account-request";
-import { createHistoryStore } from "./history";
-import { createPaseoBinder } from "./paseo-adapter";
-import type { ResumeJob } from "./reservation-row";
+import type { AccountRequest } from "./accounts/account-request";
+import { createHistoryStore } from "./reservations/history";
+import { createPaseoBinder } from "./paseo/paseo-adapter";
+import type { ResumeJob } from "./reservations/reservation-row";
 import { createResumer } from "./resumer";
-import { createJobStore } from "./store";
-import { createSubscriptionReader } from "./subscription";
-import { rawPaseo } from "./test-paseo";
+import { createJobStore } from "./reservations/store";
+import { createSubscriptionReader } from "./accounts/subscription";
+import { rawPaseo } from "./paseo/test-paseo";
 
 // The whole plugin core on a fake Paseo, for the tests of whole flows: real stores in a folder of
 // their own, the real account checks on fake CLIs and endpoints, and one trace of all it asks for.

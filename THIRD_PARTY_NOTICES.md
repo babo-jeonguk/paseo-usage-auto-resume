@@ -6,7 +6,7 @@ These projects informed the implementation. Their MIT notices are retained below
 
 Source: https://github.com/panrafal/paseo-plugins
 
-Reset-time parsing reference for server/limit.ts.
+Reset-time parsing reference for server/stops/limit.ts.
 
 ```text
 MIT License
@@ -36,7 +36,7 @@ SOFTWARE.
 
 Source: https://github.com/keefeere/paseo-continuity
 
-Reset-time parsing and limit classification reference for server/limit.ts.
+Reset-time parsing and limit classification reference for server/stops/limit.ts.
 
 ```text
 MIT License
@@ -66,7 +66,7 @@ SOFTWARE.
 
 Source: https://github.com/ortschun/paseo-limits
 
-Usage-window selection reference for server/quota.ts, server/codex-usage.ts and server/claude-usage.ts.
+Usage-window selection reference for server/accounts/quota.ts, server/accounts/codex-usage.ts and server/accounts/claude-usage.ts.
 
 ```text
 MIT License
@@ -96,7 +96,7 @@ SOFTWARE.
 
 Source: https://github.com/tomgrin10/paseo-defer
 
-Persisted-queue design reference for server/resumer.ts, server/reservation-row.ts and server/store.ts.
+Persisted-queue design reference for server/resumer.ts, server/reservations/reservation-row.ts and server/reservations/store.ts.
 
 ```text
 MIT License

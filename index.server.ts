@@ -1,10 +1,10 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createChangeFeed, createChangeSubscriptions } from "./server/changes";
-import { createHistoryStore } from "./server/history";
-import { createPaseoBinder } from "./server/paseo-adapter";
-import { discoverGateway, discoverProviders } from "./server/providers";
+import { createHistoryStore } from "./server/reservations/history";
+import { createPaseoBinder } from "./server/paseo/paseo-adapter";
+import { discoverGateway, discoverProviders } from "./server/accounts/providers";
 import { createResumer } from "./server/resumer";
-import { createJobStore } from "./server/store";
+import { createJobStore } from "./server/reservations/store";
 import { changesSubscription, discoverGatewayRpc, listHistoryRpc, listProvidersRpc, listScheduledRpc, rescheduleRpc, resumeNowRpc, setAllEnabledRpc, setEnabledRpc, setNoteRpc } from "./shared/rpc";
 import { providerSettings, resumeSettings } from "./shared/settings";
 

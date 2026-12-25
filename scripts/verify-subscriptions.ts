@@ -4,10 +4,10 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { PaseoAgent } from "../server/paseo-types";
-import { createSubscriptionReader } from "../server/subscription";
-import { createClaudeCredentialReader } from "../server/claude-credentials";
-import { cliFor, providerLaunch } from "../server/provider-config";
+import type { PaseoAgent } from "../server/paseo/paseo-types";
+import { createSubscriptionReader } from "../server/accounts/subscription";
+import { createClaudeCredentialReader } from "../server/accounts/claude-credentials";
+import { cliFor, providerLaunch } from "../server/accounts/provider-config";
 
 async function main() {
   if (!process.argv.includes("--live")) {

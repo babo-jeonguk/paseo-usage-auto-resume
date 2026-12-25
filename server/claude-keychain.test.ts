@@ -4,17 +4,17 @@ import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { createPaseoBinder, type RawPaseo } from "./paseo-adapter";
-import type { PaseoAgent } from "./paseo-types";
-import { captureLaunch } from "./session-launch";
-import { createSubscriptionReader } from "./subscription";
-import { createClaudeCredentialReader } from "./claude-credentials";
+import { createPaseoBinder, type RawPaseo } from "./paseo/paseo-adapter";
+import type { PaseoAgent } from "./paseo/paseo-types";
+import { captureLaunch } from "./session/session-launch";
+import { createSubscriptionReader } from "./accounts/subscription";
+import { createClaudeCredentialReader } from "./accounts/claude-credentials";
 import { createResumer } from "./resumer";
-import { createJobStore } from "./store";
+import { createJobStore } from "./reservations/store";
 import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
-import { nowhere } from "./test-home";
-import { scriptedPaseo } from "./test-paseo";
+import { nowhere } from "./accounts/test-home";
+import { scriptedPaseo } from "./paseo/test-paseo";
 
 const NOW = new Date("2026-10-20T00:00:00Z");
 const authEnv = Object.fromEntries(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",

@@ -28,9 +28,9 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsx --import ./server/test-home.ts --test client/*.test.ts server/*.test.ts shared/*.test.ts scripts/*.test.ts",
-    "test:focus": "tsx --import ./server/test-home.ts --test",
-    "test:native": "tsx --test server/native-cli.integration.ts",
+    "test": "tsx --import ./server/accounts/test-home.ts --test \"*.test.ts\" \"client/**/*.test.ts\" \"server/**/*.test.ts\" \"shared/**/*.test.ts\" \"scripts/**/*.test.ts\"",
+    "test:focus": "tsx --import ./server/accounts/test-home.ts --test",
+    "test:native": "tsx --test server/accounts/native-cli.integration.ts",
     "check": "npm run typecheck && npm test"
   },
   "devDependencies": {

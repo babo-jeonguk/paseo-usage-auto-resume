@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings } from "../shared/settings";
-import type { AccountRequest } from "./account-request";
-import type { ResumeJob } from "./reservation-row";
-import { codexRoute } from "./codex-route";
-import { fingerprint } from "./session-launch";
+import type { AccountRequest } from "./accounts/account-request";
+import type { ResumeJob } from "./reservations/reservation-row";
+import { codexRoute } from "./accounts/codex-route";
+import { fingerprint } from "./session/session-launch";
 import { ended, failed, NOW, world } from "./test-flows";
 
 // What lets the plugin ask a trusted gateway for its usage, plan on it and send a continue, and what
