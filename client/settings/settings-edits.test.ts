@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways } from "../../shared/settings";
-import { createSettingsEdits, gatewaysKey, OVERLOAD_RETRY_LABEL } from "./settings-edits";
+import { BACKGROUND_KEY, createSettingsEdits, gatewaysKey, OVERLOAD_RETRY_LABEL, RESET_PROVIDERS_KEY } from "./settings-edits";
 
 const CONFLICT = "Settings changed on another client. Reload before saving again.";
 type Write<V> = { op: "save"; values: V; revision: string } | { op: "reset" } | { op: "reload" };
@@ -104,18 +104,18 @@ test("a failed save is told once, beside its own control, when its error arrives
   for (let i = 0; i < 3; i++) {
     const shown = p.render();
     assert.deepEqual(shown.failureFor("mine"), { message: "Couldn’t turn off My Codex. Try again.", reload: false });
-    assert.equal(shown.failureFor("background"), null);
+    assert.equal(shown.failureFor(BACKGROUND_KEY), null);
   }
   assert.deepEqual(p.said, ["warn: [usage-auto-resume] settings save failed: EACCES /secret/path", "error: Couldn’t turn off My Codex. Try again."]);
 
   void p.ready().background(true);
   assert.equal(p.render().failureFor("mine"), null);
   await p.doc.answer(false);
-  assert.equal(p.render().failureFor("background")!.message, "Couldn’t turn on Resume background agents. Try again.");
+  assert.equal(p.render().failureFor(BACKGROUND_KEY)!.message, "Couldn’t turn on Resume background agents. Try again.");
   assert.equal(p.said.length, 4, "the same text is told again for a new attempt");
   void p.ready().background(true);
   await p.doc.answer(true);
-  assert.equal(p.render().failureFor("background"), null);
+  assert.equal(p.render().failureFor(BACKGROUND_KEY), null);
   assert.equal(p.said.at(-1), "success: Background agents turned on");
 });
 
@@ -128,7 +128,7 @@ test("a render keeps its own failure and error when another save fails before it
   void p.ready().background(true);
   p.said.length = 0;
   await p.doc.answer(false);
-  assert.equal(late.edits.failureFor("background"), null);
+  assert.equal(late.edits.failureFor(BACKGROUND_KEY), null);
   assert.equal(late.edits.failureFor("mine")!.reload, true);
 
   p.doc.publish({ saveError: "EACCES" });
@@ -227,7 +227,7 @@ test("a blank prompt and a reset both save the default; a reset with nothing sav
 });
 
 test("only a damaged document can be reset, quietly, and only a readable one edited", async (t) => {
-  for (const [make, name] of [[providers, "provider settings"], [resume, "resume settings"]] as const) {
+  for (const [make, name, key] of [[providers, "provider settings", RESET_PROVIDERS_KEY], [resume, "resume settings", "reset"]] as const) {
     const d = make(t);
     for (const status of ["loading", "error"]) {
       d.doc.publish({ status });
@@ -245,12 +245,52 @@ test("only a damaged document can be reset, quietly, and only a readable one edi
     };
     await reset(false);
     d.doc.publish({ saveError: "no" });
-    assert.equal(d.render().failureFor("reset")!.message, `Couldn’t save the ${name}. Try again.`);
+    assert.equal(d.render().failureFor(key)!.message, `Couldn’t save the ${name}. Try again.`);
     d.said.length = 0;
     await reset(true);
-    assert.equal(d.render().failureFor("reset"), null);
+    assert.equal(d.render().failureFor(key), null);
     assert.deepEqual([d.said, d.doc.writes], [[], [{ op: "reset" }, { op: "reset" }]]);
   }
+});
+
+test("a provider named like another control of the screen shares no failure with it", async (t) => {
+  const named = (id: string) => ({ id, label: `My ${id}` });
+  const off = (id: string) => `Couldn’t turn off My ${id}. Try again.`;
+  const shownBy = (p: ReturnType<typeof providers>, id: string, control: string) => {
+    const shown = p.render();
+    return { provider: shown.failureFor(id)?.message, control: shown.failureFor(control)?.message };
+  };
+  const failing = async (p: ReturnType<typeof providers>, save: Promise<boolean>) => {
+    await p.doc.answer(false);
+    assert.equal(await save, false);
+    p.doc.publish({ saveError: "no" });
+  };
+
+  await t.test("the background card fails", async (t) => {
+    const p = providers(t);
+    await failing(p, p.ready().background(true));
+    assert.deepEqual(shownBy(p, "background", BACKGROUND_KEY), { provider: undefined, control: "Couldn’t turn on Resume background agents. Try again." });
+  });
+  await t.test("the provider beside the background card fails", async (t) => {
+    const p = providers(t);
+    await failing(p, p.ready().provider(named("background"), false));
+    assert.deepEqual(shownBy(p, "background", BACKGROUND_KEY), { provider: off("background"), control: undefined });
+  });
+  await t.test("a reset fails and another client repairs the settings", async (t) => {
+    const p = providers(t);
+    p.doc.publish({ status: "invalid" });
+    const damaged = p.render();
+    assert.ok(damaged.status === "invalid");
+    await failing(p, damaged.resetDocument());
+    p.doc.publish({ status: "ready" });
+    assert.deepEqual(shownBy(p, "reset", RESET_PROVIDERS_KEY), { provider: undefined, control: "Couldn’t save the provider settings. Try again." });
+  });
+  await t.test("the provider fails and the settings are damaged afterwards", async (t) => {
+    const p = providers(t);
+    await failing(p, p.ready().provider(named("reset"), false));
+    p.doc.publish({ status: "invalid" });
+    assert.deepEqual(shownBy(p, "reset", RESET_PROVIDERS_KEY), { provider: off("reset"), control: undefined });
+  });
 });
 
 test("the Labs failure names the switch as the screen does", async (t) => {

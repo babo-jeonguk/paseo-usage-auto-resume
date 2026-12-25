@@ -7,9 +7,11 @@ import { promptToSave } from "./settings-values";
 export const OVERLOAD_RETRY_LABEL = "Retry after a provider overload";
 
 /**
- * Paseo provider IDs cannot contain a colon, so this key never equals a provider's own ID, which is the key of the
- * provider's switch.
+ * Every key of the provider settings other than a provider's own ID needs a colon, which Paseo does not allow in an ID.
+ * Without it, a provider with that ID shares the key, and a failed save of one can show under the other.
  */
+export const BACKGROUND_KEY = "card:background";
+export const RESET_PROVIDERS_KEY = "document:reset";
 export const gatewaysKey = (providerId: string, cli: TrustedGatewayCli): string => `gateways:${cli}:${providerId}`;
 
 type Providers = SettingsState<typeof ProviderSettingsSchema>;
@@ -156,7 +158,7 @@ function bindProviders(state: State, settings: Providers, effects: Effects): Bou
         return saved;
       },
       background: async (on) => {
-        const saved = await state.run("background", { kind: "switch", label: "Resume background agents", on }, () =>
+        const saved = await state.run(BACKGROUND_KEY, { kind: "switch", label: "Resume background agents", on }, () =>
           settings.save({ ...values, resumeBackground: on }, revision));
         if (saved) effects.success(`Background agents turned ${on ? "on" : "off"}`);
         return saved;
@@ -175,7 +177,7 @@ function bindProviders(state: State, settings: Providers, effects: Effects): Bou
       ...feedback,
       status: "invalid",
       resetDocument: () =>
-        state.run("reset", { kind: "named", name: "provider settings" }, () => settings.reset()),
+        state.run(RESET_PROVIDERS_KEY, { kind: "named", name: "provider settings" }, () => settings.reset()),
     };
     return { edits, afterCommit };
   }

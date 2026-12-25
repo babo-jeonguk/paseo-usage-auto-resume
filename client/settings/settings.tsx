@@ -8,7 +8,7 @@ import { useGatewayPanels } from "./gateway-panels";
 import { jobsQueryKey } from "../common/query-keys";
 import { ResumeSettings } from "./resume-settings";
 import { SaveFailureNote } from "./save-failure-note";
-import type { ProviderEdits } from "./settings-edits";
+import { BACKGROUND_KEY, RESET_PROVIDERS_KEY, type ProviderEdits } from "./settings-edits";
 import { providerHint, sortProviders } from "./settings-values";
 import { headingText, mutedText } from "../common/text-styles";
 import { useProviderEdits } from "./use-settings-edits";
@@ -78,7 +78,7 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
             disabled={settings.saving}
           />
         </SettingsCard>
-        <SaveFailureNote failure={edits.failureFor("background")} onReload={edits.reloadFailure} saving={settings.saving} colors={theme.colors} />
+        <SaveFailureNote failure={edits.failureFor(BACKGROUND_KEY)} onReload={edits.reloadFailure} saving={settings.saving} colors={theme.colors} />
       </SettingsSection>
       {USAGE_SOURCES.map((cli) => {
         const rows = sortProviders(providers.data.filter((provider) => provider.cli === cli));
@@ -148,7 +148,7 @@ export function ProviderSettingsScreen({ theme, host }: PluginSurfaceProps) {
               />
             ) : null}
           </SettingsCard>
-          <SaveFailureNote failure={edits.failureFor("reset")} onReload={edits.reloadFailure} saving={settings.saving} colors={theme.colors} />
+          <SaveFailureNote failure={edits.failureFor(RESET_PROVIDERS_KEY)} onReload={edits.reloadFailure} saving={settings.saving} colors={theme.colors} />
         </SettingsSection>
       )}
       <ResumeSettings theme={theme} />

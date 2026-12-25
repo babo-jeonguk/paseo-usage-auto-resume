@@ -60,6 +60,13 @@ test("content that is not ours reads as empty, is reported once, and goes with t
   }
 });
 
+test("the report of a file that is not valid JSON names the file and quotes none of its content", async (t) => {
+  const f = await fixture(t, '{ "version": 1, "jobs": [{ "name": "a", "note": SECRET-NOTE }] }');
+  assert.deepEqual(await f.names(), []);
+  await f.names();
+  assert.deepEqual(f.said, ["[usage-auto-resume] could not read job file; starting empty"]);
+});
+
 test("a row this version cannot read costs only itself, once a change is written", async (t) => {
   const contents = JSON.stringify({ version: 1, jobs: [row("a"), { name: 7 }, null, row("b")] });
   const f = await fixture(t, contents);
