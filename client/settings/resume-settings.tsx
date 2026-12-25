@@ -22,7 +22,7 @@ const OVERLOAD_RETRY_FINE = "Claude, Codex and Antigravity only. Usage limits ar
 /** View accepts pointer events on web; the installed React Native types do not list them yet. */
 const HoverView = View as ComponentType<ComponentProps<typeof View> & { onPointerEnter?: () => void; onPointerLeave?: () => void }>;
 
-function PromptEditor({ settings, edits, theme }: { settings: ReadyResumeSettings; edits: ReadyResumeEdits; theme: Theme }) {
+function PromptEditor({ settings, prompt, theme }: { settings: ReadyResumeSettings; prompt: ReadyResumeEdits["prompt"]; theme: Theme }) {
   const { colors } = theme;
   const saved = settings.values.continuePrompt;
   const [draft, setDraft] = useState<string | null>(null);
@@ -51,17 +51,17 @@ function PromptEditor({ settings, edits, theme }: { settings: ReadyResumeSetting
       />
       <View style={{ gap: 12, paddingVertical: 12, paddingHorizontal: 16 }}>
         <Text accessibilityLiveRegion="polite" style={mutedText(colors)}>{status}</Text>
-        <SaveFailureNote failure={edits.failureFor("prompt")} onReload={edits.reloadFailure} saving={settings.saving} colors={colors} />
+        <SaveFailureNote note={prompt.note} colors={colors} />
         <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}>
           <Pressable
             accessibilityRole="button" accessibilityLabel="Reset to default" accessibilityState={{ disabled: !canReset }}
-            disabled={!canReset} onPress={() => void edits.resetPrompt(clearDraft)} style={({ pressed }) => outlined(colors, pressed, !canReset)}
+            disabled={!canReset} onPress={() => void prompt.resetToDefault(clearDraft)} style={({ pressed }) => outlined(colors, pressed, !canReset)}
           >
             <Text style={bodyText(colors)}>Reset to default</Text>
           </Pressable>
           <Pressable
             accessibilityRole="button" accessibilityLabel="Save" accessibilityState={{ disabled: !canSave, busy: settings.saving }}
-            disabled={!canSave} onPress={() => void edits.prompt(text, clearDraft)}
+            disabled={!canSave} onPress={() => void prompt.save(text, clearDraft)}
             style={({ pressed }) => filled(colors, pressed, !canSave)}
           >
             {settings.saving ? <ActivityIndicator size="small" color={colors.accentForeground} /> : null}
@@ -193,7 +193,7 @@ export function ResumeSettings({ theme }: { theme: Theme }) {
           <Text style={mutedText(colors)}>Sent to the agent when its reservation continues.</Text>
         </View>
         {settings.status === "ready" ? (
-          edits.status === "ready" ? <PromptEditor settings={settings} edits={edits} theme={theme} /> : null
+          edits.status === "ready" ? <PromptEditor settings={settings} prompt={edits.prompt} theme={theme} /> : null
         ) : settings.status === "loading" ? (
           <Text style={{ color: colors.foreground }}>Loading the continue prompt…</Text>
         ) : (
@@ -211,11 +211,11 @@ export function ResumeSettings({ theme }: { theme: Theme }) {
                   hint="Goes back to the default prompt."
                   actionLabel="Reset"
                   disabled={settings.saving}
-                  onPress={() => void edits.resetDocument()}
+                  onPress={() => void edits.documentReset.save()}
                 />
               ) : null}
             </SettingsCard>
-            <SaveFailureNote failure={edits.failureFor("reset")} onReload={edits.reloadFailure} saving={settings.saving} colors={colors} />
+            <SaveFailureNote note={edits.documentReset.note} colors={colors} />
           </View>
         )}
       </View>
@@ -228,10 +228,10 @@ export function ResumeSettings({ theme }: { theme: Theme }) {
           <OverloadRetrySetting
             value={settings.values.overloadRetry}
             disabled={settings.saving}
-            onValueChange={(overloadRetry) => void edits.labs(overloadRetry)}
+            onValueChange={(overloadRetry) => void edits.labs.save(overloadRetry)}
             theme={theme}
           />
-          <SaveFailureNote failure={edits.failureFor("labs")} onReload={edits.reloadFailure} saving={settings.saving} colors={colors} />
+          <SaveFailureNote note={edits.labs.note} colors={colors} />
         </View>
       ) : null}
     </View>

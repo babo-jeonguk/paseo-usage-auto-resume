@@ -1,7 +1,7 @@
 import type { SettingsState } from "@getpaseo/plugin/client";
 import type { DiscoveredProvider } from "../../shared/rpc";
 import { isProviderOn, type ProviderSettings, type ProviderSettingsSchema, type ResumeSettingsSchema, type TrustedGatewayCli } from "../../shared/settings";
-import { saveFailure, type SaveFailure, type SaveTarget } from "./save-failure";
+import { saveFailure, type SaveTarget } from "./save-failure";
 import { promptToSave } from "./settings-values";
 
 export const OVERLOAD_RETRY_LABEL = "Retry after a provider overload";
@@ -10,9 +10,9 @@ export const OVERLOAD_RETRY_LABEL = "Retry after a provider overload";
  * Every key of the provider settings other than a provider's own ID needs a colon, which Paseo does not allow in an ID.
  * Without it, a provider with that ID shares the key, and a failed save of one can show under the other.
  */
-export const BACKGROUND_KEY = "card:background";
-export const RESET_PROVIDERS_KEY = "document:reset";
-export const gatewaysKey = (providerId: string, cli: TrustedGatewayCli): string => `gateways:${cli}:${providerId}`;
+const BACKGROUND_KEY = "card:background";
+const RESET_PROVIDERS_KEY = "document:reset";
+const gatewaysKey = (providerId: string, cli: TrustedGatewayCli): string => `gateways:${cli}:${providerId}`;
 
 type Providers = SettingsState<typeof ProviderSettingsSchema>;
 type Resume = SettingsState<typeof ResumeSettingsSchema>;
@@ -23,29 +23,27 @@ type Effects = {
   error(message: string): void;
   warn(message: string): void;
 };
-type Feedback = {
-  failureFor(key: string): SaveFailure | null;
-  reloadFailure(): Promise<void>;
-  retryRead(): Promise<void>;
-};
-type PReady = {
-  status: "ready";
-  provider(p: Pick<DiscoveredProvider, "id" | "label">, on: boolean): Promise<boolean>;
-  background(on: boolean): Promise<boolean>;
-  trustedGateways(p: Pick<DiscoveredProvider, "id" | "label"> & { cli: TrustedGatewayCli }, urls: string[], message: string): Promise<boolean>;
-};
-type RReady = {
-  status: "ready";
-  labs(on: boolean): Promise<boolean>;
-  prompt(text: string, clearDraft: () => void): Promise<boolean>;
-  resetPrompt(clearDraft: () => void): Promise<void>;
-};
-type NonReady<S> =
-  | { status: "invalid"; resetDocument(): Promise<boolean> }
-  | { status: Exclude<Phase<S>, "ready" | "invalid"> };
-type Bind<S, R> = Feedback & (R | NonReady<S>);
-export type ProviderEdits = Bind<Providers, PReady>;
-export type ResumeEdits = Bind<Resume, RReady>;
+export type SaveNote = null | Readonly<{
+  message: string;
+  reload: null | Readonly<{ disabled: boolean; press(): Promise<void> }>;
+}>;
+type NoteOnly = { readonly note: SaveNote };
+type SaveControl<A extends unknown[]> = NoteOnly & { save(...args: A): Promise<boolean> };
+type Row = Pick<DiscoveredProvider, "id" | "label">;
+type Edits<S, Ready> = { retryRead(): Promise<void> } & (
+  | ({ status: "ready"; documentReset: NoteOnly } & Ready)
+  | { status: "invalid"; documentReset: SaveControl<[]> }
+  | { status: Exclude<Phase<S>, "ready" | "invalid">; documentReset: NoteOnly }
+);
+export type ProviderEdits = Edits<Providers, {
+  provider(p: Row): SaveControl<[on: boolean]>;
+  background: SaveControl<[on: boolean]>;
+  trustedGateways(p: Row & { cli: TrustedGatewayCli }): SaveControl<[urls: string[], successMessage: string]>;
+}>;
+export type ResumeEdits = Edits<Resume, {
+  labs: SaveControl<[on: boolean]>;
+  prompt: SaveControl<[text: string, clearDraft: () => void]> & { resetToDefault(clearDraft: () => void): Promise<void> };
+}>;
 type Bound<T> = {
   edits: T;
   afterCommit(): void;
@@ -96,7 +94,7 @@ function createState() {
       const shown = failed;
       const failure = shown && saveError !== null ? saveFailure(saveError, shown.target) : null;
       return {
-        failureFor: (key: string): SaveFailure | null => (shown?.key === key ? failure : null),
+        failureFor: (key: string) => (shown?.key === key ? failure : null),
         announce(effects: Effects): void {
           // The settings hook can publish `saveError` one render after the save resolves. `announced` may only be set
           // once there is a `failure` to tell, or that failure would never be announced.
@@ -111,17 +109,20 @@ function createState() {
 }
 type State = ReturnType<typeof createState>;
 
-function feedbackFor(
+function controlsOf(
   state: State,
-  settings: { saveError: string | null; reload(): Promise<void> },
+  settings: { saveError: string | null; saving: boolean; reload(): Promise<void> },
   effects: Effects,
-): { feedback: Feedback; afterCommit(): void } {
+) {
   const shown = state.shownWith(settings.saveError);
   return {
-    feedback: {
-      failureFor: shown.failureFor,
-      reloadFailure: () => state.reloadFailure(() => settings.reload()),
-      retryRead: () => settings.reload(),
+    control(key: string) {
+      const failure = shown.failureFor(key);
+      const note: SaveNote = failure && {
+        message: failure.message,
+        reload: failure.reload ? { disabled: settings.saving, press: () => state.reloadFailure(() => settings.reload()) } : null,
+      };
+      return { note, run: (target: SaveTarget, write: () => Promise<boolean>) => state.run(key, target, write) };
     },
     afterCommit: () => shown.announce(effects),
   };
@@ -143,54 +144,70 @@ function trustGateways(values: ProviderSettings, provider: { id: string; cli: Tr
 }
 
 function bindProviders(state: State, settings: Providers, effects: Effects): Bound<ProviderEdits> {
-  const { feedback, afterCommit } = feedbackFor(state, settings, effects);
+  const { control, afterCommit } = controlsOf(state, settings, effects);
+  const retryRead = () => settings.reload();
+  const reset = control(RESET_PROVIDERS_KEY);
   if (settings.status === "ready") {
     // `values` and `revision` must come from the same render, here and in `bindResume`: Paseo refuses a save whose
     // revision is outdated, and old values saved with a newer revision could undo a change made on another client.
     const { values, revision } = settings;
+    const background = control(BACKGROUND_KEY);
     const edits: ProviderEdits = {
-      ...feedback,
       status: "ready",
-      provider: async (provider, on) => {
-        const saved = await state.run(provider.id, { kind: "switch", label: provider.label, on }, () =>
-          settings.save(switchProvider(values, provider.id, on), revision));
-        if (saved) effects.success(`${provider.label} turned ${on ? "on" : "off"}`);
-        return saved;
+      retryRead,
+      documentReset: { note: reset.note },
+      provider: (provider) => {
+        const { note, run } = control(provider.id);
+        return {
+          note,
+          save: async (on) => {
+            const saved = await run({ kind: "switch", label: provider.label, on }, () =>
+              settings.save(switchProvider(values, provider.id, on), revision));
+            if (saved) effects.success(`${provider.label} turned ${on ? "on" : "off"}`);
+            return saved;
+          },
+        };
       },
-      background: async (on) => {
-        const saved = await state.run(BACKGROUND_KEY, { kind: "switch", label: "Resume background agents", on }, () =>
-          settings.save({ ...values, resumeBackground: on }, revision));
-        if (saved) effects.success(`Background agents turned ${on ? "on" : "off"}`);
-        return saved;
+      background: {
+        note: background.note,
+        save: async (on) => {
+          const saved = await background.run({ kind: "switch", label: "Resume background agents", on }, () =>
+            settings.save({ ...values, resumeBackground: on }, revision));
+          if (saved) effects.success(`Background agents turned ${on ? "on" : "off"}`);
+          return saved;
+        },
       },
-      trustedGateways: async (provider, urls, message) => {
-        const saved = await state.run(gatewaysKey(provider.id, provider.cli), { kind: "named", name: `trusted gateways for ${provider.label}` }, () =>
-          settings.save(trustGateways(values, provider, urls), revision));
-        if (saved) effects.success(message);
-        return saved;
+      trustedGateways: (provider) => {
+        const { note, run } = control(gatewaysKey(provider.id, provider.cli));
+        return {
+          note,
+          save: async (urls, successMessage) => {
+            const saved = await run({ kind: "named", name: `trusted gateways for ${provider.label}` }, () =>
+              settings.save(trustGateways(values, provider, urls), revision));
+            if (saved) effects.success(successMessage);
+            return saved;
+          },
+        };
       },
     };
     return { edits, afterCommit };
   }
   if (settings.status === "invalid") {
-    const edits: ProviderEdits = {
-      ...feedback,
-      status: "invalid",
-      resetDocument: () =>
-        state.run(RESET_PROVIDERS_KEY, { kind: "named", name: "provider settings" }, () => settings.reset()),
-    };
-    return { edits, afterCommit };
+    const save = () => reset.run({ kind: "named", name: "provider settings" }, () => settings.reset());
+    return { edits: { status: "invalid", retryRead, documentReset: { note: reset.note, save } }, afterCommit };
   }
-  const edits: ProviderEdits = { ...feedback, status: settings.status };
-  return { edits, afterCommit };
+  return { edits: { status: settings.status, retryRead, documentReset: { note: reset.note } }, afterCommit };
 }
 
 function bindResume(state: State, settings: Resume, effects: Effects): Bound<ResumeEdits> {
-  const { feedback, afterCommit } = feedbackFor(state, settings, effects);
+  const { control, afterCommit } = controlsOf(state, settings, effects);
+  const retryRead = () => settings.reload();
+  const reset = control("reset");
   if (settings.status === "ready") {
     const { values, revision } = settings;
+    const labs = control("labs"), prompt = control("prompt");
     const savePrompt = async (continuePrompt: string | null, clearDraft: () => void): Promise<boolean> => {
-      const saved = await state.run("prompt", { kind: "named", name: "continue prompt" }, () =>
+      const saved = await prompt.run({ kind: "named", name: "continue prompt" }, () =>
         settings.save({ ...values, continuePrompt }, revision));
       if (!saved) return false;
       clearDraft();
@@ -198,33 +215,33 @@ function bindResume(state: State, settings: Resume, effects: Effects): Bound<Res
       return true;
     };
     const edits: ResumeEdits = {
-      ...feedback,
       status: "ready",
-      labs: (on) =>
-        state.run("labs", { kind: "switch", label: OVERLOAD_RETRY_LABEL, on }, () =>
+      retryRead,
+      documentReset: { note: reset.note },
+      labs: {
+        note: labs.note,
+        save: (on) => labs.run({ kind: "switch", label: OVERLOAD_RETRY_LABEL, on }, () =>
           settings.save({ ...values, overloadRetry: on }, revision)),
-      prompt: (text, clearDraft) => savePrompt(promptToSave(text), clearDraft),
-      resetPrompt: async (clearDraft) => {
-        if (values.continuePrompt === null) {
-          clearDraft();
-          return;
-        }
-        await savePrompt(null, clearDraft);
+      },
+      prompt: {
+        note: prompt.note,
+        save: (text, clearDraft) => savePrompt(promptToSave(text), clearDraft),
+        resetToDefault: async (clearDraft) => {
+          if (values.continuePrompt === null) {
+            clearDraft();
+            return;
+          }
+          await savePrompt(null, clearDraft);
+        },
       },
     };
     return { edits, afterCommit };
   }
   if (settings.status === "invalid") {
-    const edits: ResumeEdits = {
-      ...feedback,
-      status: "invalid",
-      resetDocument: () =>
-        state.run("reset", { kind: "named", name: "resume settings" }, () => settings.reset()),
-    };
-    return { edits, afterCommit };
+    const save = () => reset.run({ kind: "named", name: "resume settings" }, () => settings.reset());
+    return { edits: { status: "invalid", retryRead, documentReset: { note: reset.note, save } }, afterCommit };
   }
-  const edits: ResumeEdits = { ...feedback, status: settings.status };
-  return { edits, afterCommit };
+  return { edits: { status: settings.status, retryRead, documentReset: { note: reset.note } }, afterCommit };
 }
 
 export function createSettingsEdits(kind: "providers"): Doc<Providers, ProviderEdits>;

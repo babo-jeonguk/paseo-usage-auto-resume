@@ -8,7 +8,7 @@ import { useGatewayPanels } from "./gateway-panels";
 import { jobsQueryKey } from "../common/query-keys";
 import { ResumeSettings } from "./resume-settings";
 import { SaveFailureNote } from "./save-failure-note";
-import { BACKGROUND_KEY, RESET_PROVIDERS_KEY, type ProviderEdits } from "./settings-edits";
+import type { ProviderEdits } from "./settings-edits";
 import { providerHint, sortProviders } from "./settings-values";
 import { headingText, mutedText } from "../common/text-styles";
 import { useProviderEdits } from "./use-settings-edits";
@@ -74,19 +74,19 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
             label="Resume background agents"
             hint="Agents Paseo hides from lists, and agents in background workspaces"
             value={settings.values.resumeBackground}
-            onValueChange={(resumeBackground) => void edits.background(resumeBackground)}
+            onValueChange={(resumeBackground) => void edits.background.save(resumeBackground)}
             disabled={settings.saving}
           />
         </SettingsCard>
-        <SaveFailureNote failure={edits.failureFor(BACKGROUND_KEY)} onReload={edits.reloadFailure} saving={settings.saving} colors={theme.colors} />
+        <SaveFailureNote note={edits.background.note} colors={theme.colors} />
       </SettingsSection>
       {USAGE_SOURCES.map((cli) => {
-        const rows = sortProviders(providers.data.filter((provider) => provider.cli === cli));
+        const rows = sortProviders(providers.data.filter((provider) => provider.cli === cli)).map((provider) => ({ provider, control: edits.provider(provider) }));
         if (rows.length === 0) return null;
         return (
           <SettingsSection key={cli} title={CLI_NAMES[cli]}>
             <SettingsCard>
-              {rows.map((provider) => {
+              {rows.map(({ provider, control }) => {
                 const on = isProviderOn(provider.id, settings.values);
                 return (
                   <View key={provider.id}>
@@ -94,7 +94,7 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
                       label={provider.label}
                       hint={providerHint(provider, on ? (pending.get(provider.id) ?? 0) : 0)}
                       value={on}
-                      onValueChange={(value) => void edits.provider(provider, value)}
+                      onValueChange={(value) => void control.save(value)}
                       disabled={settings.saving}
                     />
                     {gateways.under(provider)}
@@ -102,7 +102,7 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
                 );
               })}
             </SettingsCard>
-            <SaveFailureNote failure={rows.map((provider) => edits.failureFor(provider.id)).find(Boolean) ?? null} onReload={edits.reloadFailure} saving={settings.saving} colors={theme.colors} />
+            <SaveFailureNote note={rows.map(({ control }) => control.note).find(Boolean) ?? null} colors={theme.colors} />
           </SettingsSection>
         );
       })}
@@ -144,11 +144,11 @@ export function ProviderSettingsScreen({ theme, host }: PluginSurfaceProps) {
                 hint="Turns every Claude, Codex, Antigravity, and OpenCode provider back on and removes trusted gateways."
                 actionLabel="Reset"
                 disabled={settings.saving}
-                onPress={() => void edits.resetDocument()}
+                onPress={() => void edits.documentReset.save()}
               />
             ) : null}
           </SettingsCard>
-          <SaveFailureNote failure={edits.failureFor(RESET_PROVIDERS_KEY)} onReload={edits.reloadFailure} saving={settings.saving} colors={theme.colors} />
+          <SaveFailureNote note={edits.documentReset.note} colors={theme.colors} />
         </SettingsSection>
       )}
       <ResumeSettings theme={theme} />
