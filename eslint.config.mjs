@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { defineConfig } from "eslint/config";
+import { defineConfig, globalIgnores } from "eslint/config";
 import tseslint from "typescript-eslint";
 
 // Each side from top to bottom: a file imports only from its own folder and from folders on later lines.
@@ -43,6 +43,7 @@ const importDirection = sides.flatMap(side => side.flatMap((line, index) => line
 })));
 
 export default defineConfig([
+  globalIgnores([".cache/typescript/", "**/.scratch/", "**/coverage/", "e2e/out-*/"]),
   { files: ["**/*.{ts,tsx,mts,cts,jsx}"], languageOptions: { parser: tseslint.parser } },
   { linterOptions: { noInlineConfig: true } },
   {
