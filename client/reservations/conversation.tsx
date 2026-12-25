@@ -175,10 +175,9 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
   );
 }
 
-// Paseo 0.20 apps cap the popover's height and leave scrolling to the plugin. Older apps scroll it
-// themselves, and in their phone sheet a second sheet scroller would also set the sheet's height,
-// so they get the body as it was. The SDK gives no app version: the app supplies this module, and
-// ComposerPill arrived in it with the 0.20 popover change, so its presence marks a 0.20 app.
+// Paseo 0.20 apps leave the popover's scrolling to the plugin. Older apps scroll it themselves, and a second scroller
+// in their phone sheet would also set its height. The SDK gives no app version, but `ComposerPill` arrived in this
+// module, which the app supplies, with 0.20.
 const appScrollsPopover = !("ComposerPill" in sdkUi);
 
 function PopoverBody({ children }: { children: ReactNode }) {

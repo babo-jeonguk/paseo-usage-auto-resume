@@ -9,7 +9,7 @@ export function tooEarlyLabel(job: ScheduledJob, earliest: number): string {
 
 export const TOO_LATE = "Pick a time within 7 days.";
 
-/** Why the server would refuse `dueAt`, checked before sending; null when it is allowed. */
+/** Why the server would refuse `dueAt`; null when it is allowed. */
 export function rescheduleProblem(job: ScheduledJob, dueAt: string, now: number): string | null {
   const { earliest, latest } = rescheduleWindow(job.resetAt, now);
   const target = Date.parse(dueAt);
@@ -18,7 +18,6 @@ export function rescheduleProblem(job: ScheduledJob, dueAt: string, now: number)
   return null;
 }
 
-/** Delays from the reservation's own time, not from now; the sidebar row offers only the first. */
 const DELAY_PRESETS = [
   { label: "+10m", spoken: "Delay 10 minutes", ms: 10 * 60_000 },
   { label: "+30m", spoken: "Delay 30 minutes", ms: 30 * 60_000 },
@@ -29,7 +28,6 @@ interface DelayChoice {
   label: string;
   spoken: string;
   dueAt: string;
-  /** Why the server would refuse it, or null when it can be offered. */
   problem: string | null;
 }
 

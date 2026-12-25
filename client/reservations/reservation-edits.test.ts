@@ -23,7 +23,6 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-/** One host's shared cache, with every observable effect of a change logged in order. */
 function fixture(t: TestContext, seed?: ScheduledJob[]) {
   const queryClient = new QueryClient();
   const log: string[] = [];
@@ -54,7 +53,6 @@ function fixture(t: TestContext, seed?: ScheduledJob[]) {
     queryClient, log, events, refetch, common,
     jobs: () => queryClient.getQueryData<ScheduledJob[]>(key),
     setJobs: (jobs: ScheduledJob[]) => { queryClient.setQueryData(key, jobs); },
-    /** Runs one change as the view's `useMutation` does. */
     run: <R, V, C>(options: MutationObserverOptions<R, unknown, V, C>, input: V) => new MutationObserver<R, unknown, V, C>(queryClient, options).mutate(input),
   };
 }

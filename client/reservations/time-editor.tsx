@@ -46,12 +46,6 @@ function createTimeEditorStyles(theme: Theme, compact: boolean) {
   };
 }
 
-/**
- * Replaces the time line while a time is typed. The draft lives with the surface, so a row drawn again
- * keeps it. It opens on the reservation's own time, which saves as is; the server has the final say on
- * any other. Days are counted from the moment it opened; the window check reads the current time on each
- * render, not this surface's clock, and Save checks it again.
- */
 export function TimeEditor(props: {
   job: ScheduledJob;
   now: number;
@@ -59,7 +53,6 @@ export function TimeEditor(props: {
   /** Composer popovers can be narrower than the screen's compact list rows. */
   stackDays?: boolean;
   theme: Theme;
-  /** The opening entry and the entry as typed. */
   time: TimeDraft;
   onChange(entry: TimeEntry): void;
   /** Saving is off, as while the reservation could not be refreshed; the typed time stays. */
@@ -71,13 +64,11 @@ export function TimeEditor(props: {
   const styles = createTimeEditorStyles(theme, props.compact);
   const { entry } = props.time;
   const { text, day } = entry;
-  // The days the user picked from stay the same calendar days while the editor is open.
   const field = readTimeField(props.time, job, !!props.locked);
   const { choices, feedback, disabled: blocked } = field;
   const [, redraw] = useReducer((count: number) => count + 1, 0);
   const save = () => {
     const result = field.save();
-    // The reservation's own time: nothing moves and nothing is recorded, so saving only closes the editor.
     if (result.kind === "close") props.onCancel();
     else if (result.kind === "move") props.onSave(result.dueAt);
     // An enabled field that stays means the time fell out of range since it was drawn; draw it again to say why.

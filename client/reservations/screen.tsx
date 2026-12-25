@@ -29,7 +29,6 @@ import { SpokenText } from "./spoken-text";
 
 type Theme = PluginScreenProps["theme"];
 
-/** Re-renders on a cadence so countdowns stay current without refetching. */
 function useNow(intervalMs: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -209,7 +208,6 @@ function JobRow(props: {
   const tone = on ? theme.colors.foreground : theme.colors.foregroundMuted;
   const title = job.title ?? "Untitled agent";
   const place = placeLabel(job);
-  // The row offers only the first delay; the composer offers all of them.
   const bump = delayChoices(job, now)[0]!;
   const bumpUnavailable = busy || !!bump.problem;
   const status = reservationStateLine("list", job, relativeLabel(job.dueAt, now));
@@ -341,7 +339,6 @@ function JobRow(props: {
   );
 }
 
-/** Final results from the last 24 hours, collapsed until asked for. */
 function HistorySection(props: {
   query: UseQueryResult<HistoryRow[]>;
   theme: Theme;

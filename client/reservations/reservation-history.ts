@@ -20,7 +20,6 @@ const CANCEL_REASONS: Partial<Record<HistoryReason, string>> = {
   subagent: "subagent managed by parent",
 };
 
-/** One line for how a reservation ended, e.g. "Canceled · a newer message", naming Resume now when it started it. */
 export function historyLabel(entry: Pick<HistoryEntry, "outcome" | "reason" | "trigger" | "kind">): string {
   const label = outcomeLabel(entry);
   return entry.trigger === "manual" ? `${label} · Resume now` : label;
@@ -58,7 +57,6 @@ const SUMMARY_WORDS: Array<[HistoryOutcome, string]> = [
   ["interrupted", "dropped"],
 ];
 
-/** Counts for the collapsed header, e.g. "2 continued · 1 canceled". */
 export function historySummary(entries: ReadonlyArray<Pick<HistoryEntry, "outcome">>): string {
   return SUMMARY_WORDS.map(([outcome, word]) => {
     const count = entries.filter((entry) => entry.outcome === outcome).length;
@@ -68,7 +66,7 @@ export function historySummary(entries: ReadonlyArray<Pick<HistoryEntry, "outcom
     .join(" · ");
 }
 
-/** The date under every result's time, e.g. "Oct 22", since the list spans two days. */
+/** The list spans two days, so every row carries its date. */
 export function historyDateLabel(iso: string): string {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }

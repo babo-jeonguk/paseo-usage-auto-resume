@@ -32,9 +32,7 @@ type ControlsRpc = ScheduleRpc & { resumeNow(input: Pin): Promise<ResumeNowResul
 type NoteRpc = { setNote(input: { agentId: string; id: string; note: string }): Promise<SetNoteResult> };
 type Mutation<V, R = void, C = void> = UseMutationOptions<R, unknown, V, C>;
 
-/** One cached row a change altered, before and after the patch. */
 type Touched = { before: ScheduledJob; after: ScheduledJob };
-/** What a failed change may put back: only the rows it altered, and only the fields it owns. */
 type Undo = { kind: "toggle" | "move"; rows: readonly Touched[] };
 
 function pin(job: ScheduledJob, agentId = job.agentId): Pin {
@@ -62,7 +60,6 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Could not update the schedule.";
 }
 
-/** On failure, put back only the owned fields of rows that still carry the change's values. */
 function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: Undo | undefined) {
   if (!undo || undo.rows.length === 0) return;
   queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) => {
@@ -138,13 +135,11 @@ export function listEdits(d: Common & ListRpc): {
     onSettled: settle,
   };
 
-  // Moving a job turns it on, like changing an alarm's time; it may also change its day group.
   const move: Mutation<Move, void, Undo> = {
     mutationFn: async ({ job, dueAt }) => {
       assertRescheduled(job, await reschedule({ ...pin(job), newDueAt: dueAt }));
     },
     onMutate: ({ job, dueAt }) => {
-      // Only this row's time editor closes; one open on another row, or a note, stays.
       dispatch({ type: "moved", reservation: job.id });
       return optimistic({ kind: "move", job, dueAt });
     },
@@ -189,7 +184,6 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
     },
     onSuccess: (_result, input) => {
       if (input.kind === "move") dispatch({ type: "moved", reservation: input.job.id });
-      // Reflect only an acknowledged mutation, in the sidebar's shared cache too.
       applyEdit(queryClient, queryKey, input);
       toast.show(input.kind === "toggle" ? `Auto Resume turned ${input.enabled ? "on" : "off"}` : "Resume time updated");
     },
@@ -252,7 +246,6 @@ export function noteEdit(d: Common & NoteRpc & { agentId: string }): Mutation<No
 }
 
 const SENDING = "This agent is continuing now.";
-/** A guarded change found the reservation already ran, was canceled, or moved since it was shown. */
 const SCHEDULE_CHANGED = "This schedule already ran or changed.";
 
 function refusalLabel(job: ScheduledJob, result: Extract<RescheduleResult, { changed: false }>): string {
@@ -285,7 +278,6 @@ const UNVERIFIED: Record<Waiting, string> = {
   usage: "Couldn’t verify usage. Try again shortly.",
 };
 
-/** The toast after Resume now. */
 function resumeNowToast(result: ResumeNowResult, now: number): ResumeNowToast {
   switch (result.result) {
     case "sent":

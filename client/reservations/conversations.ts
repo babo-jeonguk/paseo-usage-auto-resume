@@ -4,7 +4,7 @@ import { changesSubscription, listScheduledRpc, type ScheduledJob } from "../../
 import { clockLabel, shortDay } from "./local-time";
 import { onScheduleChanged } from "./schedule-changes";
 
-/** Fits Paseo's narrow pill; the popover shows the full day and time. */
+/** Fits Paseo's narrow pill. */
 function composerLabel(job: ScheduledJob, now: number): string {
   if (job.sending) return "Resuming…";
   if (!job.enabled) return "Resume off";

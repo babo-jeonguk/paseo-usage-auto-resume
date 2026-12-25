@@ -5,7 +5,6 @@ import { dayLabel, relativeLabel, relativeSpoken } from "./local-time";
 const now = new Date(2026, 9, 6, 17, 1).getTime();
 const MIN = 60_000;
 const HOUR = 60 * MIN;
-/** `ms` after `now`, as a due time. */
 const after = (ms: number) => new Date(now + ms).toISOString();
 
 test("countdowns round up to the minute", () => {

@@ -151,8 +151,6 @@ test("opening an editor records the moment it is opened, not the surface's last 
   }
 });
 
-// The time editor, as a surface uses it: opened by the reducer, typed into, read on render and saved.
-
 const on = (day: number, hours: number, minutes: number, seconds = 0, ms = 0) => new Date(2026, 9, day, hours, minutes, seconds, ms);
 /** A time editor on `row`, opened at `opened`; the clock starts there and moves only when told to. */
 function timeEditor(t: TestContext, row: ScheduledJob, opened = NOW) {
