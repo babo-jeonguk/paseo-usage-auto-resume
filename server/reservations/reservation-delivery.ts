@@ -256,7 +256,7 @@ export function createReservationDelivery(deps: {
     // could not settle what is trusted allows nothing, even if no change to this provider was seen.
     const trustSettled = !onGateway(check) || !!(await readSettingsOrUnreadable());
     if (!trustSettled || !authorized()) {
-      // Gives back the exact row, and only while it is still this claim, never a newer or replaced one.
+      // Gives the row back, and only while it is still this claim, never a newer or replaced one.
       await rows.finish(ticket, { kind: "restore" });
       return withdraw(latestTitle);
     }

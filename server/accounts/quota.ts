@@ -43,7 +43,10 @@ export function usageHold(check: SubscriptionCheck, at: Date): UsageHold {
   return { kind: "ready" };
 }
 
-/** A reset the notice stated counts once the account is verified, even while its usage is not. Null leaves only a check. */
+/**
+ * For a used-up window its own renewal, never the notice's. Otherwise the reset the notice stated, once the account is
+ * verified, even while its usage is not. For a held continue, null leaves only a check.
+ */
 function renewalFor(hold: UsageHold, stated: Date | null): Date | null {
   switch (hold.kind) {
     case "used_up":

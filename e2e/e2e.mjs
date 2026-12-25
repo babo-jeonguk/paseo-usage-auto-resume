@@ -251,8 +251,8 @@ const afterContinue = async (id, continuedId, waitMs) => {
   return { ended, handled, notice, row, continuedId, tail, text };
 };
 /**
- * The pass rule of items 6 and 7 is in README.md. A row left after a notice is a NOTE for Antigravity: on Paseo 0.16
- * agy can replay its earlier 429 after the reply, which the plugin reserves again.
+ * The pass rule of items 6 and 7 is in README.md. It lets a new pending row pass as a NOTE for Antigravity, because on
+ * Paseo 0.16 agy can replay its earlier 429 after the reply, which the plugin reserves again.
  */
 const judgeContinue = (item, S, after) => {
   assert.ok(after.ended && after.handled, after.text);
@@ -613,8 +613,8 @@ try {
     }
   }
 
-  // OpenCode has no reset in its limit message; items 19a-19c cover it. With --upgrade-cli the reservations are made on
-  // the first Paseo and sent by items 6 and 7 on the newer one, on the same home.
+  // OpenCode has no reset in its limit message; items 19a-19c cover it. With --upgrade-cli the Codex and Antigravity
+  // reservations are made on the first Paseo and sent by items 6 and 7 on the newer one, on the same home.
   const resetSec = 7200;
   const limited = [];
   for (const S of suites.filter((s) => s !== 'claude' && s !== 'opencode')) {

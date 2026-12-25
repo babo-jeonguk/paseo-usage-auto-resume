@@ -10,7 +10,7 @@ export const usesGateways = (provider: DiscoveredProvider): provider is GatewayP
 
 export type GatewayDiscovery = { status: "pending" | "failed" | "done"; url: string | null };
 
-/** An ID reused for another CLI or host shares nothing. */
+/** Which provider a lookup, a draft or an open panel belongs to: an ID reused for another CLI or host shares nothing. */
 export const gatewayKey = (hostId: string, { id, cli }: Pick<GatewayProvider, "id" | "cli">): string => JSON.stringify([hostId, id, cli]);
 
 /** Each Codex lookup starts a Codex process on the daemon host, so only this many run at once. */

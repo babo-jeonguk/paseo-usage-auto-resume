@@ -5,7 +5,10 @@ import { routeFingerprint } from "../session/session-launch";
 type BoundGateway = { cli?: UsageSource; gatewayUrl?: string };
 type ProviderGateway = BoundGateway & { provider: string };
 
-/** The gateway's other URLs do not matter, and a row saved without its URL never counts. */
+/**
+ * Whether these settings no longer trust the gateway a reservation is bound to. Its other URLs do
+ * not matter, and a row saved without its URL never counts.
+ */
 const trustRemoved = ({ provider, cli, gatewayUrl }: ProviderGateway, settings: Pick<ProviderSettings, "trustedGateways">): boolean =>
   !!cli && !!gatewayUrl && !trustedUrls(settings.trustedGateways, provider, cli).some((url) => routeFingerprint(url) === gatewayUrl);
 
@@ -25,7 +28,7 @@ export interface ProviderTrust {
 }
 
 export interface GatewayTrust {
-  /** Null while they cannot be read. */
+  /** Takes the settings as they are now; null while they cannot be read. */
   observe(settings: ProviderSettings | null): void;
   /**
    * Reads and observes the settings in one step, so they are never paired with trust observed later. A read that

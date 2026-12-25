@@ -6,7 +6,10 @@ import { promptToSave } from "./settings-values";
 
 export const OVERLOAD_RETRY_LABEL = "Retry after a provider overload";
 
-/** By CLI too, so an ID reused for another CLI does not show it. Paseo provider IDs cannot contain a colon. */
+/**
+ * The failure key of a provider's trusted gateways on one CLI, so an ID reused for another CLI does
+ * not show it. Paseo provider IDs cannot contain a colon.
+ */
 export const gatewaysKey = (providerId: string, cli: TrustedGatewayCli): string => `gateways:${cli}:${providerId}`;
 
 type Providers = SettingsState<typeof ProviderSettingsSchema>;
@@ -86,8 +89,8 @@ function createState() {
       update(null);
     },
     /**
-     * Read together: a render whose effects run after another save has failed must not tell its error as the newer
-     * save's.
+     * One render's failure, read together with that render's error text: a render whose effects run
+     * after another save has failed must not tell its error as the newer save's.
      */
     shownWith(saveError: string | null) {
       const shown = failed;

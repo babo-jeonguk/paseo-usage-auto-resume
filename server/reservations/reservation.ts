@@ -201,7 +201,7 @@ export const sent = (current: ResumeJob): ResumeJob => {
   return { ...rest, state: "sent", note: undefined, userChosenTime: undefined };
 };
 
-/** `initialMarker` is the latest user message time its first agent read gave. */
+/** What a turn event saw: the row, and the latest user message time its first agent read gave. */
 export interface TurnSeen {
   row: ResumeJob | null;
   initialMarker: string | null | undefined;

@@ -73,9 +73,9 @@ export interface Observation {
 
 export interface SessionFreshness {
   /**
-   * The session counts as opened at once. `route` and `cli` are what it opened on; a rejection leaves them unknown, and
-   * is a conflict for a refresh.
-   * Settles, never rejecting, once they were read and saving what they changed was attempted. A failed save is retried.
+   * Counts at once, only for an interactive session that is not a subagent's. A refresh keeps what the running session
+   * opened on and only compares its `route` and `cli` with that. If either rejects, both are unknown, a conflict for a
+   * refresh. Settles, never rejecting, once saving what they changed was attempted. A failed save is retried.
    */
   opened(request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; labels?: PluginSessionOpenRequest["labels"] | null }, route?: Promise<string | undefined>, cli?: Promise<UsageSource | undefined>): Promise<void>;
   /** Whether what was saved before this start still counts: not once the agent was really opened or forgotten here. */
@@ -83,7 +83,7 @@ export interface SessionFreshness {
   /** Counts only for a session not seen opening here. */
   recalled(saved: SavedRoute & { agentId: string; cli?: UsageSource }): void;
   closed(agentId: string): void;
-  /** Settles once saving that was attempted. */
+  /** Invalidates in-flight session observations and drops the captured launch for a fresh start; settles once saving that was attempted. */
   forgotten(agentId: string): Promise<void>;
   /** Never rejects. */
   saveAgain(): Promise<void>;
@@ -178,7 +178,7 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
     return { session, saves: apply(agentId, session, event) };
   };
 
-  /** Null until they could be read. */
+  /** The agents with a conflict saved before this start; null until they could be read. */
   let saved: ReadonlySet<string> | null = null;
   let loading: Promise<void> | null = null;
   const restore = async (agentId: string, session: Session): Promise<void> => {

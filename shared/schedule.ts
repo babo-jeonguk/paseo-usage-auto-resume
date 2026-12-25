@@ -11,7 +11,10 @@ export function wholeMinuteAtOrAfter(time: number): number {
   return Math.ceil(time / 60_000) * 60_000;
 }
 
-/** A continue sent before the reset would only hit the limit again, so the reset plus grace is the earliest. */
+/**
+ * A continue sent before the reset would only hit the limit again, so `earliest` is at least a known reset plus grace,
+ * and always at least a minute from now.
+ */
 export function rescheduleWindow(resetAt: string | null, now: number): { earliest: number; earliestMinute: number; latest: number } {
   const soonest = now + MIN_DELAY_MS;
   const earliest = resetAt ? Math.max(soonest, Date.parse(resetAt) + GRACE_MS) : soonest;

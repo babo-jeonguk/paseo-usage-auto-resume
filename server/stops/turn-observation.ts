@@ -281,7 +281,10 @@ function finalDecision(
   return verdict.kind === "finished" && evidence.wholeFinish ? { kind: "finished" } : { kind: "block" };
 }
 
-/** Labs and the CLI are read before the last agent read, and nothing external is read between that and the settlement. */
+/**
+ * Any Labs and CLI facts the late judgment needs are read before the last agent read, and nothing external is read
+ * between that and the settlement.
+ */
 async function finalEvidence(context: TurnContext, baseSource: UsageSource | null): Promise<FinalEvidence> {
   const entries = await context.paseo.tail(context.agentId);
   const evidence = tailEvidence(context.outcome, entries, context.turnId, context.observedAt);

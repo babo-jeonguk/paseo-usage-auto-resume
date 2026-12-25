@@ -14,7 +14,7 @@ const stringOf = (node) =>
 const staticText = (node) =>
   node.type === "Literal" ? String(node.value) : stringOf(node);
 
-/** The name of a property that is read; undefined for a computed one. */
+/** The static name of a property that is read (`.todo`, `["todo"]`, `` [`todo`] ``); undefined for any other computed one. */
 function propertyName(member) {
   if (member?.type !== "MemberExpression") return undefined;
   if (member.computed) return staticText(member.property);

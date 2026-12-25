@@ -11,8 +11,8 @@ export interface ModelRequest {
 }
 
 /**
- * Make it just before the act that may send one. The model log does not name the agent, so it covers every agent of the
- * suite.
+ * The continues a suite's models received since this was made. Make it just before the act that may
+ * send one. The model log does not name the agent, so it covers every agent of the suite.
  */
 interface NewContinues {
   count(): number;
@@ -26,6 +26,7 @@ interface NewContinues {
 }
 
 export function continueEvidence<Suite extends string>(run: {
+  /** Reads the whole log now. */
   requests(): ModelRequest[];
   apis: Record<Suite, string>;
   /** Text only the built-in continue prompt has. */

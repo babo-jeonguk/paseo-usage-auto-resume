@@ -23,8 +23,8 @@ export interface SessionState {
    */
   readonly opening: { readonly provider: string; readonly launch: LaunchContext; readonly seen: boolean; readonly reading: boolean } | null;
   /**
-   * What refreshes and stops found each provider running, null for no supported CLI. It reveals conflicts and proves
-   * nothing.
+   * The CLI refreshes and stops found each provider running, null when a stop found no supported
+   * one. It reveals conflicts and proves nothing.
    */
   readonly observed: ReadonlyMap<string, UsageSource | null>;
   /** Refreshes read before the opening was, still to be compared with it. */

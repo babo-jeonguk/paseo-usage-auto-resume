@@ -26,7 +26,8 @@ async function claudeFiles(t: TestContext) {
   };
 }
 
-// Observed with Claude Code 2.1.354 against two local servers; `auth status` shows neither URL.
+// Observed with Claude Code 2.1.354 against two local servers: a user or project settings file's
+// `env` wins over the process environment, and `auth status` shows neither URL.
 test("Claude's settings files outrank the environment's base URL, the closest file last", async (t) => {
   const files = await claudeFiles(t);
   assert.equal(await claudeBaseUrl(files.env(), files.cwd), undefined);
@@ -51,8 +52,8 @@ test("outside any project only the user's own settings file counts", async (t) =
   assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A })), B);
 });
 
-// Also proves that the path read is the one `test-home` replaces: with any other, the tests would depend on the
-// machine's own file.
+// It also proves that the path read here is the one `test-home` knows for the platform it runs on: any
+// other would leave the tests to the machine's own file, or be another platform's, and miss the URL.
 test("an administrator's settings file outranks every other one, in a project or outside", async (t) => {
   const files = await claudeFiles(t);
   t.after(() => rm(managedSettings, { force: true }));

@@ -110,8 +110,8 @@ export function createResumer(options: {
 
   /**
    * Only the fields read here, so the request type can grow across Paseo versions. It has only the session's own
-   * variables, so the route its provider gives is read as it opens. The session counts as opened at once; the promise
-   * settles once that is read and saving what it changed was attempted.
+   * variables, so the route a Claude or Codex session gets from its provider is read as it opens. The session counts as
+   * opened at once; the promise settles once that is read and saving what it changed was attempted.
    */
   function rememberSession(
     request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; cwd?: string; labels?: PluginSessionOpenRequest["labels"] | null },
