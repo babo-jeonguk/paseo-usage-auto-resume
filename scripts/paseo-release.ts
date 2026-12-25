@@ -1,14 +1,8 @@
-/**
- * Decides which Paseo releases to announce: a new minor line's betas and its first release, never a
- * patch. Each line gets one issue; later versions of the line are comments on it. Pure; the CLI acts.
- */
-
 export interface DistTags {
   latest?: string;
   beta?: string;
 }
 
-/** A watch issue, read back from the markers in its body and comments. */
 export interface WatchIssue {
   number: number;
   line: string;
@@ -43,7 +37,6 @@ function compareIdentifiers(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-/** Semantic-version order: core first, then a prerelease below its release. */
 export function compareVersions(left: string, right: string): number {
   const a = parseVersion(left);
   const b = parseVersion(right);
@@ -63,7 +56,6 @@ function lineOf(version: string): string {
   return `${core[0]}.${core[1]}`;
 }
 
-/** The tagged versions to announce, oldest first: a `.0` beta or a `.0` release newer than the pin. */
 export function watchedReleases(tags: DistTags, pinned: string): string[] {
   const found: string[] = [];
   if (tags.latest) {
@@ -78,7 +70,6 @@ export function watchedReleases(tags: DistTags, pinned: string): string[] {
   return found.filter((version) => compareVersions(version, pinned) > 0).sort(compareVersions);
 }
 
-/** Opens a line's issue for its first announced version and comments once for each later one. */
 export function planActions(tags: DistTags, pinned: string, issues: WatchIssue[]): Action[] {
   const actions: Action[] = [];
   for (const version of watchedReleases(tags, pinned)) {

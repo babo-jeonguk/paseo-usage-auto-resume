@@ -70,6 +70,7 @@ export default defineConfig([
       "client/common/*",
       "client/reservations/*",
       "client/settings/*",
+      "scripts/*",
     ],
     plugins: { comments: commentRules },
     rules: {
