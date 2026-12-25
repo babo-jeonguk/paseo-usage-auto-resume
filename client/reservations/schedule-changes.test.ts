@@ -4,8 +4,6 @@ import { QueryClient } from "@tanstack/react-query";
 import { historyQueryKey, jobsQueryKey } from "../common/query-keys";
 import { notifyScheduleChanged, onScheduleChanged, refreshOpenSchedule, type OpenSurface } from "./schedule-changes";
 
-// What a pushed change or a connection change refetches on an open surface.
-
 function fixture(t: TestContext) {
   const cache = new QueryClient();
   t.after(() => cache.clear());

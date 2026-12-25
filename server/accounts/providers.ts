@@ -44,7 +44,7 @@ async function claudeEmail(configDir: string | null): Promise<string | null> {
   return text(field(field(await readJson(file), "oauthAccount"), "emailAddress"));
 }
 
-/** Reads only the email claims of the Codex login, in the order Paseo's Codex usage source labels it. */
+/** The claims must be tried in the order of Paseo's own Codex usage source, so that both show the same account. */
 async function codexEmail(codexHome: string): Promise<string | null> {
   const tokens = field(await readJson(join(codexHome, "auth.json")), "tokens");
   const access = jwtClaims(field(tokens, "access_token"));
@@ -57,7 +57,6 @@ async function codexEmail(codexHome: string): Promise<string | null> {
   );
 }
 
-/** The email a provider of this CLI signs in as, or null when it cannot be read. */
 async function providerEmail(config: DaemonConfig, provider: string, source: UsageSource): Promise<string | null> {
   switch (source) {
     case "codex": {
@@ -66,14 +65,12 @@ async function providerEmail(config: DaemonConfig, provider: string, source: Usa
     }
     case "claude":
       return await claudeEmail(accountDirectoryOverride(config, provider, "claude", process.env));
-    // Antigravity and OpenCode have no email this plugin can read.
     case "antigravity":
     case "opencode":
       return null;
   }
 }
 
-/** Every provider the daemon knows that runs Claude, Codex, Antigravity, or OpenCode, with the account it signs in as. */
 export async function discoverProviders(paseo: ProvidersPaseo): Promise<DiscoveredProvider[]> {
   const [{ entries }, { config }] = await Promise.all([paseo.providers(), paseo.configuration()]);
   const found = entries.flatMap((entry) => {
@@ -91,14 +88,12 @@ export async function discoverProviders(paseo: ProvidersPaseo): Promise<Discover
   );
 }
 
-/** The base paths gateways are known to serve. Any other path may carry a key, so its URL is never suggested. */
+/**
+ * Only base paths that gateways are known to serve are suggested: another path may contain a key, which the settings
+ * screen would then show.
+ */
 const SUGGESTED_PATHS = ["/", "/v1", "/backend-api/codex"];
 
-/**
- * The gateway base URL one provider is configured with, to suggest in Settings: the one Claude is
- * configured with, or the one Codex reports; null without a usable one. Only configuration is
- * read: nothing is saved, and neither the gateway nor an account is contacted.
- */
 export async function discoverGateway(
   paseo: ProvidersPaseo,
   { id, cli }: { id: string; cli: TrustedGatewayCli },
@@ -111,11 +106,11 @@ export async function discoverGateway(
     const env: NodeJS.ProcessEnv = { ...process.env, ...launch.env };
     const configured = cli === "codex" ? await codexBaseUrl(launch.command, env, readCodex)
       : await claudeBaseUrl(env);
-    // Even an empty query or fragment, which normalizing would drop, is not a base URL to suggest.
+    // An address with a query or fragment, even an empty one, is not a base URL. This must be checked before
+    // `normalizeGatewayUrl`, which drops an empty query or fragment.
     const url = configured && !/[?#]/.test(configured) ? normalizeGatewayUrl(configured) : null;
     return { url: url && url.length <= GATEWAY_URL_MAX_CHARS && SUGGESTED_PATHS.includes(new URL(url).pathname) ? url : null };
   } catch (error) {
-    // A suggestion that cannot be read is left out; a closed connection is not that provider's answer.
     throwIfConnectionClosed(error);
     return { url: null };
   }

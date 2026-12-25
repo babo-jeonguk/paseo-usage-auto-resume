@@ -31,10 +31,8 @@ test("a write announces a change and a no-op update does not", async () => {
   let changes = 0;
   const store = createJobStore(join(dir, "jobs.json"), () => { changes += 1; });
 
-  // Removing a row that is not there writes nothing.
   await store.update("a1", () => null);
   assert.equal(changes, 0);
-  // Keeping the row as it is writes nothing either.
   await store.update("a1", () => undefined);
   assert.equal(changes, 0);
 
@@ -68,7 +66,6 @@ test("a saved field this version cannot read is dropped or mapped alone, and rea
   await writeFile(path, text);
   const rows = await createJobStore(path).list();
   assert.equal(Object.hasOwn(rows[0]!, "addedLater"), false);
-  // A dropped field may stay as a key without a value, which the file never shows.
   assert.deepEqual(JSON.parse(JSON.stringify(rows)), [
     { ...row("a1"), id: "r1", waiting: "usage", note: "x".repeat(2000) },
     { ...row("a2"), id: "r2" },

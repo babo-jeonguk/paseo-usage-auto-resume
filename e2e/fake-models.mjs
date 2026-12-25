@@ -1,10 +1,6 @@
-// Fake model APIs for the Usage Auto Resume e2e: Anthropic Messages, OpenAI Responses, Gemini
-// streamGenerateContent and OpenAI-compatible chat completions (OpenCode), on ONE port. Every
-// request is logged (JSONL) so the harness can count them.
-// Control file (JSON, re-read per request), one section per API:
-//   { "claude": {"mode":"limit","resetInSec":5400}, "codex": {"mode":"limit","resetInSec":7200}, "agy": {"mode":"limit"} }
-//   mode: "text" (default, reply c.text||"Done.") | "limit" | "overload" | "overload-stream" (claude only: overloaded_error after HTTP 200) | "notice" (claude only) | "hang" (answer after c.delayMs)
-// usage: node fake-models.mjs <port> <controlFile> <logFile>
+// usage: node fake-models.mjs <port> <controlFile> <logFile>. Control file, read per request, with claude, codex, agy
+// and opencode as keys: {"claude": {"mode":"limit","resetInSec":5400}}. Modes: text (default: c.text or "Done."),
+// limit, hang (answers after c.delayMs), overload (not opencode); claude only: notice, overload-stream.
 import { createServer } from 'node:http';
 import { readFileSync, appendFileSync } from 'node:fs';
 const [port, controlFile, logFile] = process.argv.slice(2);
@@ -32,7 +28,6 @@ createServer((req, res) => {
     const counted = api !== 'other' && !url.includes('count_tokens');
     if (logFile) appendFileSync(logFile, JSON.stringify({ t: new Date().toISOString(), api, counted, method: req.method, url: url.slice(0, 80), mode, last: last.slice(-8000), turns }) + '\n');
     const json = (status, headers, obj) => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(obj)); };
-    // Keep a turn running by answering normally only after delayMs, so a restart can interrupt it.
     if (mode === 'hang') return void setTimeout(respond, c.delayMs ?? 120000);
     return respond();
 
@@ -111,7 +106,6 @@ createServer((req, res) => {
         res.write('data: [DONE]\n\n');
         return res.end();
       }
-      // agy / Gemini
       if (mode === 'overload') return json(503, {}, { error: { code: 503, message: 'No capacity available for model on the server', status: 'UNAVAILABLE', details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', domain: 'cloudcode-pa.googleapis.com', reason: 'MODEL_CAPACITY_EXHAUSTED' }] } });
       if (mode === 'limit') {
         const h = c.resetText ?? '2h';

@@ -7,20 +7,14 @@ import type { Readable, Writable } from "node:stream";
 export interface CliLaunch {
   file: string;
   args: string[];
-  /** Set for cmd.exe, whose command line is already quoted. */
   windowsVerbatimArguments?: boolean;
 }
 
 export interface CliOptions {
-  /** Where the CLI runs; a relative command path is resolved from here. */
   cwd: string;
   env: NodeJS.ProcessEnv;
 }
 
-/**
- * On Windows a status server is given this long to exit after its input closes, so its shim tree
- * winds down as a whole before anything is ended by force.
- */
 const CLI_STOP_GRACE_MS = 2_000;
 
 const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
@@ -35,7 +29,6 @@ function isFile(path: string): boolean {
   try { return statSync(path).isFile(); } catch { return false; }
 }
 
-/** Finds the file Windows would start for `command`, trying each PATHEXT suffix like cmd.exe does. */
 function resolveWindows(command: string, options: CliOptions, exists: (path: string) => boolean): string | null {
   const extensions = (envAnyCase(options.env, "PATHEXT") ?? DEFAULT_PATHEXT).split(";").filter(Boolean);
   const lower = command.toLowerCase();
@@ -54,15 +47,13 @@ function resolveWindows(command: string, options: CliOptions, exists: (path: str
   return null;
 }
 
-/** A `.cmd`/`.bat` launcher whose path or arguments cmd.exe would reinterpret, so it is not started. */
 export class UnsafeShimError extends Error {
   constructor() { super("The CLI path cannot be passed to cmd.exe safely"); }
 }
 
 /**
- * How to start a provider CLI without a shell. On Windows, npm installs CLIs as `.cmd` shims,
- * which Node starts only through cmd.exe, so the shim's path is quoted into a cmd.exe command
- * line. Elsewhere the command runs as given.
+ * On Windows, npm installs CLIs as `.cmd` shims, which Node starts only through cmd.exe, so the shim's path is quoted
+ * into a cmd.exe command line.
  */
 export function cliLaunch(
   command: string,
@@ -87,7 +78,6 @@ export function cliLaunch(
 
 type StartedCli = ChildProcessByStdio<Writable, Readable, null>;
 
-/** Starts a provider CLI with piped input and output, however it is installed. */
 function spawnCli(command: string, args: string[], options: CliOptions): StartedCli {
   const launch = cliLaunch(command, args, options);
   return spawn(launch.file, launch.args, {
@@ -98,20 +88,13 @@ function spawnCli(command: string, args: string[], options: CliOptions): Started
 
 type BoundedCli = CliOptions & { timeoutMs: number; maxBytes: number };
 
-/** What sets one kind of CLI run apart; the rest of its lifetime is `superviseCli`'s. */
 interface CliRun<T> {
   timedOut: string;
   tooLarge: string;
-  /** It runs until its input closes, so every end closes that and stops it; otherwise only a failure does. */
   serves: boolean;
-  /** Decides when the run ends, and returns what takes each chunk of its output. */
   drive(child: StartedCli, end: (result: T) => void, fail: (error: unknown) => void): (chunk: string) => void;
 }
 
-/**
- * Starts a CLI and sees it through: the first end counts, whether a result, a failure, the time
- * limit or the output limit, and a CLI that has to be stopped is stopped before the caller hears.
- */
 function superviseCli<T>(command: string, args: string[], options: BoundedCli, run: CliRun<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     const child = spawnCli(command, args, options);
@@ -136,10 +119,6 @@ function superviseCli<T>(command: string, args: string[], options: BoundedCli, r
   });
 }
 
-/**
- * Runs a CLI to completion and returns its output. A timeout or oversized output ends the whole
- * process tree before the call fails.
- */
 export function runCli(command: string, args: string[], options: BoundedCli): Promise<string> {
   return superviseCli<string>(command, args, options, {
     timedOut: "CLI timed out", tooLarge: "CLI output too large", serves: false,
@@ -153,11 +132,6 @@ export function runCli(command: string, args: string[], options: BoundedCli): Pr
   });
 }
 
-/**
- * Talks to a CLI that answers in JSON lines, such as a status server: sends `first`, then hands
- * each JSON object it writes to `onFrame`, which may send more, until that returns a result or
- * throws. The CLI is stopped before the call ends either way.
- */
 export function talkToCli<T extends object>(
   command: string, args: string[], options: BoundedCli,
   first: unknown,
@@ -192,9 +166,8 @@ export function talkToCli<T extends object>(
 const exited = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
 
 /**
- * Ends a started CLI. On Windows a shim run through cmd.exe starts node and the CLI beneath it,
- * and killing cmd.exe alone leaves them running, so the CLI first gets up to `graceMs` to exit on
- * its own and is then ended with its whole tree. Elsewhere it is ended at once, as before.
+ * On Windows a shim run through cmd.exe starts node and the CLI beneath it, and killing cmd.exe alone leaves them
+ * running, so the CLI first gets up to `graceMs` to exit on its own and is then ended with its whole tree.
  */
 async function stopProcessTree(child: ChildProcess, graceMs: number): Promise<void> {
   const windows = process.platform === "win32";
@@ -205,7 +178,7 @@ async function stopProcessTree(child: ChildProcess, graceMs: number): Promise<vo
       child.once("exit", () => { clearTimeout(timer); resolve(); });
     });
   }
-  // An exited process's ID may already belong to something else.
+  // The ID of an exited process may already belong to another process, which `taskkill` would then end.
   if (exited(child)) return;
   if (!windows || child.pid === undefined) {
     child.kill();
@@ -218,7 +191,6 @@ async function stopProcessTree(child: ChildProcess, graceMs: number): Promise<vo
   });
 }
 
-/** The home a CLI uses when nothing overrides it: the user profile on Windows, HOME elsewhere. */
 export function cliHome(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string {
   return (platform === "win32" ? envAnyCase(env, "USERPROFILE") : env.HOME) || homedir();
 }

@@ -11,7 +11,6 @@ const A = "https://a.example", B = "https://b.example";
 
 const login: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "account" };
 const gateway: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "route", gateway: "route" };
-/** A gateway check that could not name its route. */
 const unnamed: SubscriptionCheck = { auth: "unknown", status: "unknown", gateway: null };
 const bound = { cli: "codex" as const, gatewayUrl: routeFingerprint(A) };
 
@@ -45,7 +44,6 @@ test("a settings handoff that keeps changing yields to a later check", async () 
   const trust = createGatewayTrust(async () => {
     reads += 1;
     if (!handoff) return a;
-    // Each read answers with what the change reported while it ran has already replaced.
     trust.observe(reads % 2 ? b : a);
     return reads % 2 ? a : b;
   });
@@ -68,7 +66,6 @@ test("one removal has three answers: what the read found, whether it still holds
   assert.deepEqual([read.unchanged(), read.removedAtRead(bound), trust.removedNow({ provider: "codex", ...bound })], [false, false, true]);
   assert.deepEqual([read.use(gateway, bound), read.use(gateway)], ["none", "none"], "nothing of a removed gateway is left");
 
-  // Given back, or unreadable: the address is not known to be removed, but nothing read before the change counts.
   for (const later of [trusted, null]) {
     trust.observe(later);
     assert.deepEqual([read.unchanged(), read.removedAtRead(bound), trust.removedNow({ provider: "codex", ...bound })], [false, false, false]);

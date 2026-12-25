@@ -10,7 +10,6 @@ import { createCodexCheck, type CodexDeps } from "./codex-usage";
 import { createClaudeCheck, type ClaudeDeps } from "./claude-usage";
 import { apiCheck, type NativeRequest } from "./native-check";
 
-/** Uses native status and read-only endpoints; never requests model turns or token refresh. */
 export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): SubscriptionReader {
   const checkCodex = createCodexCheck(deps);
   const checkClaude = createClaudeCheck(deps);
@@ -20,27 +19,24 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
     try {
       const launch = session?.launch;
       const { config } = await paseo.configuration();
-      // The caller's source came from an earlier config read; this one decides the launch and the probe.
+      // The CLI must be looked up again in this configuration: `source` came from an earlier read, and the provider may
+      // have been switched to another CLI since, whose login would then be checked instead.
       const cli = cliFor(config, agent.provider);
       if (cli !== source) return { ...unknownCheck(), cliChanged: { to: cli } };
       const runtime = providerLaunch(config, agent.provider);
-      // A missed session-open hook (a session opened before this plugin loaded) leaves the daemon
-      // and provider environment, as v1.2.0 used; only values other session-open hooks add are unseen.
       const env = applyLaunch({ ...process.env, ...runtime.env }, launch, session?.tokens);
       // Status probes must not claim a running runtime proxy or inherit a parent Claude session.
       for (const key of Object.keys(env)) if (key.startsWith("RUNTIME_PROXY_") || ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_AGENT_SDK_VERSION"].includes(key)) delete env[key];
       switch (source) {
         case "opencode":
-          // OpenCode routes by its selected model and reads its own SQLite data; the API-key checks
-          // below describe the other CLIs' environments, not this one.
+          // No API-key check may run for OpenCode: it takes the route from the selected model and the credential from
+          // its own data, so keys in the environment say nothing about its billing.
           return await readOpenCodeUsage(
             { env },
             { id: agent.id, model: subscriptionModel(agent), sessionId: agent.runtimeInfo?.sessionId ?? null },
             at, mode,
           );
         case "antigravity":
-          // Antigravity has no quota probe or account identity. API routes are excluded here, an
-          // unreadable config waits for verification, and otherwise the notice decides.
           if (env.GEMINI_API_KEY || env.AGY_ADC_AUTH || env.GOOGLE_GEMINI_BASE_URL) return apiCheck();
           return { auth: "subscription", status: "ready" };
         case "codex":
@@ -48,8 +44,8 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
           const model = subscriptionModel(agent);
           const options = { cwd: agent.cwd, env };
           const command = runtime.command ?? [source];
-          // A configured one-command launcher can answer the same native status protocol. Arbitrary
-          // command arguments are ambiguous.
+          // With a command of several words, such as a wrapper with its own arguments, it is unknown which CLI and
+          // login the agent runs on.
           if (command.length !== 1) return unknownCheck();
           const binary = command[0]!;
           const request: NativeRequest = { binary, options, model, at, mode,
@@ -59,8 +55,7 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
         }
       }
     } catch (error) {
-      // stderr and API bodies can contain credentials. Log neither. A closed daemon connection
-      // is not an unreadable account: the caller stops instead of treating it as unknown.
+      // `error` must not be logged: it can hold a CLI's stderr or an API answer, and both can contain credentials.
       throwIfConnectionClosed(error);
       return unknownCheck();
     }

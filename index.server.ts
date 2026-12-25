@@ -13,9 +13,7 @@ const TICK_MS = 30_000;
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(providerSettings);
   const promptSettings = server.registerSettings(resumeSettings);
-  // The tick reads these on every send; the same failure is reported once, not every time.
   let resumeError: string | null = null;
-  // Every write to a store pushes a revision, so open screens and composer pills refetch at once.
   const changes = createChangeFeed();
   const changeSubscriptions = createChangeSubscriptions(changes);
   const notifyChange = () => changes.notify();
@@ -29,7 +27,6 @@ export default function contribute(server: PluginServerContext) {
       console.error("[usage-auto-resume] settings unreadable; automatic resumes are waiting", current.error);
       return null;
     },
-    // Unreadable values still send the built-in prompt; overload retries wait for them.
     readResumeSettings: async () => {
       const current = await promptSettings.read().catch((error: unknown) => ({ status: "invalid" as const, error: String(error) }));
       if (current.status === "ready") {
@@ -46,7 +43,8 @@ export default function contribute(server: PluginServerContext) {
   const report = (error: unknown) => console.error("[usage-auto-resume] hook failed", String(error));
   void resumer.recover();
 
-  // Turning background resumption on can reveal stops earlier scans skipped, so it rescans.
+  // Turning background resumption on must start a scan: stops of background agents were skipped while it was off, and
+  // they could otherwise stay without a reservation until the next plugin start.
   let resumeBackground = false;
   const onProviderSettings = (current: Awaited<ReturnType<typeof settings.read>>) => {
     resumer.providerSettingsChanged(current.status === "ready" ? current.values : null);
@@ -57,7 +55,8 @@ export default function contribute(server: PluginServerContext) {
     void resumer.reconcileProviders().catch(report);
   };
 
-  // Hooks return at once: detection reads the agent and usage, which must not hold up the daemon.
+  // Hook callbacks must not await the resumer: reading an agent and its usage can take seconds, and a hook that waits
+  // holds up the daemon.
   const stops = [
     server.addHook("agent.open.before", async ({ request }, { paseo }) => void resumer.rememberSession(request, bind(paseo))),
     settings.subscribe(onProviderSettings),
@@ -83,14 +82,14 @@ export default function contribute(server: PluginServerContext) {
       void resumer.attach(bind(paseo));
     }),
   ];
-  // Live updates: a subscription is told the revision as it opens and after a store write, then refetches.
   server.handle(changesSubscription, (_input, { paseo, push, signal }) => {
     void resumer.attach(bind(paseo));
     changeSubscriptions.listen((revision) => {
       void push({ revision }).catch((error) => console.error("[usage-auto-resume] could not push a change", String(error)));
     }, signal);
   });
-  // Opening the screen also hands over the API, so a restart never waits on agent activity alone.
+  // Opening the screen must also call `resumer.attach`: after a restart the plugin has no Paseo API and sends no due
+  // reservation until a hook or a request brings one, and this request may be the first.
   server.handle(listScheduledRpc, async (_input, { paseo }) => {
     const host = bind(paseo);
     void resumer.attach(host);
@@ -137,7 +136,6 @@ export default function contribute(server: PluginServerContext) {
   return () => {
     clearInterval(timer);
     for (const stop of stops) stop();
-    // Subscriptions still open at a plugin stop release their listeners here.
     changeSubscriptions.clear();
   };
 }

@@ -51,13 +51,11 @@ for (const first of ["absent", "denied", "timeout", "malformed", "missing-token"
   });
 }
 
-// The third value is the configDirectory the CLI reports for that environment.
 for (const [selection, path, reported] of [
   [{}, "/tmp/fixture-home/.claude/.credentials.json", undefined],
   [{}, "/tmp/reported/.credentials.json", "/tmp/reported"],
   [{ CLAUDE_CONFIG_DIR: "/tmp/claude-team" }, "/tmp/claude-team/.credentials.json", "/tmp/claude-team"],
   [{ CLAUDE_CONFIG_DIR: "/tmp/claude-team", CLAUDE_SECURESTORAGE_CONFIG_DIR: "/tmp/shared" }, "/tmp/shared/.credentials.json", "/tmp/claude-team"],
-  // An empty override selects the default store, never the profile the CLI reports.
   [{ CLAUDE_CONFIG_DIR: "/tmp/claude-team", CLAUDE_SECURESTORAGE_CONFIG_DIR: "" }, "/tmp/fixture-home/.claude/.credentials.json", "/tmp/claude-team"],
 ] as const) test(`macOS credentials: unavailable Keychain falls back only to ${path}${reported ? ` (CLI reports ${reported})` : ""}`, async () => {
   let files = 0;

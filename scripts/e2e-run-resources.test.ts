@@ -12,7 +12,6 @@ async function gone(pids: number[]) {
   assert.deepEqual(pids.filter(alive), []);
 }
 
-/** Real processes in place of the daemon and its helpers, with what is asked of them logged in order. */
 async function fixture(t: TestContext, options: { connect?: (launch: number) => void; stubborn?: boolean; worker?: boolean } = {}) {
   const log: string[] = [];
   const children: ChildProcess[] = [];
@@ -30,7 +29,6 @@ async function fixture(t: TestContext, options: { connect?: (launch: number) => 
     launchHelper: (name: string) => { log.push(`helper ${name}`); return launch("setInterval(() => {}, 1000)"); },
     launchDaemon: () => {
       launches += 1;
-      // In a group of its own, so only its own pid reaches it.
       if (options.worker) worker = launch("setInterval(() => {}, 1000)");
       log.push(`launch ${launches}`);
       return daemon = launch(`process.on("message", () => { ${options.stubborn ? "" : "process.exit(0);"} }); process.on("SIGTERM", () => {}); process.send("up"); setInterval(() => {}, 1000)`);
@@ -104,7 +102,6 @@ test("a daemon that ended on its own gives way to the next, without its client",
 test("whatever fails, everything started is ended and the failure is the one reported", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "e2e-resources-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  // A results file that cannot be written once skipped the stop.
   const report = await fixture(t);
   await assert.rejects(report.resources.use(async () => {
     report.resources.helper("model", []);
@@ -114,7 +111,6 @@ test("whatever fails, everything started is ended and the failure is the one rep
   }), { code: /EISDIR|EPERM|EACCES/ });
   await gone(report.pids());
 
-  // The daemon of a failed start never got a client, and the one before it is not offered again.
   const start = await fixture(t, { connect: (launch) => { if (launch === 2) throw new Error("no connection"); } });
   await assert.rejects(start.resources.use(async () => {
     await start.resources.start();

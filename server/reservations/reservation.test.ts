@@ -5,8 +5,6 @@ import { isSameJob, noted, pinned, planFor, postponed, replan, rescheduled, sent
 import type { SubscriptionCheck } from "../accounts/quota";
 import type { ResumeJob } from "./reservation-row";
 
-// The row transitions behind the table in docs/behavior.md.
-
 const BASELINE = "2026-10-06T02:00:00.000Z";
 const LATER = "2026-10-06T03:00:00.000Z";
 

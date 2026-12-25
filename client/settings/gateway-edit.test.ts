@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { gatewayEdit, startGatewayEdit } from "./gateway-edit";
 
-// One provider's open gateways, driven only by the controls it offers, as the panel draws them.
-
 const A = "https://a.example", B = "https://b.example", C = "https://c.example";
 const many = (count: number) => Array.from({ length: count }, (_, index) => `https://manual${index}.example`);
 
@@ -12,19 +10,15 @@ type Inputs = Parameters<typeof gatewayEdit>[1];
 type Shown = Extract<ReturnType<typeof gatewayEdit>, { kind: "show" }>["panel"];
 type Given = { configured?: string | null; urls?: readonly string[]; saving?: boolean };
 
-/** What outlives a panel: the new address being typed. */
 const typedText = () => {
   let text = "";
   return { get: () => text, set: (update: (current: string) => string) => { text = update(text); } };
 };
 
-/** One mounted panel. A save stays open until the test settles it. */
 function open(given: Given = {}, draft = typedText()) {
   let local: Local = startGatewayEdit();
   const props = { configured: null as string | null, urls: [] as readonly string[], saving: false, ...given };
-  /** Every save, with the list its render's `onSave` came with and whether a menu was open as it started. */
   const saves: Array<{ urls: string[]; message: string; from: readonly string[]; menuOpen: boolean; settle(saved: boolean): void; fail(error: Error): void }> = [];
-  /** Settles what an earlier render invalidated before anything is shown, as React repeats a render. */
   const show = (): Shown => {
     const from = props.urls;
     for (let pass = 0; pass < 5; pass += 1) {
@@ -50,7 +44,6 @@ function open(given: Given = {}, draft = typedText()) {
     assert.ok(found, `no row for ${url}`);
     return found;
   };
-  /** The one open address field, wherever it is drawn. */
   const field = () => {
     const panel = show();
     const fields = [panel.configured?.field, ...panel.others.map((entry) => entry.field), "field" in panel.footer ? panel.footer.field : null].filter((entry) => !!entry);
@@ -64,7 +57,6 @@ function open(given: Given = {}, draft = typedText()) {
     give: (next: Given) => { Object.assign(props, next); show(); },
     type: (text: string) => { typing().change(text); return typing(); },
     edit: (url: string) => { row(url).actions.press(); row(url).menu!.edit.press(); return typing(); },
-    /** Every confirmation on screen. */
     confirming: () => {
       const panel = show();
       return [panel.configured, ...panel.others].flatMap((entry) => [entry?.confirmation, entry?.field?.confirmation])
@@ -90,7 +82,6 @@ test("a typed address is offered only as a new exact base URL, and says why it i
     const field = panel.type(text);
     assert.deepEqual([field.text, field.askUrl, field.problem, field.ask.disabled], [text, url, problem, url === null], text.slice(0, 40));
   }
-  // An edit left as it was offers nothing and is no mistake.
   const edit = panel.edit(A);
   assert.deepEqual([edit.text, edit.askUrl, edit.problem], [A, null, null]);
   assert.equal(panel.saves.length, 0);
@@ -149,7 +140,6 @@ test("an address found to be the configured one while a new entry is confirmed g
   panel.adding().press();
   assert.equal(panel.typing().text, B, "only canceling the new entry itself clears it");
 
-  // The configured address going away takes its confirmation with it, for good.
   const gone = open({ configured: B });
   gone.row(B).trust!.press();
   gone.give({ configured: C });
@@ -220,7 +210,6 @@ test("a save belongs to the list it was pressed with, and clears only what it sa
   const panel = open({ urls: before }, draft);
   panel.adding().press();
   panel.type(B).ask.press();
-  // Drawn before the list changed and pressed after: the save goes to the settings it was drawn from, which refuse it.
   const drawn = panel.confirming()[0]!.confirm;
   panel.give({ urls: [A, C] });
   const failed = drawn.press();
@@ -238,7 +227,6 @@ test("a save belongs to the list it was pressed with, and clears only what it sa
   const retried = panel.confirming()[0]!.confirm.press();
   assert.deepEqual(panel.saves[1]!.urls, [A, C, B], "trying again uses the list shown now");
 
-  // The panel closed and reopened before the answer: it starts idle, and the text typed since stays.
   const again = open({ urls: [A, C] }, draft);
   assert.equal(again.field(), null);
   again.adding().press();

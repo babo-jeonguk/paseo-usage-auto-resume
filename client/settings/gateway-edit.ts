@@ -1,17 +1,9 @@
 import { GATEWAY_URL_MAX_CHARS, MAX_TRUSTED_GATEWAYS, normalizeGatewayUrl } from "../../shared/settings";
 
-/**
- * The one thing going on in the panel; starting another ends it. `asked` is the address the field's
- * open confirmation is for.
- */
 type Local = null
-  /** The row's menu is open. */
   | { kind: "menu"; url: string }
-  /** Confirming the configured address on its own row. */
   | { kind: "trust"; url: string }
-  /** The field with the new address being typed, which the caller keeps. */
   | { kind: "add"; asked: string | null }
-  /** The field started from an address: a saved one is replaced, a configured one only starts a new address. */
   | { kind: "edit"; from: string; replaces: boolean; text: string; asked: string | null };
 
 type Inputs = {
@@ -65,17 +57,10 @@ type Panel = {
   cancelOnEscape: (() => void) | null;
 };
 
-/** What an opened panel starts with: nothing going on. */
 export function startGatewayEdit(): Local {
   return null;
 }
 
-/**
- * The base URL a typed gateway would be saved as, or why it cannot be added; empty text is neither.
- * `suggested` is the address already offered above the field, and `editing` the one an edit started
- * from, which left as it is offers nothing and is no mistake. Only a saved address being edited can
- * become the suggested one: that replaces it, where a new entry would repeat the row above.
- */
 function gatewayDraft(
   text: string, trusted: readonly string[], suggested: string | null = null, editing: string | null = null,
 ): { url: string | null; problem: string | null } {
@@ -90,12 +75,9 @@ function gatewayDraft(
 }
 
 /**
- * One provider's gateways and what can be done with them now, for the panel to draw. A null control
- * is not there; a disabled one is. Each press acts on the addresses, the text and the save of the
- * render it was drawn in, never on newer ones, so trust goes to the address that was on screen.
- *
- * `reconcile` means what was going on no longer fits what is saved, configured or typed: keep `next`
- * and call again before showing anything, so a confirmation that ended is never seen or brought back.
+ * Each press must use the `urls`, the text and the `onSave` of the render it was drawn in, so that the user trusts
+ * exactly the address on the screen. A `reconcile` result must be applied before anything is shown, or a confirmation
+ * that has ended could come back.
  */
 export function gatewayEdit(local: Local, inputs: Inputs): { kind: "reconcile"; next: Local } | { kind: "show"; panel: Panel } {
   const { label, configured, urls, saving, draft, setLocal, onDraft, onSave } = inputs;
@@ -104,16 +86,15 @@ export function gatewayEdit(local: Local, inputs: Inputs): { kind: "reconcile"; 
   const typing = local?.kind === "add" || local?.kind === "edit" ? local : null;
   const replaces = editing?.replaces ? editing.from : null;
   const draftState = gatewayDraft(editing ? editing.text : draft, urls, configured, editing?.from);
-  // A replacement does not lengthen the list, so only a new address needs room.
+  // The limit applies only to a new address: a replacement does not make the list longer and must stay possible when
+  // the list is full.
   const typed = typing && (replaces !== null || !full) ? draftState.url : null;
   const configuredOffered = configured !== null && !urls.includes(configured) && !full;
 
-  // What is open ends for good once the address it is about is edited, trusted or gone.
   if (local?.kind === "menu" && local.url !== configured && !urls.includes(local.url)) return { kind: "reconcile", next: null };
   if (local?.kind === "trust" && !(configuredOffered && local.url === configured)) return { kind: "reconcile", next: null };
   if (replaces !== null && !urls.includes(replaces)) return { kind: "reconcile", next: null };
   if (typing && typing.asked !== null && typing.asked !== typed) {
-    // An address found to be the configured one while it is being confirmed goes on in its own row.
     return {
       kind: "reconcile",
       next: configuredOffered && typing.asked === configured && replaces === null
@@ -173,7 +154,6 @@ export function gatewayEdit(local: Local, inputs: Inputs): { kind: "reconcile"; 
     const trusted = urls.includes(url);
     const menuOpen = local?.kind === "menu" && local.url === url;
     const asking = local?.kind === "trust" && local.url === url;
-    // While an edit puts this address in place of a saved one, the field alone offers it.
     const offeredByField = replaces !== null && typed === url;
     return {
       url,
@@ -201,7 +181,6 @@ export function gatewayEdit(local: Local, inputs: Inputs): { kind: "reconcile"; 
     };
   };
 
-  // The one address field: under the saved address being replaced, else in place of Add gateway.
   const footer: Panel["footer"] = typing && replaces === null && openField
     ? { field: openField }
     : {

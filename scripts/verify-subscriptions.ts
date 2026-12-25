@@ -1,4 +1,3 @@
-/** Opt-in, read-only checks of this host's configured providers. Never sends a model prompt. */
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -41,7 +40,8 @@ async function main() {
       run: async (command, args, options) => {
         const { stdout } = await exec(command, args, { ...options, timeout: 20_000, maxBuffer: 2_000_000 });
         const status = JSON.parse(stdout);
-        // Deliberately omit email, organization identifiers, tokens and raw CLI output.
+        // Email, organization identifiers, tokens and the raw CLI output must stay out of `nativeStatus`, which is
+        // printed.
         nativeStatus = Object.fromEntries(["loggedIn", "authMethod", "apiProvider", "subscriptionType"].map((key) => [key, status[key] ?? null]));
         nativeStatus.hasOrgId = !!status.orgId;
         nativeStatus.hasEmail = !!status.email;

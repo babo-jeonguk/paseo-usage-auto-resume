@@ -74,7 +74,6 @@ test("unchanged polls do not update pills; displayed state changes and error rec
     f.setJobs([{ ...original, enabled: false }]);
     notifyScheduleChanged(); await setImmediate();
     assert.deepEqual(pill.updates, [{ label: "Resume off" }]);
-    // Moving an off reservation does not change its displayed label.
     const moved = { ...original, dueAt: new Date(Date.parse(original.dueAt) + 600_000).toISOString() };
     f.setJobs([{ ...moved, enabled: false }]);
     notifyScheduleChanged(); await setImmediate();

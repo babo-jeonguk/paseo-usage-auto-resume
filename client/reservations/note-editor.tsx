@@ -12,18 +12,12 @@ import { accentText, bodyText, dangerText, inputText, mutedText } from "../commo
 
 type Theme = PluginSurfaceProps["theme"];
 
-/**
- * Writes the note sent after one reservation's continue. What is typed, the reservation it is for
- * and the save in flight live in the surface's `session`, so a row drawn again keeps them. Saving
- * never moves or switches the reservation, and the typed text stays through every failure.
- */
 export function NoteEditor(props: {
   job: ScheduledJob;
   session: EditSession;
   dispatch(event: EditEvent): void;
   hostId: string;
   theme: Theme;
-  /** Saving is off, as while the reservation could not be refreshed; the typed text stays. */
   locked?: boolean;
 }) {
   const { job, session, dispatch, theme } = props;
@@ -41,7 +35,8 @@ export function NoteEditor(props: {
   const { draft: text, problem } = session;
   const busy = session.saving;
   const blocked = busy || !!props.locked;
-  // Save compares with the saved note, which another surface may have changed meanwhile.
+  // This must compare with `job.note`, not with the note as it was when the editor opened: another screen may have
+  // changed the saved note since, and Save could stay disabled although the draft differs from it.
   const unchanged = text.trim() === (job.note ?? "");
   const left = charactersLeft(text.length, NOTE_MAX_CHARS);
   const button = (label: string, onPress: () => void, unavailable: boolean) => (

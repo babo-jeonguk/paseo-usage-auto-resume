@@ -2,18 +2,13 @@ import { talkToCli } from "./cli-launch";
 import type { CodexConfigReader } from "./codex-route";
 import { READ_TIMEOUT_MS, record } from "./usage-read";
 
-// The two conversations the plugin has with Codex's app-server: the configuration alone, and all that
-// an account check needs, each in an app-server session of its own.
-
 /** Codex auth methods that name an access token rather than a saved ChatGPT login. */
 export const ACCESS_TOKEN_METHODS: readonly string[] = ["personalAccessToken", "agentIdentity"];
 
 const INITIALIZE = { id: 1, method: "initialize", params: { clientInfo: { name: "usage_auto_resume_status", version: "1.0" } } };
 
-/** How long reading the configuration of a session being opened may take. */
 const CONFIG_TIMEOUT_MS = 10_000;
 
-/** Reads only the configuration in effect, in an app-server session of its own; no account, login or usage is asked for. */
 export const readCodexConfig: CodexConfigReader = (command, args, options) =>
   talkToCli<Record<string, unknown>>(command, [...args, "app-server", "--stdio"],
     { ...options, timeoutMs: CONFIG_TIMEOUT_MS, maxBytes: 2_000_000 }, INITIALIZE,
@@ -29,22 +24,15 @@ export const readCodexConfig: CodexConfigReader = (command, args, options) =>
 export interface CodexSnapshot {
   account: unknown;
   config: unknown;
-  /** `codexHome` from the initialize response, where this Codex keeps its login. */
   home?: unknown;
-  /** `getAuthStatus` without tokens; undefined when Codex refused it. */
   authStatus?: unknown;
-  /** `account/rateLimits/read`, asked only of an access token; undefined when refused. */
   rateLimits?: unknown;
 }
 
-/**
- * Read configuration, account and auth method without creating a thread or refreshing the login,
- * all in one app-server session; an access token also gets its rate limits there. Loading a
- * legacy agent-identity token registers an agent task, as the agent's own runs do.
- */
 export function codexSnapshot(command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }): Promise<CodexSnapshot> {
   const responses = new Map<number, unknown>();
-  // Requests a Codex may refuse: their answer is read as missing, never as a failed probe.
+  // Codex may refuse requests 4 (`getAuthStatus`) and 5 (`account/rateLimits/read`). A refusal must only leave out that
+  // one answer, not fail the whole status read.
   const optional = new Set([4, 5]);
   let wanted = [2, 3, 4];
   return talkToCli<CodexSnapshot>(command, [...args, "app-server", "--stdio"],

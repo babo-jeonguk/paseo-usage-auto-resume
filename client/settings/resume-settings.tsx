@@ -25,7 +25,6 @@ const HoverView = View as ComponentType<ComponentProps<typeof View> & { onPointe
 function PromptEditor({ settings, edits, theme }: { settings: ReadyResumeSettings; edits: ReadyResumeEdits; theme: Theme }) {
   const { colors } = theme;
   const saved = settings.values.continuePrompt;
-  // Null shows the saved prompt, so a change saved elsewhere appears until the user types.
   const [draft, setDraft] = useState<string | null>(null);
   const text = draft ?? saved ?? DEFAULT_CONTINUE_PROMPT;
   const next = promptToSave(text);
@@ -74,7 +73,10 @@ function PromptEditor({ settings, edits, theme }: { settings: ReadyResumeSetting
   );
 }
 
-/** SettingsCard clips its children, so this draws the same surface without clipping the tooltip above the row. */
+/**
+ * Paseo's `SettingsCard` clips its children, which would cut off the tooltip above the row, so this component draws the
+ * surface of the card itself.
+ */
 function OverloadRetrySetting({ value, disabled, onValueChange, theme }: {
   value: boolean;
   disabled: boolean;
@@ -179,7 +181,6 @@ function OverloadRetrySetting({ value, disabled, onValueChange, theme }: {
   );
 }
 
-/** Read apart from the provider switches, so either one can fail without the other. */
 export function ResumeSettings({ theme }: { theme: Theme }) {
   const settings = useSettings(resumeSettings);
   const edits = useResumeEdits(settings);

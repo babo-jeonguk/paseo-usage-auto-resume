@@ -3,13 +3,9 @@ import { test, type TestContext } from "node:test";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type TrustedGateways } from "../../shared/settings";
 import { createSettingsEdits, gatewaysKey, OVERLOAD_RETRY_LABEL } from "./settings-edits";
 
-// Changes to one settings document, driven the way a mounted screen does it: bind each render's
-// settings, call an intent, publish new settings, and run the commit of the next render.
-
 const CONFLICT = "Settings changed on another client. Reload before saving again.";
 type Write<V> = { op: "save"; values: V; revision: string } | { op: "reset" } | { op: "reload" };
 
-/** A stand-in for the SDK's settings hook: a snapshot per render, and writes the test settles. */
 function document<V>(values: V) {
   let state = { status: "ready", values, revision: "r1", saveError: null as string | null, saving: false, error: undefined as string | undefined };
   const writes: Write<V>[] = [];
@@ -42,7 +38,6 @@ function providers(t: TestContext, values: Partial<ProviderSettings> = {}) {
   const doc = document<ProviderSettings>({ ...DEFAULT_PROVIDER_SETTINGS, ...values });
   const edits = createSettingsEdits("providers");
   const { said, effects } = screen();
-  /** A render whose effects have not run yet. */
   const bind = () => edits.bind(doc.render() as never, effects);
   const render = () => {
     const bound = bind();
@@ -113,7 +108,6 @@ test("a failed save is told once, beside its own control, when its error arrives
   }
   assert.deepEqual(p.said, ["warn: [usage-auto-resume] settings save failed: EACCES /secret/path", "error: Couldn’t turn off My Codex. Try again."]);
 
-  // A new attempt drops the note before it starts, so it never takes this save's error.
   void p.ready().background(true);
   assert.equal(p.render().failureFor("mine"), null);
   await p.doc.answer(false);
@@ -156,7 +150,6 @@ test("a conflict offers Reload, which clears the note only once it has reloaded 
   await r.doc.fail(new Error("offline"));
   await failed;
   assert.ok(r.render().failureFor("labs"));
-  // The unreadable document's own Retry reloads without touching a save's note.
   const retried = r.render().retryRead();
   await r.doc.answer(true);
   await retried;
@@ -293,7 +286,6 @@ test("a trusted gateway save changes only that provider, and its failure shows b
   assert.equal(shown.failureFor(gatewaysKey("codex-sub", "codex")), null);
 });
 
-/** Saves one edit of the document shown now, and shows what it saved as the next revision. */
 async function saved(p: ReturnType<typeof providers>, edit: (shown: ReturnType<typeof p.ready>) => Promise<boolean>): Promise<ProviderSettings> {
   const shown = p.doc.render(), before = structuredClone(shown.values);
   const saving = edit(p.ready());

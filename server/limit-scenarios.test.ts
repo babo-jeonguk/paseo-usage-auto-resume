@@ -15,8 +15,7 @@ import { createPaseoBinder, type RawPaseo } from "./paseo/paseo-adapter";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings, type UsageSource } from "../shared/settings";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 
-// Synthetic scenarios, not captures from paid accounts. Native status probes run real child
-// processes speaking the CLI protocols; only HTTP and the Paseo transport are replaced.
+// Synthetic scenarios, not captures from paid accounts.
 const START = Date.parse("2026-10-20T01:00:00Z");
 const MINUTE = 60_000;
 const FIVE = START + 5 * 60 * MINUTE;
@@ -343,7 +342,6 @@ for (const profile of profiles) {
       h.setTime(h.reset + 2 * MINUTE);
       await h.resumer.tick();
       assert.deepEqual(h.sent, []);
-      // A running turn the user did not start holds the continue instead of canceling it.
       assert.deepEqual(await h.store.list(), action === "running" ? [job] : []);
       assert.equal(h.usageReads(), 0, "agent/settings checks prevent unnecessary quota calls");
     });

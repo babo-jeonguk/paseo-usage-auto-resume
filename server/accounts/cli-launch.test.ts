@@ -89,7 +89,6 @@ test("a CLI that hangs or floods its output is stopped and reported", async () =
   await assert.rejects(runCli(flood.command, flood.args, runOptions), /too large/);
 });
 
-/** A CLI that answers one JSON line at a time; `body` sees each parsed line as `frame`, and it exits with its input. */
 const server = (body: string, start = "") => node(`
   const write = (text) => process.stdout.write(text);
   ${start}
@@ -99,7 +98,6 @@ const talk = <T extends object>(cli: { command: string; args: string[] }, onFram
   talkToCli(cli.command, cli.args, { ...runOptions, ...options }, { step: 1 }, onFrame);
 
 test("a CLI dialogue answers frame by frame and ends with the first result, whatever still comes", async () => {
-  // Lines arrive split and joined, among ones that are no JSON object; the CLI never exits on its own before its input closes.
   const cli = server(`
     if (frame.step === 1) { write('warming up\\n[1]\\n\\n{"step":'); setTimeout(() => write('2}\\n'), 50); }
     if (frame.step === 3) write('{"step":4}\\n{"step":5}\\n');
@@ -116,7 +114,6 @@ test("a CLI dialogue answers frame by frame and ends with the first result, what
 
 test("a CLI dialogue that cannot finish says why", async () => {
   const never = () => undefined;
-  // What it wrote without ending the line is not an answer.
   await assert.rejects(talk(server("write('{\"step\":2}'); process.exit(0);"), () => ({})), { message: "Status closed" });
   await assert.rejects(talk({ command: "usage-auto-resume-no-such-cli", args: [] }, never), { message: /^Status (unavailable|input closed)$/ });
   await assert.rejects(talk(server(""), never, { timeoutMs: 300 }), { message: "Status timeout" });
@@ -124,12 +121,10 @@ test("a CLI dialogue that cannot finish says why", async () => {
 });
 
 test("a CLI dialogue's output limit counts bytes, and output past it is not read", async () => {
-  // Two writes split one character; the limit counts its bytes, not its length.
   const line = `{"text":"é"}\n`, size = Buffer.byteLength(line);
   const cli = server(`const bytes = Buffer.from(${JSON.stringify(line)}); process.stdout.write(bytes.subarray(0, 10)); setTimeout(() => process.stdout.write(bytes.subarray(10)), 50);`);
   assert.deepEqual(await talk(cli, (frame) => frame, { maxBytes: size }), { text: "é" });
   await assert.rejects(talk(cli, (frame) => frame, { maxBytes: size - 1 }), { message: "Status too large" });
-  // A whole line that fits is not taken from a write that goes past the limit.
   let seen = 0;
   const excess = server(`write('{"step":2}\\n' + "x".repeat(100));`);
   await assert.rejects(talk(excess, (frame) => { seen += 1; return frame; }, { maxBytes: 50 }), { message: "Status too large" });
@@ -137,7 +132,6 @@ test("a CLI dialogue's output limit counts bytes, and output past it is not read
 });
 
 test("a CLI dialogue stops its CLI, at once outside Windows, before it answers", async () => {
-  // Kept alive past its input closing, as a server that is still working would be, but not for good if nothing stops it.
   const cli = server(`write(JSON.stringify({ pid: process.pid }) + "\\n");`, "setTimeout(() => process.exit(), 20_000);");
   let started = 0;
   const { pid } = await talk(cli, (frame) => { started = Date.now(); return frame; }) as { pid: number };

@@ -8,19 +8,15 @@ import type { ResumeJob } from "./reservations/reservation-row";
 import { ended, failed, PROMPTED, STOPPED, world } from "./test-flows";
 import { managedSettings } from "./accounts/test-home";
 
-// What a reservation holds of the route its session opened on and of the gateway its stop was bound
-// to. Reservations saved by earlier versions hold the same texts and are compared with them, so each
-// is written out as the version before this test saved it, never computed: a changed one would
-// cancel or strand every reservation waiting on a gateway.
+// Reservations saved by earlier versions hold these same texts and are compared with them, so each is written out as
+// saved, never computed: a changed one would cancel or strand every reservation waiting on a gateway.
 
 const A = "https://a.example/v1", OTHER = "https://b.example", LB = "https://lb.example/backend-api/codex";
-/** The base URLs' own names, one of them for every URL that can never be trusted, and for none. */
 const NAMED = {
   a: "19d2f5e0b36edb3224bb36bc8d8cbb0174beab5c3c883f9d56752abc2717727b",
   lb: "fe53e1e51cc1c5a0d1d7a80540619cc399228b684ef41e548bd1ae273c75e7f7",
   none: "2dfd2d52735b1678a87a74efd47bc8dd478f3e7abe11e307e7283bc4d6fdcca7",
 };
-/** The gateways' identities for model `m1`. */
 const CLAUDE_A = "cc077e12bb45a2720a7cc81157663c1fe38ea47ca35a729753fa938d8f0e5478";
 const POOL_A = "a2fe4f6fbdec417a01b755385be10957eaf4ed59bed698c336e040ee066fdd5f";
 const SPARE_A = "081234cf31b05c12950d402637a9b5882c2b99dc69d90ca3628d513701205fea";
@@ -30,11 +26,9 @@ const POOL = "bc536059e567e32763fed9d34c36481af0d8d08c5ecf1f80dd7b84590b3d860a";
 const custom = (name: string, url?: string) => ({ model_provider: name, model_providers: { [name]: { ...(url ? { base_url: url } : {}), env_key: "KEY" } } });
 type Env = Record<string, string>;
 interface Opened {
-  /** The provider's own ID, when it is a profile of the CLI. */
   profile?: string;
   provider?: Env;
   session?: Env;
-  /** Claude's settings files, by whose they are. */
   files?: { user?: Env; project?: Env; managed?: Env };
   codex?: Record<string, unknown>;
 }
@@ -80,7 +74,6 @@ for (const [name, cli, { profile, provider: env = {}, session = {}, files = {}, 
       providers: { [provider]: { ...(profile ? { extends: cli } : {}), env: { CLAUDE_CONFIG_DIR: home, ...env } } }, codexConfig: codex, codexAnswers: true,
     });
     await w.resumer.rememberSession({ agentId: "a1", provider, purpose: "interactive", cwd, env: session }, w.host());
-    // One that is waiting takes the route at once; one planned later takes it with its gateway.
     if (bound) {
       const notice = cli === "claude" ? "You've hit your limit · resets 3pm (Asia/Seoul)" : "You've hit your usage limit. Try again in 2 hours.";
       await w.resumer.onTurnEnded(ended("a1", provider, failed(notice)), w.host());

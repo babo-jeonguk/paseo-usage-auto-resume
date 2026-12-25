@@ -21,7 +21,8 @@ import { useEditSession } from "./use-edit-session";
 import { Toggle } from "../common/toggle";
 
 export function ConversationControls(props: PluginButtonContentProps) {
-  // Composer contributions are always agent-scoped.
+  // Paseo opens a composer pill's popover only for an agent; the check is there because the SDK type also allows a
+  // workspace.
   return props.context === "agent" ? <AgentControls {...props} agentId={props.agentId} /> : null;
 }
 
@@ -33,7 +34,6 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
   const queryClient = useQueryClient();
   const toast = useToast();
   const queryKey = jobsQueryKey(host.id);
-  // The full refresh is a safety net; pushed changes and local actions update it at once.
   const query = useQuery({ queryKey, queryFn: async () => (await list({})).jobs, refetchInterval: 120_000 });
   useScheduleChanges(queryClient, host.id, "controls");
   const job = query.data?.find((entry) => entry.agentId === agentId);
@@ -63,10 +63,10 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
   const text = bodyText(colors);
   const busy = action.isPending || resume.isPending || !!job?.sending;
   const disabled = busy || query.isError || query.isPending;
-  // While a note is written nothing moves or sends the reservation here: the note is for this
-  // continue, which would leave it behind, and a move would close the time the user is reading.
   const locks = editorLocks(session);
   const noteLocked = disabled || locks.note;
+  // Resume now, Change time and the delays must be locked while a note is being written (`locks.time`): the continue
+  // could be sent without the unsaved note, and a delay could change the time the note is written for.
   const changeLocked = disabled || locks.time;
   const preview = job?.note ? notePreview(job.note, 200) : undefined;
   const button = (label: string, onPress: () => void, icon: string, unavailable = disabled) => (
@@ -86,10 +86,8 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
             {job?.background ? <Text style={muted}>Background</Text> : null}
           </View>
         ) : job?.background ? (
-          // The compact sheet has no heading, so the label stands on its own.
           <Text style={muted}>Background</Text>
         ) : null}
-        {/* A failed refresh keeps what was shown, with every change off until it loads. */}
         {query.isError && query.data ? <View style={{ gap: 8 }}>
           <Text accessibilityRole="alert" style={muted}>Couldn’t refresh this reservation.</Text>
           {button("Refresh status", () => void query.refetch(), "RefreshCw", query.isFetching)}
@@ -101,7 +99,6 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
           <Text style={muted}>Nothing scheduled for this conversation.</Text>
           {button("Close", close, "X", false)}
         </> : <>
-          {/* The time and the controls that move it stay together; the editor replaces all of them. */}
           {editing === "time" && !busy && session?.time ? <TimeEditor key={job.dueAt} job={job} now={now} compact stackDays theme={theme} locked={disabled}
             time={session.time} onChange={(entry) => dispatch({ type: "set-time", entry })}
             onSave={(dueAt) => action.mutate({ kind: "move", job, dueAt })} onCancel={() => dispatch({ type: "cancel" })} /> : (
@@ -165,7 +162,9 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
               <Icon name="Pencil" size={16} color={colors.foregroundMuted} />
             </Pressable>
           ) : button("Add extra instructions", () => dispatch(openEditor("note", job)), "NotebookPen", noteLocked)}
-          {/* Keyed by what Send would carry, so a replacement at the same time starts a new question; its key must not repeat the editor's. */}
+          {/* `job.dueAt` alone must not be the key: a question opened for one reservation would stay open for
+              another that replaced it at the same time, and Send would continue that one. TimeEditor, a sibling,
+              already has `job.dueAt` as its key. */}
           <ResumeNow key={resumeConfirmKey(job)} theme={theme} disabled={changeLocked} pending={resume.isPending}
             onSend={() => resume.mutate(job)} />
           {action.isPending ? <ActivityIndicator size="small" color={colors.foregroundMuted} /> : null}
@@ -175,10 +174,9 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
   );
 }
 
-// Paseo 0.20 apps cap the popover's height and leave scrolling to the plugin. Older apps scroll it
-// themselves, and in their phone sheet a second sheet scroller would also set the sheet's height,
-// so they get the body as it was. The SDK gives no app version: the app supplies this module, and
-// ComposerPill arrived in it with the 0.20 popover change, so its presence marks a 0.20 app.
+// Paseo 0.20 apps leave the popover's scrolling to the plugin. Older apps scroll the popover themselves, and a second
+// scroller in their phone sheet would also set the sheet's height. The SDK gives no app version, but `sdkUi`, which the
+// app supplies, has `ComposerPill` only from 0.20 on.
 const appScrollsPopover = !("ComposerPill" in sdkUi);
 
 function PopoverBody({ children }: { children: ReactNode }) {
@@ -190,7 +188,7 @@ function PopoverBody({ children }: { children: ReactNode }) {
   );
 }
 
-/** Resume now asks once more in place: a sent continue cannot be taken back, and the delays sit right above. */
+/** Resume now must ask for a confirmation, because a sent continue cannot be taken back. */
 function ResumeNow({ theme, disabled, pending, onSend }: {
   theme: PluginButtonContentProps["theme"];
   disabled: boolean;

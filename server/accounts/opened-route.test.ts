@@ -7,13 +7,9 @@ import type { TrustedGateways } from "../../shared/settings";
 import { readOpenedRoute } from "./opened-route";
 import { nowhere } from "./test-home";
 
-// What a session's opening saves of its route, and what is read to tell it. The texts are written out
-// as reservations hold them.
-
 const A = "https://a.example", B = "https://b.example";
 const AT_A = "5224b8d23cc5bb9b85488acd4a74c927d6608ec0af7a8ca25a306e9c995dcee5";
 const AT_B = "b9b554a1a63bdbba0b4fb46444c5124ecf8e49611e1c2e816e687a90515e3e9a";
-/** Every base URL that can never be trusted, such as one with a credential, which leaves nothing of itself. */
 const UNTRUSTABLE = "2dfd2d52735b1678a87a74efd47bc8dd478f3e7abe11e307e7283bc4d6fdcca7";
 const POOL = "bc536059e567e32763fed9d34c36481af0d8d08c5ecf1f80dd7b84590b3d860a";
 const FROM_ENVIRONMENT = "05c3f0028f439413601365a07eccbaca54e5fcfab30b2725c2afdcd765164141";
@@ -25,10 +21,8 @@ const opening = (cli: Opening["cli"], provider: { env?: Env; command?: string[] 
 const trusts = (trustedGateways: TrustedGateways) => ({ trustedGateways });
 const TRUSTING = trusts({ work: { cli: "codex", urls: [A] } });
 const CUSTOM = { config: { model_provider: "pool", model_providers: { pool: { base_url: A } } } };
-/** Answers with `value`, or fails with it when it is an error. */
 const answers = async (value: unknown) => { if (value instanceof Error) throw value; return value as never; };
 
-/** What the opening tells, or the error it ends with, and what it asked for on the way. */
 async function told(reading: Opening | undefined | Error, settings: unknown = null, codex: unknown = {}) {
   const asked: string[] = [];
   const route = await readOpenedRoute(
@@ -39,7 +33,6 @@ async function told(reading: Opening | undefined | Error, settings: unknown = nu
   return { route, asked };
 }
 
-/** A Claude configuration folder whose settings file has this `env`, or cannot be read. */
 async function claudeHome(root: string, env: Env | "unreadable"): Promise<Env> {
   const home = await mkdtemp(join(root, "claude-"));
   const file = join(home, "settings.json");
@@ -91,7 +84,6 @@ test("a Codex session's trust is read first, and Codex asked only when nothing b
 test("an opening without a route, one that names no CLI yet and one that fails are told apart", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "opened-route-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  // Would name a route, or fail, if its settings files were read.
   const env = { ...await claudeHome(root, "unreadable"), ANTHROPIC_BASE_URL: A, OPENAI_BASE_URL: A };
   assert.deepEqual(await told(undefined, TRUSTING, CUSTOM), { route: undefined, asked: [] }, "nothing read for it");
   for (const cli of ["antigravity", "opencode"] as const) {

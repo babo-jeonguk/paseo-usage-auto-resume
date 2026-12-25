@@ -37,19 +37,19 @@ const iconButton = (colors: Colors, active: boolean, unavailable = false) => ({
   backgroundColor: active ? colors.surface2 : "transparent", opacity: unavailable ? 0.4 : 1,
 });
 
-/** How long a tap shows the explanation in the mobile app, where tapping elsewhere takes no focus away. */
+/**
+ * In the mobile app a tap elsewhere takes no focus from the mark, so `onBlur` never hides the explanation and a timer
+ * has to.
+ */
 const TAPPED_MS = 4000;
 
-/**
- * The mark of a trusted address. Hover, focus and a tap each show what it means on their own, so
- * losing one leaves it open for the others; a tap while it shows dismisses it for all of them.
- */
 function TrustedMark({ url, colors }: { url: string; colors: Colors }) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [tapped, setTapped] = useState(false);
   const shown = hovered || focused || tapped;
-  // Read as the press starts: a touch also focuses the mark, which must not turn its own tap into a dismissal.
+  // Whether the explanation is shown must be read in `onPressIn`: a touch also focuses the mark before `press` runs, so
+  // the first tap would find the explanation shown and hide it again.
   const shownAtPress = useRef<boolean | null>(null);
   const press = () => {
     const dismiss = shownAtPress.current ?? shown;
@@ -77,7 +77,8 @@ function TrustedMark({ url, colors }: { url: string; colors: Colors }) {
         <Icon name="ShieldCheck" size={20} color={colors.statusSuccess} />
       </Pressable>
       {shown ? (
-        // Above the row, where the card cannot clip it, and never in the way of a press.
+        // The explanation must stay above the row, where Paseo's settings card does not clip it, and must take no
+        // pointer events, so that it never blocks a press on what it covers.
         <View
           pointerEvents="none"
           style={{
@@ -107,18 +108,11 @@ type Row = NonNullable<Panel["configured"]>;
 type Field = NonNullable<Row["field"]>;
 type Confirmation = NonNullable<Row["confirmation"]>;
 
-/**
- * One provider's gateways while its row is open: the address its own configuration names, then the
- * other saved ones. Trusting any takes a second, separate press under that address. It is mounted per
- * host, provider and CLI, and closing the row drops everything unfinished but the new address typed.
- */
 export function GatewaySettings({ provider, discovery, urls, saving, draft, onDraft, onSave, colors }: {
   provider: Pick<GatewayProvider, "label">;
   discovery: GatewayDiscovery;
-  /** The saved trusted addresses. */
   urls: readonly string[];
   saving: boolean;
-  /** The new address being typed; an edit keeps its own text and leaves this one alone. */
   draft: string;
   onDraft(update: (current: string) => string): void;
   onSave(urls: string[], message: string): Promise<boolean>;
@@ -159,13 +153,13 @@ export function GatewaySettings({ provider, discovery, urls, saving, draft, onDr
     <View style={{ gap: 10 }}>
       <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
         <TextInput
-          // Drawn anew for each address, so the field takes the focus the pressed button gave up.
+          // The key must change with the edited address: `autoFocus` works only when the field is mounted, so a field
+          // reused for another address would not take the focus.
           key={entry.key}
           autoFocus
           accessibilityLabel={`Trusted gateway base URL for ${label}`}
           value={entry.text}
           onChangeText={entry.change}
-          // Enter only asks; trusting always takes the confirm button.
           onSubmitEditing={entry.ask.press}
           onKeyPress={(event) => { if (event.nativeEvent.key === "Escape" && !entry.cancel.disabled) entry.cancel.press(); }}
           editable={entry.editable}
@@ -217,7 +211,8 @@ export function GatewaySettings({ provider, discovery, urls, saving, draft, onDr
         </Pressable>
       </View>
       {entry.menu !== null ? (
-        // Under its row rather than floating, because the settings card clips what leaves it.
+        // The menu must be drawn under its row, not floating, because Paseo's settings card clips whatever extends past
+        // the card.
         <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}>
           <Action
             text="Edit" label={`Edit ${entry.url} for ${label}`} disabled={entry.menu.edit.disabled}

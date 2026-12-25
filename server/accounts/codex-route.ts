@@ -3,27 +3,23 @@ import { string } from "./native-check";
 import { fingerprint, NATIVE_ROUTE, routeFingerprint, UNCHECKED_ROUTE, UNREAD_ROUTE } from "../session/session-launch";
 import { record } from "./usage-read";
 
-/** Codex's `config/read` result, `{ config }`, for the configuration in effect in a folder. */
 export type CodexConfigReader = (command: string, args: string[], options: CliOptions) => Promise<unknown>;
 
 const codexRouteFingerprint = (provider: string, url: string | undefined) =>
   `${routeFingerprint(url ?? "")}:${fingerprint("CODEX_PROVIDER", provider)}`;
 
 /**
- * Where a Codex configuration sends requests: Codex's built-in provider, or a custom one by name.
- * `baseUrl` is the one configured, as written. `opening` names the route in what a session's opening
- * saves; two custom providers can share a base URL, so it names the provider too. Reservations saved
- * by earlier versions hold it, so its text must not change.
+ * The text of `opening` must not change: saved reservations hold it, and those waiting on a gateway would no longer
+ * match their gateway and would be held instead of sent. The text names the provider as well as the URL, because two
+ * custom providers can share a base URL.
  */
 type CodexRoute =
-  /** `excludesLogin`: the configuration changes how this provider signs in, or does not clearly select it. */
   | { kind: "builtin"; baseUrl: string | undefined; opening: string; excludesLogin: boolean }
-  /** `envKey` is the variable that holds the provider's key, never the key. */
   | { kind: "custom"; name: string; baseUrl: string | undefined; envKey: string | undefined; opening: string };
 
 /**
- * Interprets a configuration already read. Codex sends its built-in provider's requests to
- * `openai_base_url` and ignores a `base_url` configured for it, but either one counts as a base URL here.
+ * Codex 0.179.0 sends the requests of its built-in `openai` provider to `openai_base_url` and ignores
+ * `model_providers.openai.base_url`; either one counts as a base URL here.
  */
 export function codexRoute(config: Record<string, unknown>): CodexRoute {
   const name = string(config.model_provider) ?? "openai";
@@ -37,7 +33,10 @@ export function codexRoute(config: Record<string, unknown>): CodexRoute {
   return { kind: "builtin", baseUrl, opening, excludesLogin };
 }
 
-/** What the Codex launcher needs to start and find its configuration; credentials and overrides stay out. */
+/**
+ * Only what the Codex launcher needs to start and to find its configuration. Credentials and override variables must
+ * stay out of this list: the process only reads the configuration and must not get them.
+ */
 const CODEX_CONFIG_ENV = new Set([
   "PATH", "HOME", "CODEX_HOME", "CODEX_SQLITE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "USER", "LOGNAME", "TMPDIR",
   "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "TEMP", "TMP",
@@ -46,19 +45,13 @@ const CODEX_CONFIG_ENV = new Set([
 const codexConfigEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(
   Object.entries(env).filter(([key]) => CODEX_CONFIG_ENV.has(process.platform === "win32" ? key.toUpperCase() : key)));
 
-/** The configuration in effect for a provider's Codex; undefined when its command is ambiguous or it reports none. */
 async function codexConfig(launchCommand: string[] | undefined, { cwd, env }: CliOptions, read: CodexConfigReader): Promise<Record<string, unknown> | undefined> {
   const [command, ...rest] = launchCommand ?? ["codex"];
-  // As for a check, arbitrary command arguments are ambiguous.
   if (!command || rest.length) return undefined;
   const { config } = record(await read(command, [], { cwd, env: codexConfigEnv(env) }));
   return config && typeof config === "object" ? record(config) : undefined;
 }
 
-/**
- * The base URL of the custom model provider Codex selects outside any project, read from its
- * configuration alone; undefined for its own service or when OPENAI_BASE_URL outranks it.
- */
 export async function codexBaseUrl(launchCommand: string[] | undefined, env: NodeJS.ProcessEnv, read: CodexConfigReader): Promise<string | undefined> {
   if (env.OPENAI_BASE_URL) return undefined;
   const config = await codexConfig(launchCommand, { cwd: cliHome(env), env }, read);
@@ -67,14 +60,10 @@ export async function codexBaseUrl(launchCommand: string[] | undefined, env: Nod
   return route.kind === "custom" ? route.baseUrl : undefined;
 }
 
-/**
- * The route a Codex session is being opened on, when launched so. A base URL in the environment is
- * known without asking Codex, which is started to read its configuration only for a provider that
- * trusts a Codex gateway; without the reading a gateway is never taken for the session's.
- */
 export async function openedCodexRoute(launchCommand: string[] | undefined, options: CliOptions, trustsGateway: boolean, read: CodexConfigReader): Promise<string> {
   const ownUrl = options.env.OPENAI_BASE_URL;
-  // Codex does not report this one, which outranks its configuration.
+  // Codex uses `OPENAI_BASE_URL` before its configured base URLs but does not report the variable, so the variable must
+  // be checked before the configuration is read.
   if (ownUrl) return codexRouteFingerprint("OPENAI_BASE_URL", ownUrl);
   if (!trustsGateway) return UNCHECKED_ROUTE;
   const config = await codexConfig(launchCommand, options, read);

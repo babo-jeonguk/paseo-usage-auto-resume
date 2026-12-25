@@ -46,22 +46,16 @@ function claudeUsage(usage: Record<string, unknown>, identity: string, model: st
   return rolling(windows, identity);
 }
 
-/**
- * The answer for a session on a base URL; null leaves the ordinary checks. The route a continue
- * would take now and the one the session was opened on must both be trusted, and only when they are
- * the same does the check prove an identity. The current one is resolved from the session's own
- * value and the settings files as they are now, never from the one the session opened on. A
- * provider that trusts no gateway takes any base URL, now or at the opening, for API billing.
- */
 async function claudeGateway(request: NativeRequest): Promise<SubscriptionCheck | null> {
   const { options, model, trusted, openedRoute: opened, ownUrl } = request;
   const { env, cwd } = options;
   const url = await claudeBaseUrl(env, cwd);
-  // A cloud provider is switched on over the base URL.
+  // Claude Code ignores an `ANTHROPIC_BASE_URL` in the session's environment while a cloud provider (Bedrock, Vertex or
+  // Foundry) is switched on. Such a session must not be checked as one on a gateway, even if it opened on a trusted
+  // one: the caller counts it as API billing.
   if (!url && env.ANTHROPIC_BASE_URL) return null;
   const openedRoute = gatewayRoute(opened);
   if (!trusted.length) return url || openedRoute ? apiCheck() : null;
-  // The session brought its own URL, which only its fingerprint can name.
   if (url === PLACEHOLDER && !ownUrl) return unknownCheck();
   const route = url === PLACEHOLDER ? ownUrl : url && routeFingerprint(url);
   if (!route && !openedRoute) return null;
@@ -84,21 +78,26 @@ export function createClaudeCheck(deps: ClaudeDeps): NativeCheck {
     });
     const readUsage = (token: string, identity: string, selectedModel: string) => afterBinding(identity, mode, async () =>
       claudeUsage(await json("https://api.anthropic.com/api/oauth/usage", headersFor(token)), identity, selectedModel));
-    // auth status cannot tell a gateway token from a setup token, and omits the base URL.
+    // The gateway must be checked before `claude auth status`, which reports a gateway token like a setup token and
+    // leaves out the base URL.
     const gateway = await claudeGateway(request);
     if (gateway) return gateway;
     if (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL) return apiCheck();
-    // The login configured now may not be what the session runs on.
+    // `uncertain` means that the session may run on another login than the one configured now, so the configured login
+    // must not decide the session's reservation.
     if (request.uncertain) return unknownCheck();
     const status = record(JSON.parse(await run(binary, ["auth", "status", "--json"], { ...options, timeoutMs: READ_TIMEOUT_MS, maxBytes: 2_000_000 })));
     if (status.apiProvider === "firstParty" && status.authMethod === "oauth_token") {
-      // A setup token outranks a saved login, so only its own value is ever checked.
+      // Claude Code uses a setup token before a saved login, so only the value in `CLAUDE_CODE_OAUTH_TOKEN` may be
+      // checked here, never the saved login.
       const token = env.CLAUDE_CODE_OAUTH_TOKEN;
       if (!token || token === PLACEHOLDER || !model) return unknownCheck();
       const headers = headersFor(token);
       const profile = await answer("https://api.anthropic.com/api/oauth/profile", headers);
       if (profile.status === 403 && record(record(record(profile.body).error).details).error_code === "oauth_scope_insufficient") {
-        // Valid, but scoped to model requests: follow the notice like Antigravity, bound to this token.
+        // Claude's API answers `oauth_scope_insufficient` to a valid setup token that may only make model requests. Its
+        // usage cannot be read, so the check has to be `ready` without windows. `identity` must hold this token, so
+        // that a reservation made with one token does not continue on another.
         return { auth: "subscription", status: "ready", identity: identityOf("claude", fingerprint("CLAUDE_CODE_OAUTH_TOKEN", token), model) };
       }
       if (profile.status !== 200) return unknownCheck();

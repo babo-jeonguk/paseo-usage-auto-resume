@@ -7,7 +7,6 @@ import { ESLint } from "eslint";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const eslint = new ESLint({ cwd: root });
 
-/** What lint says about each line of `code` as the content of `file`. */
 async function findings(file: string, code: string[]): Promise<string[]> {
   const [result] = await eslint.lintText(code.join("\n"), { filePath: join(root, file) });
   assert.ok(result, `${file} is not linted`);
@@ -16,7 +15,8 @@ async function findings(file: string, code: string[]): Promise<string[]> {
   return found;
 }
 
-// Written out here, so that a change of the order in the configuration shows.
+// The order is repeated here instead of read from the configuration, so that a change of the order there fails this
+// test.
 const open: Record<string, string[]> = {
   "server": ["server/stops", "server/reservations", "server/accounts", "server/session", "server/paseo", "shared"],
   "server/stops": ["server/reservations", "server/accounts", "server/session", "server/paseo", "shared"],

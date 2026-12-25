@@ -22,23 +22,19 @@ const SESSION = "2026-10-18T05:00:00.000Z";
 const WEEK = "2026-10-23T00:00:00.000Z";
 const DUE = "2026-10-23T00:02:00.000Z";
 const epoch = (iso: string) => Date.parse(iso) / 1000;
-/** Routes a variable alone decides, because the CLI's own report cannot show them. */
 const API_ROUTES = [
   ["codex", ["OPENAI_BASE_URL"]],
   ["claude", ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]],
   ["antigravity", ["GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_GEMINI_BASE_URL"]],
 ] as const;
-/** Decided by what the CLI reports, never by the variable alone. */
 const REPORTED = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
 const cleanAuthEnv = Object.fromEntries([...REPORTED, ...API_ROUTES.flatMap(([, keys]) => [...keys])].map((key) => [key, ""]));
-// Synthetic automation tokens. Only these prefixes load in the fake CLIs below.
 const SETUP_TOKEN = "sk-ant-oat01-fixture-setup-token";
 const ACCESS_TOKEN = "at-fixture-access-token";
 const switchedOn = (value: string | undefined) => !!value && value !== "0" && value !== "false";
 
-// Synthetic contract fixtures: plan labels exercise the absence of plan-name gating.
-// They are NOT captures from paid accounts and do not prove live plan compatibility.
+// These fixtures are not captures from paid accounts and do not prove that a plan works live.
 async function harness(t: TestContext, source: UsageSource, plan: string) {
   const dir = await mkdtemp(join(tmpdir(), "subscription-matrix-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -55,9 +51,7 @@ async function harness(t: TestContext, source: UsageSource, plan: string) {
   let clock = new Date(START);
   const state = {
     ready: false, outage: false, changed: false, nativeOrgId: true, fetches: 0, usageFetches: 0, accountType: "chatgpt",
-    /** What Codex's getAuthStatus reports for a loaded credential. */
     codexAuth: "chatgpt", userId: "user-a",
-    /** Claude's auth status cannot be read. */
     reportUnreadable: false, revoked: false, probes: 0,
   };
   const providerEnv: Record<string, string> = { ...cleanAuthEnv, CODEX_HOME: home, CLAUDE_CONFIG_DIR: home, CLAUDE_SECURESTORAGE_CONFIG_DIR: home };
@@ -296,7 +290,6 @@ for (const source of ["codex", "claude", "antigravity"] as const) {
         await h.resumer.tick();
         assert.equal(h.sent.length, 1);
       } else if (guard === "running") {
-        // A turn the user did not start holds the continue until it ends.
         assert.deepEqual(await h.store.list(), [job]);
         h.agent.status = "idle";
         await h.resumer.tick();

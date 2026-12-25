@@ -1,11 +1,6 @@
 import type { UsageSource } from "../../shared/settings";
 import { agrees, gatewayRoute, routed, type LaunchContext, type LaunchTokens, type RouteReading } from "./session-launch";
 
-// What is known of one session of an agent, from a real opening or a forget until the next, and how
-// each event changes it. Pure: `session-freshness` keeps one state per session, feeds it the events
-// and runs the effects. An event that completes late still goes to the session it began in.
-
-/** The launch of an open or a refresh, or the one a reservation saved. */
 interface Launched {
   readonly provider: string;
   readonly launch: LaunchContext;
@@ -13,47 +8,29 @@ interface Launched {
 }
 
 export interface SessionState {
-  /** It began with an opening or a forget seen here, so nothing saved before counts for it. */
   readonly started: boolean;
-  /** The conflicts saved before this start were read for it. */
   readonly restored: boolean;
   readonly latest: Launched | null;
-  /**
-   * The only proof of the route: what the session opened on. `seen` is false when only a refresh or
-   * a reservation told of it, and such an opening never makes a gateway eligible.
-   */
   readonly opening: { readonly provider: string; readonly launch: LaunchContext; readonly seen: boolean; readonly reading: boolean } | null;
-  /**
-   * The CLI refreshes and stops found each provider running, null when a stop found no supported
-   * one. It reveals conflicts and proves nothing.
-   */
   readonly observed: ReadonlyMap<string, UsageSource | null>;
-  /** Refreshes read before the opening was, still to be compared with it. */
   readonly waiting: readonly Refreshed[];
-  /** Readings not in yet. */
   readonly pending: number;
-  /** Two pieces of evidence disagreed, so which route the session runs on stays unknown until the next one. */
   readonly conflict: boolean;
 }
 
 interface Refreshed { readonly launch: LaunchContext; readonly read: RouteReading }
 
 export type SessionEvent =
-  /** A real opening; `reading` when its route is still being read. */
   | ({ kind: "opened"; reading: boolean } & Launched)
   | { kind: "openingRead"; read: RouteReading | null }
-  /** A refresh can fail and leave the session it was for running. */
+  /** A refresh must not count as a new opening: Paseo can fail to refresh and leave the old session running. */
   | ({ kind: "refreshed"; reading: boolean } & Launched)
   | { kind: "refreshRead"; provider: string; launch: LaunchContext; read: RouteReading | null }
-  /** The provider's CLI as read for a live stop, or a missed one; null when it no longer names one. */
   | { kind: "stopped"; provider: string; cli: UsageSource | null }
-  /** What a reservation saved before this start. */
   | { kind: "recalled"; provider: string; launch: LaunchContext | undefined; cli: UsageSource | undefined }
-  /** Whether a conflict was saved before this start. */
   | { kind: "restored"; conflict: boolean }
   | { kind: "forgotten" };
 
-/** What to save after an event, in order. */
 export type SessionEffect =
   | { kind: "clearConflict" }
   | { kind: "markConflict"; provider: string }
@@ -63,14 +40,12 @@ export const unknownSession: SessionState = {
   started: false, restored: false, latest: null, opening: null, observed: new Map(), waiting: [], pending: 0, conflict: false,
 };
 
-/** Notes a provider's CLI, or that it names none; one that differs from what was known is a conflict. */
 function observe(state: SessionState, provider: string, cli: UsageSource | null): SessionState {
   const noted = state.observed.get(provider);
   const known = noted === undefined && state.opening?.provider === provider ? state.opening.launch.cli : noted;
   return { ...state, observed: new Map(state.observed).set(provider, cli), conflict: state.conflict || (known !== undefined && known !== cli) };
 }
 
-/** The opening against all it can be compared with now, whichever became known last. */
 function compared(state: SessionState): SessionState {
   const { opening } = state;
   if (!opening || opening.reading) return state;
@@ -100,7 +75,8 @@ function next(state: SessionState, event: SessionEvent): SessionState {
     }
     case "refreshed": {
       const { provider, launch, tokens, reading } = event;
-      // A session of another provider may still be the one running.
+      // A refresh onto another provider may have failed and left the old provider's session running, so the two must
+      // count as a conflict.
       const others = [state.latest?.provider, state.opening?.provider, ...state.observed.keys()];
       return {
         ...state, latest: { provider, launch, tokens }, opening: state.opening ?? { provider, launch, seen: false, reading: false },
@@ -115,7 +91,8 @@ function next(state: SessionState, event: SessionEvent): SessionState {
       return { ...noted, waiting: [...noted.waiting, { launch, read }] };
     }
     case "stopped":
-      // One on a provider the session did not open on means an opening was missed, not a conflict.
+      // A stop on a provider the session did not open on must not count as a conflict by itself: it only shows that an
+      // opening was missed.
       return observe(state, event.provider, event.cli);
     case "recalled": {
       const { provider, launch, cli } = event;
@@ -136,12 +113,10 @@ function next(state: SessionState, event: SessionEvent): SessionState {
   }
 }
 
-/** The one place a session's state changes: the state after an event, and what must be saved for it. */
 export function transition(before: SessionState, event: SessionEvent): { state: SessionState; effects: SessionEffect[] } {
   const state = compared(next(before, event));
   const effects: SessionEffect[] = [];
   if (event.kind === "opened" || event.kind === "forgotten") effects.push({ kind: "clearConflict" });
-  // A restored conflict is in the file already.
   else if (state.conflict && !before.conflict && event.kind !== "restored") {
     const provider = "provider" in event ? event.provider : state.opening!.provider;
     effects.push({ kind: "markConflict", provider });
@@ -152,13 +127,8 @@ export function transition(before: SessionState, event: SessionEvent): { state: 
   return { state, effects };
 }
 
-/** Whether routes are verified for a CLI at all; the others have no gateway to confuse with a login. */
 export const verifiesRoute = (source: UsageSource): boolean => source === "claude" || source === "codex";
 
-/**
- * Whether nothing leaves in doubt that the session runs `source` on the route `launch` tells of.
- * Every permission to send rests on this, read again at the moment it is used.
- */
 export function certain(state: SessionState, provider: string, launch: LaunchContext | undefined, source: UsageSource): boolean {
   if (!verifiesRoute(source)) return true;
   const cli = launch?.cli ?? state.observed.get(provider);

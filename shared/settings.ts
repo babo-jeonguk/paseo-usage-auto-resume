@@ -6,10 +6,8 @@ export type UsageSource = (typeof USAGE_SOURCES)[number];
 
 export const TRUSTED_GATEWAY_CLIS = ["claude", "codex"] as const;
 export type TrustedGatewayCli = (typeof TRUSTED_GATEWAY_CLIS)[number];
-/** Trust by Paseo provider ID, with the CLI it was given for: an ID later used for another CLI has none. */
 export type TrustedGateways = Record<string, { cli: TrustedGatewayCli; urls: string[] }>;
 
-/** An http(s) base URL without credentials, query or fragment, with no trailing slash. */
 export function normalizeGatewayUrl(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
@@ -20,7 +18,6 @@ export function normalizeGatewayUrl(value: string): string | null {
   return `${url.protocol}//${url.host}${path}`;
 }
 
-/** What one provider's trusted gateways may hold: this many addresses, each at most this long. */
 export const MAX_TRUSTED_GATEWAYS = 32;
 export const GATEWAY_URL_MAX_CHARS = 2048;
 
@@ -33,18 +30,14 @@ const TrustedGatewaysSchema = z.record(z.string().min(1), z.object({
 })).default({});
 
 export const ProviderSettingsSchema = z.object({
-  /** Providers turned off by the user; every other Claude, Codex, Antigravity, or OpenCode provider resumes. */
   disabledProviders: z.array(z.string().min(1)).default([]),
-  /** Resume agents Paseo treats as background: a background agent, or an agent in a background workspace. */
   resumeBackground: z.boolean().default(false),
-  /** Opt-in subscription gateway base URLs per provider; empty excludes every base-URL route. */
   trustedGateways: TrustedGatewaysSchema,
 });
 
 export type ProviderSettings = z.output<typeof ProviderSettingsSchema>;
 export const DEFAULT_PROVIDER_SETTINGS = ProviderSettingsSchema.parse({});
 
-/** Version 1 chose one exact provider ID per CLI. Read only to tell a valid file from a damaged one. */
 const LegacyProviderId = z.string().trim().regex(/^[a-z][a-z0-9-]*$/);
 const ProviderSettingsV1Schema = z
   .object({
@@ -57,12 +50,10 @@ const ProviderSettingsV1Schema = z
 export const providerSettings = defineSettings({
   id: "providers",
   scope: "host",
-  // Added `resumeBackground` and `trustedGateways` without a version bump: a stored version 2
-  // file that lacks them parses with background off and no trusted gateways, so no migration is needed.
   version: 2,
   schema: ProviderSettingsSchema,
-  // An upgraded host starts with every provider on, like a new install. A version 1 file that
-  // did not parse stays unreadable, so resumes keep waiting instead of taking the defaults.
+  // A damaged version 1 file must throw here: automatic resumes then wait, while the defaults would turn every provider
+  // on.
   migrate: (values, fromVersion) => {
     if (fromVersion !== 1) throw new Error(`Unknown provider settings version ${fromVersion}`);
     ProviderSettingsV1Schema.parse(values);
@@ -74,27 +65,19 @@ export function isProviderOn(provider: string, settings: ProviderSettings): bool
   return !settings.disabledProviders.includes(provider);
 }
 
-/** The base URLs trusted for exactly this provider while it runs `cli`; profiles built on it have their own. */
 export function trustedUrls(gateways: TrustedGateways | undefined, provider: string, cli: UsageSource): readonly string[] {
   const entry = gateways && Object.hasOwn(gateways, provider) ? gateways[provider] : undefined;
   return entry?.cli === cli ? entry.urls : [];
 }
 
-/** Longest custom continue prompt; the default is about 700 characters. */
 export const PROMPT_MAX_CHARS = 4000;
 
 export const ResumeSettingsSchema = z.object({
-  /** Labs: bounded retries after a provider capacity failure. */
   overloadRetry: z.boolean().default(false),
-  /** Null sends the built-in prompt, so its later improvements reach everyone who never changed it. */
   continuePrompt: z.string().trim().min(1).max(PROMPT_MAX_CHARS).nullable().default(null),
 });
 
 export type ResumeSettings = z.output<typeof ResumeSettingsSchema>;
 export const DEFAULT_RESUME_SETTINGS = ResumeSettingsSchema.parse({});
 
-/**
- * Prompt and Labs settings. Unreadable values still send the built-in prompt; the Labs switch is
- * unknown then, so overload retries are neither made nor canceled by it.
- */
 export const resumeSettings = defineSettings({ id: "resume", scope: "host", version: 1, schema: ResumeSettingsSchema });

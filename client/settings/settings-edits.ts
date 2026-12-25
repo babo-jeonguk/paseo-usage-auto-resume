@@ -7,8 +7,8 @@ import { promptToSave } from "./settings-values";
 export const OVERLOAD_RETRY_LABEL = "Retry after a provider overload";
 
 /**
- * The failure key of a provider's trusted gateways on one CLI, so an ID reused for another CLI does
- * not show it. Paseo provider IDs cannot contain a colon.
+ * Paseo provider IDs cannot contain a colon, so this key never equals a provider's own ID, which is the key of the
+ * provider's switch.
  */
 export const gatewaysKey = (providerId: string, cli: TrustedGatewayCli): string => `gateways:${cli}:${providerId}`;
 
@@ -22,18 +22,14 @@ type Effects = {
   warn(message: string): void;
 };
 type Feedback = {
-  /** The friendly failure for the control saved under `key`, or null. */
   failureFor(key: string): SaveFailure | null;
-  /** Reloads this document; only a successful reload clears its failure. */
   reloadFailure(): Promise<void>;
-  /** Reloads an unreadable document directly, without touching a save's failure. */
   retryRead(): Promise<void>;
 };
 type PReady = {
   status: "ready";
   provider(p: Pick<DiscoveredProvider, "id" | "label">, on: boolean): Promise<boolean>;
   background(on: boolean): Promise<boolean>;
-  /** Saves one provider's whole list; its failure is kept under `gatewaysKey`, apart from its switch's. */
   trustedGateways(p: Pick<DiscoveredProvider, "id" | "label"> & { cli: TrustedGatewayCli }, urls: string[], message: string): Promise<boolean>;
 };
 type RReady = {
@@ -50,23 +46,16 @@ export type ProviderEdits = Bind<Providers, PReady>;
 export type ResumeEdits = Bind<Resume, RReady>;
 type Bound<T> = {
   edits: T;
-  /** Runs after every commit; announces a failed attempt once its saveError is present. */
   afterCommit(): void;
 };
 type Doc<S, V> = {
   subscribe(listener: Repaint): () => void;
   snapshot(): number;
-  /** Pure: bind to the current render's settings; intents use that render's values and revision. */
   bind(settings: S, effects: Effects): Bound<V>;
 };
 
 type Failed = { target: SaveTarget; key: string; attempt: number };
 
-/**
- * Feedback for one settings document. A failed save shows one toast, keeps a friendly message
- * beside the control that failed (by key) until the next successful save or reload, and logs the
- * raw error once; the raw error is never shown.
- */
 function createState() {
   const listeners = new Set<Repaint>();
   let tick = 0;
@@ -85,9 +74,9 @@ function createState() {
       return () => { listeners.delete(listener); };
     },
     snapshot: () => tick,
-    /** Runs one write; a failure is reported once, a success clears any earlier failure. */
     async run(key: string, target: SaveTarget, write: () => Promise<boolean>): Promise<boolean> {
-      // The previous failure must not pick up this save's error text under the wrong control.
+      // `failed` must be cleared before `write`: the settings hook may publish this save's error before `write`
+      // resolves, and that error would show under the control of the previous failure.
       update(null);
       const ok = await write();
       update(ok ? null : { target, key, attempt: ++attempts });
@@ -98,8 +87,8 @@ function createState() {
       update(null);
     },
     /**
-     * One render's failure, read together with that render's error text: a render whose effects run
-     * after another save has failed must not tell its error as the newer save's.
+     * `failed` and `saveError` must come from the same render: the effects of an older render can run after a newer
+     * save has failed, and would then report the older error as the newer save's.
      */
     shownWith(saveError: string | null) {
       const shown = failed;
@@ -107,7 +96,8 @@ function createState() {
       return {
         failureFor: (key: string): SaveFailure | null => (shown?.key === key ? failure : null),
         announce(effects: Effects): void {
-          // The settings hook can publish saveError a render after the save resolves.
+          // The settings hook can publish `saveError` one render after the save resolves. `announced` may only be set
+          // once there is a `failure` to tell, or that failure would never be announced.
           if (!shown || !failure || announced === shown.attempt) return;
           announced = shown.attempt;
           effects.warn(`[usage-auto-resume] settings save failed: ${saveError}`);
@@ -136,9 +126,8 @@ function feedbackFor(
 }
 
 /**
- * The full settings document after turning one provider on or off. A settings save replaces the
- * whole document, so every other value must travel with the change; a save that carried only the
- * disabled list would reset the background switch to its default. The input is not changed.
+ * A settings save replaces the whole document, so every other value must travel with the change: a save of the disabled
+ * list alone would reset the background switch to its default.
  */
 function switchProvider(values: ProviderSettings, provider: string, on: boolean): ProviderSettings {
   if (isProviderOn(provider, values) === on) return values;
@@ -146,7 +135,6 @@ function switchProvider(values: ProviderSettings, provider: string, on: boolean)
   return { ...values, disabledProviders: [...new Set(on ? others : [...others, provider])].sort() };
 }
 
-/** The full settings document after changing one provider's trusted gateways, like `switchProvider`. */
 function trustGateways(values: ProviderSettings, provider: { id: string; cli: TrustedGatewayCli }, urls: string[]): ProviderSettings {
   const { [provider.id]: _replaced, ...others } = values.trustedGateways;
   return { ...values, trustedGateways: urls.length ? { ...others, [provider.id]: { cli: provider.cli, urls } } : others };
@@ -155,20 +143,19 @@ function trustGateways(values: ProviderSettings, provider: { id: string; cli: Tr
 function bindProviders(state: State, settings: Providers, effects: Effects): Bound<ProviderEdits> {
   const { feedback, afterCommit } = feedbackFor(state, settings, effects);
   if (settings.status === "ready") {
+    // `values` and `revision` must come from the same render, here and in `bindResume`: Paseo refuses a save whose
+    // revision is outdated, and old values saved with a newer revision could undo a change made on another client.
     const { values, revision } = settings;
     const edits: ProviderEdits = {
       ...feedback,
       status: "ready",
       provider: async (provider, on) => {
-        // The switch shows the saved value, so a failed save leaves it as it was and cancels nothing.
         const saved = await state.run(provider.id, { kind: "switch", label: provider.label, on }, () =>
           settings.save(switchProvider(values, provider.id, on), revision));
         if (saved) effects.success(`${provider.label} turned ${on ? "on" : "off"}`);
         return saved;
       },
       background: async (on) => {
-        // Its own key, so a provider's failure never shows under this card, and the switch shows the
-        // saved value: a failed save leaves it as it was and cancels nothing.
         const saved = await state.run("background", { kind: "switch", label: "Resume background agents", on }, () =>
           settings.save({ ...values, resumeBackground: on }, revision));
         if (saved) effects.success(`Background agents turned ${on ? "on" : "off"}`);

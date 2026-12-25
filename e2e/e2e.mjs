@@ -1,13 +1,3 @@
-// Usage Auto Resume end-to-end simulation. Runs on Linux and Windows with the same code.
-// Real: Paseo daemon (isolated home/port), real plugin install from GitHub, real Claude/Codex/agy CLIs,
-// real hooks, 30 s tick, settings, store, history. Fake: model APIs (fake-models.mjs), the account/usage
-// check (control file, see patch-plugin.mjs). See README.md next to this file.
-//
-// node e2e.mjs --label linux-0.16 --cli <@getpaseo/cli dir> --root <run dir> --suites claude,codex,antigravity,opencode \
-//   [--from <ref, default v1.2.2>] [--to <ref, default main>] [--source <git source>] [--out <results dir>] \
-//   [--min 1] [--ui 1] [--hold 1] [--only 17,18,19] [--upgrade-cli <newer @getpaseo/cli dir>] [--claude <bin>] [--codex <bin>] [--agy <bin>] \
-//   [--opencode <bin>] [--model <opencode model>] [--path <extra PATH dirs>]
-// --ui 1 reads Playwright from PW_ROOT and the browser from CHROME, else Chromium on Linux and Edge on Windows (see ui-steps.mjs).
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, appendFileSync } from 'node:fs';
@@ -29,21 +19,18 @@ const label = args.label ?? 'run';
 const suites = (args.suites ?? 'claude').split(',');
 const MIN = args.min === '1';
 const UI = args.ui === '1';
-// Only the newer sections (17+) honour this; the existing items always run.
 const ONLY = (args.only ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const wants = (id) => ONLY.length === 0 || ONLY.includes(String(id));
 const GIT_SOURCE = args.source ?? 'git:babo-jeonguk/paseo-usage-auto-resume';
-// The release a user updates from and rolls back to, and the version under test.
 const OLD_REF = args.from ?? 'v1.2.2', NEW_REF = args.to ?? 'main';
 let oldRevision = '';
 const PLUGIN = 'usage-auto-resume';
-// Must stay in sync with DEFAULT_CONTINUE_PROMPT in shared/prompt.ts. The check below fails the
-// run early instead of silently counting nothing.
+// Must be part of `DEFAULT_CONTINUE_PROMPT` in shared/prompt.ts: with another text the run would not recognize a
+// continue sent with the built-in prompt. The check only looks for the text somewhere in that file.
 const DEFAULT_MARK = 'Continue the unfinished work from where it stopped.';
 if (!readFileSync(join(here, '..', 'shared', 'prompt.ts'), 'utf8').includes(DEFAULT_MARK)) {
   throw new Error('e2e DEFAULT_MARK drifted from shared/prompt.ts');
 }
-// Paseo 0.16 restart recovery; the model log counts this marker.
 const RECOVERY_MARK = 'UAR-RECOVERY-MARK go on.';
 
 const cliDir = args.cli;
@@ -51,7 +38,6 @@ const tools = createRequire(join(cliDir, 'package.json'));
 const { DaemonClient } = await import(pathToFileURL(tools.resolve('@getpaseo/client/internal/daemon-client')));
 const { readLocalCredentialForTarget } = await import(pathToFileURL(tools.resolve('@getpaseo/server/daemon-control')));
 const { WebSocket } = tools('ws');
-// --upgrade-cli switches both to the newer CLI midway; see the upgrade step.
 let paseoVersion = JSON.parse(readFileSync(join(cliDir, 'package.json'), 'utf8')).version;
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -78,9 +64,7 @@ const jobsFile = join(data, 'jobs.json'), historyFile = join(data, 'history.json
 const settingsDir = join(home, 'plugin-settings', PLUGIN);
 const daemonLog = join(root, 'daemon.log');
 
-// ---- results ------------------------------------------------------------------------------
 const results = [];
-// The longest stall of this process's event loop; anything near 45 s means the harness lost its daemon session (see paseo below).
 const loopDelay = monitorEventLoopDelay({ resolution: 100 }); loopDelay.enable();
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const step = async (item, suite, name, fn) => {
@@ -89,10 +73,10 @@ const step = async (item, suite, name, fn) => {
 };
 const note = (item, suite, name, ev) => { results.push({ item, suite, ok: null, name, ev }); log(`NOTE [${item}/${suite}] ${name} :: ${ev}`); };
 
-// ---- data files ---------------------------------------------------------------------------
 const readJobs = async () => existsSync(jobsFile) ? JSON.parse(await readFile(jobsFile, 'utf8')).jobs : [];
 const readHistory = async () => existsSync(historyFile) ? JSON.parse(await readFile(historyFile, 'utf8')).entries : [];
-// Windows refuses to rename over a file another process (the plugin) has open, unlike POSIX; the refusal ends on its own.
+// Windows can refuse to rename over a file that another process (the plugin) has open, unlike POSIX, so a refused
+// rename must be tried again.
 const replace = async (path, text) => {
   await writeFile(path + '.tmp', text);
   for (const until = Date.now() + 10000; ; await sleep(100)) {
@@ -109,7 +93,6 @@ const allRequests = () => readFileSync(modelLog, 'utf8').split('\n').filter(Bool
 const API = { claude: 'claude', codex: 'codex', antigravity: 'agy', opencode: 'opencode' };
 const writeSettings = async (id, version, values) => { await mkdir(settingsDir, { recursive: true }); await writeFile(join(settingsDir, id + '.json'), JSON.stringify({ version, values })); };
 
-// ---- processes ----------------------------------------------------------------------------
 const nodeBin = process.execPath;
 const sys = process.env.SystemRoot;
 const extraPath = (args.path ?? '').split(delimiter).filter(Boolean);
@@ -121,8 +104,9 @@ const baseEnv = isWin ? {
 } : { HOME: join(root, 'home'), PATH: [dirname(nodeBin), ...extraPath, '/usr/local/bin', '/usr/bin', '/bin'].join(':') };
 if (!isWin) await mkdir(baseEnv.HOME, { recursive: true });
 let paseoBin = join(cliDir, 'bin', 'paseo');
-// Must not block: the client below only keeps its session by sending a heartbeat from this event loop, and the daemon
-// closes a socket that sends nothing for 45 s. A CLI call (start + plugin update) under load can take longer than that.
+// `execFile` must not be replaced by its synchronous form: the Paseo client keeps its session by sending a heartbeat
+// from this event loop, and the daemon closes a socket that sends nothing for 45 s. A CLI call under load can take
+// longer than that.
 const run = promisify(execFile);
 const paseo = async (...a) => (await run(nodeBin, [paseoBin, ...a, '--home', home], { encoding: 'utf8', env: { ...baseEnv, PASEO_HOME: home }, timeout: 240000, windowsHide: true })).stdout;
 
@@ -171,7 +155,6 @@ const cfg = { version: 1, daemon: { listen: target, relay: { enabled: false }, m
 await writeFile(join(home, 'config.json'), JSON.stringify(cfg, null, 2));
 
 let ui;
-// Every process of this run; see run-resources.mjs.
 const resources = runResources({
   launchHelper: (script, a) => spawn(nodeBin, [join(here, script), ...a], { stdio: 'ignore', windowsHide: true, detached: !isWin }),
   launchDaemon: () => {
@@ -194,9 +177,7 @@ const resources = runResources({
   workerPid: async () => JSON.parse(await paseo('status', '--json')).pid ?? null,
 });
 
-// ---- plugin helpers -----------------------------------------------------------------------
 const rpc = async (method, input = {}) => resources.client.invokePluginRpc(PLUGIN, method, input);
-// New continues since the call: `const fresh = newContinues(S)`, act, then `await fresh.one()`.
 const newContinues = continueEvidence({ requests: allRequests, apis: API, defaultMark: DEFAULT_MARK, waitFor, sleep, handOver: () => rpc('auto-resume.list') });
 const pluginInfo = async () => { const j = JSON.parse(await paseo('plugin', 'ls', PLUGIN, '--json')); return Array.isArray(j) ? j.find((p) => p.id === PLUGIN) ?? j[0] : j; };
 const pluginDir = async () => { const i = await pluginInfo(); return i.path ?? i.directory ?? i.dir; };
@@ -208,15 +189,14 @@ const patchInstalled = async () => {
   await waitFor(async () => (await rpc('auto-resume.list').catch(() => null))?.jobs, 'plugin answering after reload', 90000);
 };
 const pluginLogLines = async () => (await readFile(daemonLog, 'utf8').catch(() => '')).split(/\r?\n/).filter((l) => l.includes('[usage-auto-resume]'));
-// The installed release's own provider list. A release that predates a provider cannot discover it,
-// so item 1 expects only the suites that release supports; item 2 checks the version under test.
+// A release that predates a provider cannot discover it, so item 1 expects only the suites that release supports; item
+// 2 checks the version under test.
 const installedSources = async () => {
   const source = await readFile(join(await pluginDir(), 'shared', 'settings.ts'), 'utf8').catch(() => '');
   const list = /USAGE_SOURCES[^=]*=\s*\[([^\]]*)\]/.exec(source)?.[1] ?? '';
   return [...list.matchAll(/"([a-z]+)"/g)].map((match) => match[1]);
 };
 
-// ---- agents -------------------------------------------------------------------------------
 let workspace;
 const mkAgent = async (title, provider = 'claude') => resources.client.createAgent({ provider, cwd: work, workspaceId: workspace.id, title });
 const timelineText = async (id) => {
@@ -226,11 +206,7 @@ const timelineText = async (id) => {
     return items.map((e) => { const i = e.item ?? e; return `${i.type}:${String(i.text ?? i.message ?? i.content ?? '').slice(0, 400)}`; });
   } catch (e) { return ['timeline unreadable: ' + e.message]; }
 };
-// What a continue led to, each read from what the continue itself produced. The continue leaves a
-// `sent` row (the reservation it delivered) that the plugin clears when that turn ends, or replaces
-// with a new reservation when the turn ends at a limit.
 const LIMIT_NOTICE = /\b429\b|RESOURCE_EXHAUSTED|usage limit/i;
-/** A limit notice in a provider's error form: an error item, or a reply the CLI marks as its error. */
 const isErrorNotice = (line) => {
   const [type, ...rest] = line.split(':');
   const text = rest.join(':').trim();
@@ -244,16 +220,12 @@ const afterContinue = async (id, continuedId, waitMs) => {
     const unknown = tail[0]?.startsWith('timeline unreadable') ? 'timeline unreadable' : mark < 0 ? "continue not in the timeline's tail" : null;
     return { tail, answers, unknown };
   };
-  // 1. The turn the continue started ended: an answer after the continue's own message, and the agent no longer running.
-  // A wait ends in success, its deadline, or an error from a read; each is reported as what it was.
   const outcome = (wait) => wait.then(() => null, (e) => String(e?.message ?? e).startsWith('Timeout:') ? 'timed out' : `read failed: ${String(e?.message ?? e).slice(0, 120)}`);
   const endedFailure = await outcome(waitFor(async () => (await sinceContinue()).answers.length > 0 && ['idle', 'error', 'closed'].includes(await agentStatus(id)),
     'continue turn ended', waitMs, 1000));
-  // 2. The plugin handled that turn end: the delivered reservation is no longer `sent` or `sending`.
   const delivered = (row) => row?.id === continuedId && ['sent', 'sending'].includes(row.state);
   const handledFailure = await outcome(waitFor(async () => !delivered(await jobOf(id)), 'turn end handled by the plugin', waitMs, 1000));
   const ended = !endedFailure, handled = !handledFailure;
-  // The final reads decide what is reported, whatever the waits saw.
   const { tail, answers, unknown } = await sinceContinue();
   const notice = unknown ? null : answers.some(isErrorNotice);
   const row = (await jobOf(id)) ?? null;
@@ -262,14 +234,6 @@ const afterContinue = async (id, continuedId, waitMs) => {
     + `new limit notice ${notice === null ? `unknown (${unknown})` : notice ? 'YES' : 'no'}; row ${rowText}`;
   return { ended, handled, notice, row, continuedId, tail, text };
 };
-/**
- * The pass rule items 6 and 7 share, for every provider:
- * 1. the continue's turn ended, and 2. the plugin handled that turn end;
- * 3. with no row left, no limit notice followed the continue (an unknown notice fails);
- * 4. a row left passes, as a NOTE, only for Antigravity, only after a limit notice that followed the
- *    continue, and only as a pending reservation other than the one just continued. agy can replay
- *    its earlier 429 after the continue's reply on Paseo 0.16, which the plugin reserves again.
- */
 const judgeContinue = (item, S, after) => {
   assert.ok(after.ended && after.handled, after.text);
   if (!after.row) {
@@ -281,13 +245,10 @@ const judgeContinue = (item, S, after) => {
 };
 const agentStatus = async (id) => { try { const r = await resources.client.fetchAgent(id); return r?.agent?.status ?? r?.status ?? JSON.stringify(r).slice(0, 80); } catch (e) { return 'err ' + e.message; } };
 const agentCount = async () => { try { const r = await resources.client.fetchAgents(); return (r.entries ?? r.agents ?? []).length; } catch { return -1; } };
-/** Turn-end probe lines the installed source writes for one agent; each send adds one. */
 const outcomeCount = async (agentId) => (await pluginLogLines()).filter((l) => l.includes('e2e-outcome') && l.includes(agentId)).length;
 
-// Sends one prompt that should stop at a limit and returns the reservation made by THAT stop.
-// The model stays in the requested mode until this message's turn has ended, so its own request
-// gets the limit; only then does it accept a row that did not exist before the send. A row an
-// earlier rescan made therefore cannot be mistaken for this stop.
+// The mode must stay until this turn has ended, so that the turn's own request gets the limit. Only a row that did not
+// exist before the send may count, because an earlier rescan may have made another one.
 const hit = async (a, suite, state = { mode: 'limit' }, timeout = 240000) => {
   await setModel(API[suite], state);
   const t0 = Date.now();
@@ -310,8 +271,6 @@ const hit = async (a, suite, state = { mode: 'limit' }, timeout = 240000) => {
 const sinceLog = (from) => readFileSync(daemonLog, 'utf8').split(/\r?\n/).slice(from);
 const limitWith = (suite, sec) => suite === 'antigravity' ? { mode: 'limit', resetText: `${sec / 3600}h` } : { mode: 'limit', resetInSec: sec };
 
-// ---- checks shared by every suite -------------------------------------------------------------
-// 9 through the settings file; the UI phase uses the Settings switch.
 const checkProviderOff = (S, provider, title) => step(9, S, 'turning the provider off cancels its pending reservations (settings file edit)', async () => {
   const f = await mkAgent(title, provider);
   await hit(f, S);
@@ -338,7 +297,8 @@ const checkStartupScan = (S, provider, title) => step(11, S, 'startup scan: agen
     await sleep(3000);
     assert.equal(await jobOf(h.id), undefined, 'reservation made while plugin disabled');
   } finally {
-    // A failure here must not leave the plugin off for the items after it.
+    // `enablePlugin` must run even when a step in the `try` fails: the plugin would otherwise stay disabled for the
+    // items after this one.
     await setModel(API[S], { mode: 'text' });
     await resources.client.enablePlugin(PLUGIN);
   }
@@ -353,7 +313,8 @@ const checkClosedAgent = (S, provider, title) => step(16, S, 'a reservation whos
   // Stands in for Paseo 0.14's one-hour idle close, which a run cannot wait for.
   await resources.stop();
   await resources.start();
-  // Reading the timeline here would reopen the agent.
+  // On Paseo 0.18 and earlier, reading this agent's timeline would load the closed agent again, so only its status may
+  // be read.
   const status = await agentStatus(k.id);
   assert.equal(status, 'closed', 'agent status after the restart');
   const fresh = newContinues(S);
@@ -365,9 +326,8 @@ const checkClosedAgent = (S, provider, title) => step(16, S, 'a reservation whos
   return `status ${status} after the restart; 1 continue reached the model in the same agent's timeline, history continued`;
 });
 
-// ---- background switch, restart and OpenCode helpers (items 17-19) -------------------------
-// Plugin settings go through Paseo's settings API: a file edit does not notify subscribers, and the
-// background switch's sweep and rescan hang off that notification.
+// Through Paseo's settings API: a file edit does not notify subscribers, and the background switch's sweep and rescan
+// hang off that notification.
 const providerSettings = async () => rpc('settings.providers.read');
 const setResumeBackground = async (resumeBackground) => {
   const current = await providerSettings();
@@ -388,10 +348,8 @@ const writeDaemonConfig = async (patch) => {
 };
 const recoveryPrompts = (provider) => allRequests().filter((r) => r.api === API[provider] && r.last.includes(RECOVERY_MARK)).length;
 
-// The probe lines the installed source writes; see patch-plugin.mjs.
 const probeFor = async (id) => (await pluginLogLines()).filter((l) => l.includes('e2e-probe') && l.includes(id)).map((l) => l.replace(/^.*e2e-probe /, '').replace(/".*$/, '').trim());
 
-// Sends a prompt that stops at a limit, without waiting for a reservation the switch may refuse.
 const stopAtLimit = async (agent, suite, state) => {
   await setModel(API[suite], state);
   await resources.client.sendAgentMessage(agent.id, 'Work on the task.');
@@ -400,7 +358,6 @@ const stopAtLimit = async (agent, suite, state) => {
   await sleep(4000);
 };
 
-// ==========================================================================================
 await resources.use(async () => {
 try {
   resources.helper('fake-models.mjs', [String(modelPort), modelCtl, modelLog]);
@@ -418,7 +375,6 @@ try {
     const { runOverload } = await import('./overload.mjs');
     await runOverload({ suites, step, client: () => resources.client, rpc, mkAgent, setModel, jobOf, readHistory, waitFor, sleep, API, out, paseoVersion, daemonLog, binaries: { claude: args.claude, codex: args.codex, antigravity: args.agy }, run, baseEnv });
   } else {
-  // ---- 1. install the older release from GitHub ------------------------------------------------------
   await step(1, 'claude', `install ${OLD_REF} through paseo plugin install (git source + ref)`, async () => {
     await paseo('plugin', 'install', GIT_SOURCE, '--ref', OLD_REF, '--json');
     const ls = await paseo('plugin', 'ls', PLUGIN);
@@ -427,8 +383,7 @@ try {
     assert.ok(rev, 'no revision reported');
     oldRevision = rev;
     assert.deepEqual(await rpc('auto-resume.list'), { jobs: [] });
-    // Provider discovery settles a few seconds after the daemon starts. The --from release cannot
-    // discover a provider it predates (v1.3.2 has no OpenCode); item 2 checks the version under test.
+    // Provider discovery settles a few seconds after the daemon starts.
     const supported = await installedSources();
     assert.ok(supported.length, 'could not read the installed provider list');
     const expected = suites.filter((s) => supported.includes(s));
@@ -442,7 +397,6 @@ try {
   });
   await patchInstalled();
 
-  // ---- baseline: the older release on this Paseo ------------------------------------------------------
   let legacyJob = null, legacyAgent = null;
   if (suites.includes('claude')) {
     legacyAgent = await mkAgent('Legacy reservation');
@@ -456,12 +410,11 @@ try {
     note(2, 'claude', `${OLD_REF} baseline on Paseo ${paseoVersion}`, `real CLI limit hit -> reservation by ${OLD_REF}: ${legacyJob ? 'YES (due ' + legacyJob.dueAt + ')' : 'NO'}; turn_end probe: ${probe.join(' | ') || 'none'}; agent status ${await agentStatus(legacyAgent.id)}`);
   }
 
-  // ---- 2. reservation on the older release, update to the version under test ------------------------------------
   let seeded = false;
   if (suites.includes('claude')) {
     await step(2, 'claude', `reservation + history on ${OLD_REF} survive the update to ${NEW_REF}`, async () => {
       if (!legacyJob) {
-        // v1.2.2 on Paseo 0.13 does not detect a normal turn end that carries only the notice (fixed in PR #24): seed one.
+        // v1.2.2 on Paseo 0.13 does not detect a normal turn end that carries only the notice: seed one.
         const agent = await mkAgent('Seeded legacy reservation');
         seeded = true; legacyAgent = agent;
         await writeJobs([{ agentId: agent.id, provider: 'claude', resetAt: null, dueAt: iso(Date.now() + 5 * 3600000), baseline: null, attempts: 0, state: 'pending', enabled: true, retries: 0 }]);
@@ -506,10 +459,8 @@ try {
   }
   if (legacyAgent) { await resources.client.archiveAgent(legacyAgent.id).catch(() => {}); await sleep(1500); }
 
-  // ---- claude suite -------------------------------------------------------------------------
   if (suites.includes('claude')) {
     const S = 'claude';
-    // 3
     const a = await mkAgent('Limit detect');
     let jobA;
     await step(3, S, 'real CLI limit -> reservation at stated reset + 2 min', async () => {
@@ -536,7 +487,6 @@ try {
         log('HOLD: daemon kept; touch ' + join(root, 'release') + ' to continue');
         await waitFor(() => existsSync(join(root, 'release')), 'release', 3 * 3600000, 2000);
       }
-      // 4
       await step(4, S, '+10m / +30m / +1h / Change time move the reservation own due time (reschedule RPC)', async () => {
         let cur = jobA.dueAt; const seen = [];
         for (const [name, ms] of [['+10m', 600000], ['+30m', 1800000], ['+1h', 3600000]]) {
@@ -554,7 +504,6 @@ try {
         return `${seen.join(', ')}, Change time -> ${custom}; below reset+2m refused (${JSON.stringify(early)})`;
       });
     }
-    // 5
     const b = await mkAgent('Note and custom prompt');
     await step(5, S, 'extra instructions + custom continue prompt are sent together; note deleted after sending', async () => {
       const jobB = await hit(b, S);
@@ -575,7 +524,6 @@ try {
       await writeSettings('resume', 1, { continuePrompt: null });
       return `one continue with custom prompt + heading + note (${NOTE}); note absent from jobs.json after send; ${(await readHistory()).filter((h) => h.agentId === b.id).map((h) => h.outcome).join(',')}`;
     });
-    // 6
     const c = await mkAgent('Resume now');
     await step(6, S, 'Resume now: used_up / unverified leave the reservation and send nothing; ready sends exactly one (manual)', async () => {
       const jobC = await hit(c, S);
@@ -599,7 +547,6 @@ try {
       assert.equal(h?.trigger, 'manual');
       return `used_up ${JSON.stringify(r1)}; unverified ${JSON.stringify(r2)}; job unchanged, 0 sent; ready -> ${JSON.stringify(r3)}, exactly 1 continue, history trigger=manual`;
     });
-    // 7
     const d = await mkAgent('Automatic tick');
     await step(7, S, 'tick sends exactly one continue to the same agent, no new agent, row clears after next turn', async () => {
       await hit(d, S);
@@ -614,7 +561,6 @@ try {
       assert.ok(h && h.trigger === undefined, 'history ' + JSON.stringify(h));
       return `1 continue, agent count ${n0} -> ${n1}, continue text found in the same agent timeline, history continued (no trigger); due moved by editing jobs.json, fired by the real tick`;
     });
-    // 8
     const e = await mkAgent('Turned off');
     await step(8, S, 'a reservation turned off is skipped at its due time', async () => {
       const jobE = await hit(e, S);
@@ -627,9 +573,7 @@ try {
       return 'history skipped, job removed, 0 continues';
     });
     if (!MIN) {
-      // 9 (settings file edit; the UI switch is exercised in the UI phase where there is a browser)
       await checkProviderOff(S, 'claude-sub', 'Provider off');
-      // 10
       const g = await mkAgent('New message');
       await step(10, S, 'a new user message cancels the reservation', async () => {
         await hit(g, S);
@@ -639,17 +583,12 @@ try {
         return 'history ' + (await readHistory()).filter((h) => h.agentId === g.id).map((h) => `${h.outcome}/${h.reason}`).join(',');
       });
       if (UI) { const m = await import(pathToFileURL(join(here, 'ui-steps.mjs'))); await m.uiPhase({ modelUrl, step, note, rpc, mkAgent, hit, setUsage, jobOf, editJob, readJobs, readHistory, newContinues, writeSettings, waitFor, sleep, origin, out, home }); }
-      // 11
       await checkStartupScan(S, 'claude', 'Missed while disabled');
-      // 16
       await checkClosedAgent(S, 'claude', 'Closed by a restart');
     }
   }
 
-  // ---- codex / antigravity suites -------------------------------------------------------------
-  // OpenCode has no reset in its limit message; items 19a-19c cover its limit, tick and scan.
-  // With --upgrade-cli, each suite's limit and tick reservations are made on the first Paseo, and
-  // items 6 and 7 send them on the newer one after the daemon restarts on the same home.
+  // OpenCode has no reset in its limit message; items 19a-19c cover it.
   const resetSec = 7200;
   const limited = [];
   for (const S of suites.filter((s) => s !== 'claude' && s !== 'opencode')) {
@@ -693,7 +632,8 @@ try {
       }
       return `Paseo ${from} -> ${paseoVersion}; ${limited.length * 2} reservations listed with the same IDs; conversations opened, saved -> runtime model: ${runtime.join(', ')}`;
     });
-    // Items 6 and 7 would otherwise run on whatever daemon is left and prove nothing about the upgrade.
+    // Items 6 and 7 must not run after a failed upgrade: they would test whatever daemon is left and prove nothing
+    // about the upgrade.
     if (!upgraded) {
       note('upgrade', 'plugin', 'items 6 and 7 not run', 'the upgrade step failed');
       limited.length = 0;
@@ -733,12 +673,9 @@ try {
     }
   }
 
-  // ---- 17. background agents (Paseo 0.16; claude only) -----------------------------------------
   if (!MIN && suites.includes('claude') && wants(17)) {
     const mkBg = async (title) => resources.client.createAgent({ provider: 'claude', cwd: work, workspaceId: workspace.id, title, background: true });
     const listed = async (id, options) => { const r = await resources.client.fetchAgents(options); return (r.entries ?? r.agents ?? []).some((a) => a.id === id); };
-    // Turning the switch on looks for missed stops at once (docs/behavior.md). Wait for that row
-    // and check it is the agent's last stop: a new pending row, background true, same reset.
     const waitForRescan = async (agentId, idsBefore, resetInSec) => {
       const lim = allRequests().filter((r) => r.api === 'claude' && r.mode === 'limit').at(-1);
       assert.ok(lim, 'no claude limit request to compare the rescan row with');
@@ -761,11 +698,10 @@ try {
       assert.equal(await jobOf(bgA.id), undefined, 'reservation made while the switch was off');
       assert.ok(!(await readHistory()).some((h) => h.agentId === bgA.id), 'history written while the switch was off');
 
-      // On through Paseo's settings API, then off again: the sweep runs from that notification.
       const idsBeforeOn = new Set((await readJobs()).map((job) => job.id));
       await setResumeBackground(true);
-      // Spec: turning the switch on looks for missed stops at once, so the stop made while it was
-      // off must be reserved. This is also the row a naive wait would mistake for the next send's.
+      // Turning the switch on starts a rescan, which reserves the stop made while the switch was off. That row must be
+      // awaited here, or `hit` could take it for the row of the next send.
       const rescan = await waitForRescan(bgA.id, idsBeforeOn, 5400);
       const cancelsBefore = (await readHistory()).filter((h) => h.agentId === bgA.id && h.outcome === 'canceled' && h.reason === 'new_message').length;
       const job = await hit(bgA, 'claude', { mode: 'limit', resetInSec: 5400 });
@@ -782,8 +718,8 @@ try {
       assert.ok(bgA, '17a did not create the background agent');
       const idsBeforeOn = new Set((await readJobs()).map((job) => job.id));
       await setResumeBackground(true);
-      // 17a's final switch-off swept its row; its last stop is still inside the scan window, so
-      // the switch-on rescan must reserve it again. That row must not be taken for this send's.
+      // The last stop of 17a is still recent enough to be scanned, so turning the switch on reserves it again. That row
+      // must be awaited here, or `hit` could take it for the row of the next send.
       const rescan = await waitForRescan(bgA.id, idsBeforeOn, 5400);
       const cancelsBefore = (await readHistory()).filter((h) => h.agentId === bgA.id && h.outcome === 'canceled' && h.reason === 'new_message').length;
       const job = await hit(bgA, 'claude', { mode: 'limit', resetInSec: 5400 });
@@ -831,11 +767,9 @@ try {
     } catch (e) {
       note(17, 'claude-bg', '17d background agent: plugin list RPC and agent list visibility', 'unreadable: ' + (e?.message ?? e));
     }
-    // Back to the default; later items use normal agents and do not need background resumption.
     await setResumeBackground(false);
   }
 
-  // ---- 18. restart recovery overlapping a stale reservation ------------------------------------
   const restartCase = async (name, provider, { recovery, crash, due }) => {
     const a = await mkAgent(name, provider);
     const R = await hit(a, API[provider], limitWith(provider, 4 * 3600));
@@ -846,7 +780,6 @@ try {
     await resources.client.sendAgentMessage(a.id, 'Keep working while the daemon stops.');
     await waitFor(async () => (await agentStatus(a.id)) === 'running', 'a turn running when the daemon stops', 120000, 500);
     await resources.client.enablePlugin(PLUGIN);
-    // Let the plugin's startup scan finish before the stop.
     await sleep(8000);
     const kept = await jobOf(a.id);
     assert.ok(kept && kept.id === rId, 'the reservation was lost while the plugin was off: ' + JSON.stringify(kept));
@@ -861,8 +794,8 @@ try {
     if (due) await editJob(a.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
     const fresh = newContinues(provider), rec0 = recoveryPrompts(provider);
     await resources.start();
-    // A connected app polls the plugin's list RPC, which hands the restarted plugin the Paseo API
-    // its tick needs (same as items 11 and 16); keep polling while recovery and the tick settle.
+    // A connected app polls the plugin's list RPC, which hands the restarted plugin the Paseo API its tick needs; keep
+    // polling while recovery and the tick settle.
     for (const until = Date.now() + 150000; Date.now() < until;) {
       await rpc('auto-resume.list').catch(() => {});
       await sleep(3000);
@@ -897,7 +830,6 @@ try {
     await recoveryStep('codex', '18d recovery on, graceful stop, reservation not due (codex control): recovery once, plugin 0, reservation canceled', { id: '18d', recovery: true, crash: false, due: false }, { recovery: 1, continues: 0 });
   }
 
-  // ---- 19. OpenCode limit flow against the fake chat-completions API ----------------------------
   if (!MIN && suites.includes('opencode') && wants(19)) {
     const ocModel = args.model ?? 'opencode-go/deepseek-v4.1-flash';
     const mkOpenCode = async (title) => resources.client.createAgent({ provider: 'opencode', cwd: work, workspaceId: workspace.id, title, model: ocModel });
@@ -942,13 +874,11 @@ try {
     });
   }
 
-  // ---- 20. OpenCode provider discovery after warm-up (observation) -----------------------------
   if (!MIN && suites.includes('opencode') && wants(20)) {
     const list = (await rpc('auto-resume.providers')).providers.map((p) => `${p.id}/${p.cli}`);
     note(20, 'opencode', 'auto-resume.providers after the run (item 1 retries discovery now)', JSON.stringify({ providers: list }));
   }
 
-  // ---- 12. history RPC --------------------------------------------------------------------
   const hist = (await rpc('auto-resume.history')).entries;
   await step(12, 'rpc', 'history RPC shows the outcomes', async () => {
     const labels = hist.map((h) => `${h.title}: ${h.outcome}${h.reason ? '/' + h.reason : ''}${h.trigger ? ' (' + h.trigger + ')' : ''}`);
@@ -956,7 +886,6 @@ try {
     return labels.join(' ; ');
   });
 
-  // ---- 13. roll back to the older release ----------------------------------------------------------
   await step(13, 'claude', `roll back to ${OLD_REF}: loads and reads the newer data`, async () => {
     await sleep(5000);
     const histBefore = await readFile(historyFile, 'utf8');
@@ -976,7 +905,6 @@ try {
     return `rev ${rev.slice(0, 7)} running; list RPC shows ${list.length} reservations from the newer jobs.json (${expectJobs} pending), providers RPC fine, history.json untouched (v1.2.2 has no history RPC)`;
   });
 
-  // ---- 14. daemon log -------------------------------------------------------------------
   await step(14, 'log', 'daemon log has no plugin errors apart from intended ones', async () => {
     const lines = (await pluginLogLines()).filter((l) => !/e2e-(probe|outcome)/.test(l));
     // The daemon records plugin output as JSON; read the message, not the envelope.
@@ -995,7 +923,6 @@ try {
   log('FATAL', e?.stack ?? e);
   results.push({ item: 'fatal', suite: '-', ok: false, name: 'harness', ev: String(e?.stack ?? e).slice(0, 800) });
 }
-// Still in the scope: a report that cannot be written must not leave the daemon and helpers running.
   const reqs = existsSync(modelLog) ? allRequests() : [];
   const summary = { label, paseoVersion, platform: process.platform, node: process.version, suites, eventLoopMaxMs: Math.round(loopDelay.max / 1e6), fakeRequestsTotal: reqs.length,
     fakeRequestsCounted: reqs.filter((r) => r.counted).length, byApi: Object.fromEntries(['claude', 'codex', 'agy', 'other'].map((k) => [k, reqs.filter((r) => r.api === k).length])),

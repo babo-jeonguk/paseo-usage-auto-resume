@@ -35,9 +35,7 @@ let dir: string;
 let store: JobStore;
 let history: HistoryStore;
 let clock: Date;
-/** Each agent's timeline as its last turn left it, which a turn end reads back. */
 const turnTimelines = new Map<string, AgentTimelineItem[]>();
-/** Timeline rows read back with this time; any other row is older than every message time used here. */
 const rowTimes = new WeakMap<AgentTimelineItem, string>();
 const rowTurns = new WeakMap<AgentTimelineItem, string>();
 const EARLY_ROW = "2026-10-06T00:00:00.000Z";
@@ -58,7 +56,6 @@ const savedCodexHome = process.env.CODEX_HOME;
 const jwt = (claims: Record<string, unknown>) =>
   ["header", Buffer.from(JSON.stringify(claims)).toString("base64url"), "signature"].join(".");
 
-/** Writes the files each CLI keeps its signed-in account in, as the agents' homes. */
 async function signIn(home: string, file: string, contents: unknown) {
   await mkdir(home, { recursive: true });
   await writeFile(join(home, file), JSON.stringify(contents));
@@ -86,7 +83,6 @@ const advance = (ms: number) => {
   clock = new Date(clock.getTime() + ms);
 };
 
-/** Recorded results, oldest first, as "agent outcome/reason", with " (manual)" for Resume now's. */
 async function recorded(): Promise<string[]> {
   return (await history.list()).reverse().map(({ agentId, outcome, reason, trigger }) =>
     `${agentId} ${outcome}${reason ? `/${reason}` : ""}${trigger ? ` (${trigger})` : ""}`);
@@ -96,42 +92,31 @@ interface FakeOptions {
   readSubscription?: SubscriptionReader;
   readCodexConfig?: Parameters<typeof createResumer>[0]["readCodexConfig"];
   timelines?: Record<string, AgentTimelineItem[]>;
-  /** How reading an agent's timeline fails: an error page, or a rejected request. */
   timelineFailure?: "page" | "throw";
   backgroundAgents?: string[];
-  /** Workspaces Paseo treats as background. */
   backgroundWorkspaces?: string[];
-  /** Every workspace read fails, so only the agent's own flag decides. */
   workspaceFailure?: boolean;
-  /** Runs while a workspace is being read, as a concurrent change would. */
   duringWorkspaceRead?: () => Promise<void>;
-  /** Runs while a timeline is being read, as a concurrent change would. */
   duringTimelineRead?: (agentId: string) => Promise<void>;
-  /** Runs while an agent snapshot is being refreshed, as a concurrent change would. */
   duringAgentRefresh?: (agentId: string) => Promise<void>;
   listError?: Error;
-  /** Thrown by an agent read, an agent send, a workspace read or a timeline read. Mutable after setup. */
   refreshError?: Error;
   sendError?: Error;
   workspaceError?: Error;
   timelineError?: Error;
   usage?: Array<{ providerId: string; displayName: string; status?: string; windows: Array<Record<string, unknown>> }>;
-  /** Runs while usage is being read, as a concurrent change would. */
   duringListUsage?: () => Promise<void>;
   claudeConfigDir?: string;
   claudeAliasEnv?: Record<string, string>;
   readSettings?: () => Promise<ProviderSettings | null>;
   readResumeSettings?: () => Promise<ResumeSettings | null>;
-  /** Paseo's provider snapshot, read on each call; without it the snapshot lists no providers. */
   providerSnapshot?: () => Array<{ provider: string; label?: string }>;
 }
 
-/** The account discovery shows for one provider. */
 async function signedInAs(raw: RawPaseo, provider: string): Promise<string | null> {
   return (await discoverProviders({ configuration: () => raw.config.get(), providers: async () => ({ entries: [{ provider }] }) }))[0]?.account ?? null;
 }
 
-/** Daemon stand-in: agent snapshots by ID, recorded sends, and no way to create agents. */
 function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOptions = {}) {
   const sent: Array<{ agentId: string; text: string }> = [];
   const sendOptions: unknown[] = [];
@@ -243,7 +228,6 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
     },
   } as unknown as RawPaseo;
   const readSubscription: SubscriptionReader = options.readSubscription ?? (async ({ agent, source, mode }) => {
-    // Antigravity has no account or quota probe; non-API routes follow the limit notice.
     if (source === "antigravity") return { auth: "subscription", status: "ready" };
     const email = await signedInAs(raw, agent.provider);
     if (!email) return unknownCheck();
@@ -259,7 +243,6 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
   return { raw, api: createPaseoBinder()(raw), sent, sendOptions, listCalls, timelineReads, readSubscription, usageReads: () => usageReads, workspaceReads: () => workspaceReads };
 }
 
-/** A turn end as Paseo sends it; `timeline` is what the agent's timeline then reads. */
 function turnEnded(
   agentId: string,
   provider: string,
@@ -275,7 +258,6 @@ function turnEnded(
   };
 }
 
-/** Replaces the agents' send; `send` gets the original, to wait before it or not call it at all. */
 function overrideSend(raw: RawPaseo, send: (text: string, original: (text: string) => Promise<unknown>) => Promise<unknown>) {
   const originalRef = raw.agents.ref;
   raw.agents.ref = (id) => {
@@ -405,7 +387,6 @@ test("a later turn end whose timeline still closes on the notice behind a plugin
   const before = await store.list();
   assert.equal(before[0]?.dueAt, "2026-10-06T06:02:00.000Z");
 
-  // Another plugin appends a row, then a background subagent's notification ends another turn.
   await resumer.onTurnEnded(turnEnded("m1", "claude", { kind: "completed" }, [...claudeNotice(CLAUDE_LIMIT), pluginRow]), api);
   assert.deepEqual(await store.list(), before);
   assert.deepEqual(await recorded(), []);
@@ -668,14 +649,12 @@ test("a turn the user did not start keeps the reservation, and a limit again kee
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   assert.deepEqual(await store.list(), before, "the same reset changes nothing");
 
-  // "Try again in 2 hours" read half an hour later: a new reset, still before the user's time.
   advance(30 * MINUTE);
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   let [job] = await store.list();
   assert.equal(job?.resetAt, "2026-10-06T05:30:00.000Z");
   assert.deepEqual([job?.dueAt, job?.enabled, job?.note], [dueAt, false, "Rerun the failing test first."]);
 
-  // A reset after the user's time moves it there, and the switch and note stay.
   advance(3 * 60 * MINUTE);
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   [job] = await store.list();
@@ -1198,7 +1177,6 @@ test("a prompt Paseo rebuilt from provider history after a restart is not a new 
 test("the stop's own prompt never cancels its reservation when its row is stamped after the agent's message time", async () => {
   // Paseo 0.18 sets lastUserMessageAt just before it stamps the prompt's row.
   const prompt = recordedPrompt("2026-10-06T02:00:00.001Z");
-  // The startup scan plans a2's stop, which it missed, from the same kind of timeline.
   const { api, sent, resumer } = await setup(
     { a1: { provider: "codex" }, a2: { provider: "codex", status: "error", lastError: CODEX_LIMIT } },
     { timelines: { a2: [prompt] } },
@@ -1312,8 +1290,6 @@ test("a continue that usage still holds reads no timeline, at the tick or from R
 });
 
 test("a limit whose agent switches provider while the stop is being planned plans nothing", async () => {
-  // Paseo 0.19 switches a conversation's provider under the same agent ID, here while the stop's
-  // account is read.
   let armed = false;
   let live: Map<string, Partial<PaseoAgent>> | undefined;
   const { api, resumer, agents } = await setup({ a1: { provider: "codex" } }, {
@@ -1330,8 +1306,6 @@ test("a limit whose agent switches provider while the stop is being planned plan
 });
 
 test("a limit whose agent is archived or deleted while the stop is being planned plans nothing", async () => {
-  // The account check takes seconds; archiving during it runs the archive hook before the plan is
-  // written, so the plan itself must see that the agent is gone.
   for (const change of ["archived", "deleted"] as const) {
     let armed = false;
     let live: Map<string, Partial<PaseoAgent>> | undefined;
@@ -1351,8 +1325,6 @@ test("a limit whose agent is archived or deleted while the stop is being planned
 });
 
 test("a stop that finds API billing after its agent switched provider leaves the new provider's reservation", async () => {
-  // Paseo 0.19 switches a conversation's provider under the same agent ID, here while the Codex
-  // stop's account is read; the Claude turn has meanwhile stopped at its own limit.
   let armed = false;
   let live: Map<string, Partial<PaseoAgent>> | undefined;
   const claudeRow = {
@@ -1377,8 +1349,6 @@ test("a stop that finds API billing after its agent switched provider leaves the
 });
 
 test("a stop on the provider the agent switched to does not count what the previous provider's reservation did", async () => {
-  // Paseo 0.19 switches a conversation's provider under the same agent ID. A Codex continue was sent,
-  // and the agent then moved to Claude, whose first turn stops at its limit.
   const { api, sent, resumer, agents } = await setup({ a1: { provider: "codex" } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   advance(3 * 60 * MINUTE);
@@ -1401,8 +1371,6 @@ test("a stop on the provider the agent switched to replaces the reservation it l
 });
 
 test("a finished turn on either provider ends the chain, so switching back starts a fresh one", async () => {
-  // Paseo 0.19 switches a conversation's provider under the same agent ID. A finished turn shows the
-  // conversation went on, whichever provider ran it; only a stop is planned per provider.
   const { api, sent, resumer, agents } = await setup({ a1: { provider: "codex" } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   advance(3 * 60 * MINUTE);
@@ -1419,8 +1387,6 @@ test("a finished turn on either provider ends the chain, so switching back start
 });
 
 test("a stop that finds API billing keeps the session it checked, so a later stop checks the same route", async () => {
-  // Only a session-open hook gives a Claude session an API gateway; the session stays open after the
-  // first stop finds API billing, and its next stop must find the same route.
   const launches: Array<Record<string, boolean> | undefined> = [];
   const { api, resumer } = await setup({ m1: { provider: "claude" } }, {
     readSubscription: async ({ session }) => {
@@ -1437,7 +1403,6 @@ test("a stop that finds API billing keeps the session it checked, so a later sto
 });
 
 test("a stop that finds API billing touches only its own provider's rows", async () => {
-  // A sent record left from Claude before the agent moved to Codex is not the Codex stop's to clear.
   const claudeSent = {
     id: "c1", agentId: "a1", provider: "claude", resetAt: null, dueAt: "2026-10-06T02:40:00.000Z", baseline: "2026-10-06T02:00:00.000Z",
     stoppedAt: "2026-10-06T02:30:00.000Z", attempts: 0, retries: 0, state: "sent" as const, enabled: true,
@@ -1451,8 +1416,6 @@ test("a stop that finds API billing touches only its own provider's rows", async
 });
 
 test("an account check never uses the session or saved launch of a provider the agent has left", async () => {
-  // Paseo 0.19 switches a conversation between two Codex profiles under the same agent ID; each
-  // profile has its own CODEX_HOME.
   const launches: Array<string | undefined> = [];
   const { api, resumer } = await setup({ a1: { provider: "codex-reserve" } }, {
     readSubscription: async ({ session }) => {
@@ -1576,7 +1539,6 @@ test("the agent is read again after the usage lookup, before anything is claimed
     let agents: Map<string, Partial<PaseoAgent>> | undefined;
     let armed = false;
     const base = { provider: "codex", model: "gpt-a" } as Partial<PaseoAgent>;
-    // Changes the agent during the due-time usage lookup only; the plan's own lookup sees it as it is.
     const ready: SubscriptionReader = async () => {
       if (armed && change) agents!.set("a1", { ...base, ...change });
       else if (armed) agents!.delete("a1");
@@ -1689,8 +1651,6 @@ test("a turn event acts on the reservation it read, even moved, and not on one t
     const { raw, api, resumer } = await setup({ a1: { provider: "codex" } });
     const earlier = (await recorded()).length;
     await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
-    // While the finished turn's handler reads the agent, the tick postpones the reservation, or
-    // a later stop replaces it.
     const ref = raw.agents.ref;
     raw.agents.ref = (id) => {
       const handle = ref(id);
@@ -1785,7 +1745,6 @@ test("turning a provider off cancels its reservation even if it moved meanwhile"
   });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   off = true;
-  // The user moves it between the list read and the cancel.
   const shown = await pinOf(store, "a1");
   const list = store.list;
   store.list = async () => {
@@ -1863,7 +1822,6 @@ test("a newer message seen only at fire time cancels the schedule", async () => 
   const { api, sent, resumer, agents } = await setup({ a1: { provider: "codex" } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
 
-  // The turn_started hook was missed (e.g. plugin reload); the snapshot still shows the message.
   agents.set("a1", { provider: "codex", lastUserMessageAt: "2026-10-06T04:00:00.000Z" });
   advance(3 * 60 * MINUTE);
   await resumer.tick();
@@ -2100,7 +2058,8 @@ test("startup scan leaves closed agents without a saved limit error, and never r
   await store.update("k1", () => waiting);
   const { timelineReads } = await setup(
     {
-      // A closed agent that ended idle keeps no error; reading its timeline would reopen it on older Paseo.
+      // A closed agent that ended idle keeps no error. On Paseo 0.18 and earlier, reading its timeline would load the
+      // agent again, so the scan must skip it.
       m1: { provider: "claude", status: "closed", updatedAt: recent },
       e1: { provider: "codex", status: "closed", lastError: "Codex turn failed", updatedAt: recent },
       a1: { provider: "codex", status: "closed", lastError: CODEX_LIMIT, updatedAt: recent, archivedAt: recent },
@@ -2133,7 +2092,6 @@ test("startup scan plans a stop after a sent continue, counting it, but not over
   await store.update("c2", () => waiting);
   const stopped = { provider: "codex", status: "error", lastError: CODEX_LIMIT, updatedAt: "2026-10-06T07:06:29.999Z" } as const;
   const { resumer } = await setup({ c1: stopped, c2: stopped, c3: stopped });
-  // One already being sent at the start was cut off by a crash; this one is under way.
   await store.update("c3", () => ({ ...row, agentId: "c3", state: "sending" }));
   await resumer.scanIfAttached();
   const jobs = await store.list();
@@ -2161,7 +2119,6 @@ test("startup scan finds a Claude closing notice and ignores everything else", a
     },
   );
   const jobs = await store.list();
-  // s1's provider is turned off. o1 stopped 12h05m before the scan, i1 11h55m before: only the 12-hour window counts.
   assert.deepEqual(jobs.map((job) => job.agentId), ["m1", "i1"]);
   assert.equal(jobs[0]?.dueAt, "2026-10-06T06:02:00.000Z");
 });
@@ -2218,7 +2175,10 @@ test("startup scan does not hide unrelated discovery failures by retrying a narr
   assert.deepEqual(await store.list(), []);
 });
 
-/** The client's own class is not exported to plugins; the name is what a caller can see. */
+/**
+ * Paseo's client does not export its `DaemonConnectionError` class to plugins, so a caller can recognize that error by
+ * its name, but not with `instanceof`.
+ */
 const daemonClosed = (message: string) => Object.assign(new Error(message), { name: "DaemonConnectionError" });
 
 test("a scan cut off by the daemon closing is information, and the tick after it still runs", async () => {
@@ -2251,7 +2211,6 @@ test("a scan cut off by the daemon closing is information, and the tick after it
   }
 });
 
-/** Runs `body` with console.error and console.log captured. */
 async function capturingConsole<T>(body: () => Promise<T>): Promise<{ result: T; errors: unknown[][]; lines: string[] }> {
   const errors: unknown[][] = [];
   const lines: string[] = [];
@@ -2265,9 +2224,6 @@ async function capturingConsole<T>(body: () => Promise<T>): Promise<{ result: T;
     console.log = originalLog;
   }
 }
-
-// A closed daemon connection says nothing about an agent, its workspace, its timeline or a send.
-// No read that fails because of it may decide, record or report anything; the operation stops.
 
 test("a workspace read cut off by the daemon closing plans nothing and is not an error", async () => {
   const { errors, lines } = await capturingConsole(() => setup({
@@ -2467,7 +2423,6 @@ test("the due check cancels a background row while its agent is in a turn", asyn
   await resumer.onTurnEnded(turnEnded("bg", "codex", failed(CODEX_LIMIT)), api);
   const [job] = await store.list();
   assert.equal(job?.background, true);
-  // The switch is off without a sweep: the due check itself has to see it.
   settings = { ...DEFAULT_PROVIDER_SETTINGS };
   clock = new Date(job!.dueAt);
   await resumer.tick();
@@ -2628,7 +2583,6 @@ test("jobs saved before the toggle existed load as turned on", async () => {
   assert.equal((await store.list())[0]?.enabled, true);
 });
 
-/** This host resumes Claude only through Claude Main. */
 const LOCAL_PROVIDERS: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, disabledProviders: ["claude", "claude-sub"] };
 const CLAUDE_MAIN_OFF: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, disabledProviders: ["claude-main"] };
 
@@ -3262,7 +3216,6 @@ test("a due-time attempt that finds API billing leaves a reservation moved meanw
     readSubscription: async () => {
       if (move) {
         move = false;
-        // The user moves it while the tick looks the account up.
         await resumer.reschedule("a1", await pinOf(store, "a1"), "2026-10-06T07:00:00.000Z");
       }
       return auth === "api" ? { auth, status: "unknown" } : { auth, status: "ready", identity: "account-model" };
@@ -3440,7 +3393,6 @@ test("a restart drops a continue left mid-send and records it once", async () =>
   assert.deepEqual(await recorded(), ["a1 interrupted"]);
 });
 
-/** A send a crash cut off, due long before; its agent has stopped at a limit again since. */
 const cutOff = (agentId: string, claimId = `${agentId}-claim`) => ({
   id: `${agentId}-cut`, claimId, agentId, provider: "codex", resetAt: null, dueAt: "2026-10-06T02:50:00.000Z",
   baseline: "2026-10-06T02:00:00.000Z", attempts: 0, state: "sending" as const, enabled: true, retries: 0,
@@ -3461,7 +3413,6 @@ test("the first connection and a rescan look for missed stops only after the sen
   const resumer = createResumer({ store: slow, history, now: () => clock, readSubscription });
   void resumer.recover();
   const connected = resumer.attach(api), rescanned = resumer.scanIfAttached();
-  // Only the first connection starts anything; a later one does not wait for it.
   await resumer.attach(api);
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(listCalls.length, 0);
@@ -3503,7 +3454,6 @@ test("a cut-off send that cannot be dropped is reported once, never sent, and ho
 
 test("a restart leaves a send that replaced the one it found", async () => {
   await store.update("a1", () => cutOff("a1"));
-  // A new stop planned over the old send, and Resume now claimed that, before the old one was dropped.
   const raced: JobStore = {
     ...store,
     list: async () => { const found = await store.list(); await store.update("a1", () => ({ ...cutOff("a1"), id: "a1-next", claimId: "live" })); return found; },
@@ -3727,7 +3677,6 @@ test("history keeps result codes, not the log's wording", async () => {
   assert.equal(saved.entries[0]!.reason, "agent_busy");
 });
 
-// Resume now: the notice's reset is 05:00, so these reservations are due at 05:02.
 const CODEX_DUE = "2026-10-06T05:02:00.000Z";
 const ready: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "account-model" };
 
@@ -3929,11 +3878,9 @@ test("a tick and Resume now on the same reservation send one continue", async ()
   assert.equal((await recorded()).length, 1);
 });
 
-// On the attached connection Resume now would hold the send that this test waits for, so it is timed.
 test("Resume now that loses to a tick reports the continue as sending, or changed once it was sent", { timeout: 10_000 }, async () => {
   for (const [name, expected] of [["mid-send", "sending"], ["already sent", "changed"]] as const) {
     clock = START;
-    // The tick reads usage at once; Resume now, called through its own API handle, waits for the tick.
     let releaseManual!: () => void;
     const manualRead = new Promise<void>((resolve) => { releaseManual = resolve; });
     let manualApi: Paseo | null = null;
@@ -4018,7 +3965,6 @@ test("a custom continue prompt is sent by the tick and by Resume now", async () 
 
 test("prompt settings that cannot be read send the built-in prompt and hold nothing", async () => {
   const unreadable = [
-    // index.server.ts answers an invalid file with null.
     async () => null,
     async (): Promise<ResumeSettings> => { throw new Error("EACCES"); },
   ];
@@ -4095,7 +4041,6 @@ test("a postponed or re-planned reservation keeps its note", async () => {
   assert.equal(postponed?.dueAt, "2026-10-09T00:02:00.000Z");
   assert.equal(postponed?.note, NOTE, "postponed");
 
-  // Another stop before the continue replaces the plan of the reservation still waiting.
   await resumer.onTurnEnded(turnEnded("m1", "claude", { kind: "completed" }, claudeNotice("You've hit your limit · resets 9pm (Asia/Seoul)")), api);
   const [replanned] = await store.list();
   assert.notEqual(replanned?.dueAt, postponed?.dueAt);
@@ -4155,7 +4100,6 @@ test("a note saved while the agent is being checked is the one sent", async () =
     if (mode === "tick") await resumer.tick();
     else assert.deepEqual(await resumer.resumeNow(api, "a1", await pinOf(store, "a1", CODEX_DUE)), { result: "sent" });
     assert.deepEqual(sent.at(-1), { agentId: "a1", text: note ? withNote(note) : DEFAULT_CONTINUE_PROMPT }, mode);
-    // Back to a waiting reservation for the next mode.
     await store.update("a1", (current) => current && { ...current, state: "pending", note: "An older note." });
   }
   assert.equal(sent.length, 2);
@@ -4218,7 +4162,6 @@ test("a job file without notes still loads, and a saved note survives a restart"
   const first = await setup({ a1: { provider: "codex" } }, { readSubscription: async () => ready });
   assert.deepEqual(await first.resumer.setNote("a1", await pinOf(store, "a1"), NOTE), { changed: true });
 
-  // A new store and resumer read the same file, as after a daemon restart.
   store = createJobStore(join(dir, "jobs.json"));
   const { sent, resumer } = await setup({ a1: { provider: "codex" } }, { readSubscription: async () => ready });
   await resumer.recover();
@@ -4536,8 +4479,6 @@ test("with Labs off a Claude overload notice is a finished turn, as before Labs 
 });
 
 test("a switch turned off after planning read it retires the overload retry just written, judged by the row stored then", async () => {
-  // Labs is read by the overload check, before and after usage, and once more after the write;
-  // provider settings by the turn event, by planning and once more after the write.
   const run = async (agentId: string, labsAfter: (() => Promise<boolean | null>) | null, providerOff = false, outcome = failed(CAPACITY)) => {
     let labsReads = 0, providerReads = 0;
     const { resumer, api } = await setup({ [agentId]: { provider: "codex" } }, {
@@ -4557,7 +4498,6 @@ test("a switch turned off after planning read it retires the overload retry just
   assert.deepEqual((await run("off", async () => false)).ended, [["overload_off", "overload"]]);
   const provider = await run("provider", null, true);
   assert.deepEqual([provider.row, provider.ended], [undefined, [["provider_off", "overload"]]]);
-  // Planned again as a limit before the re-check: a limit reservation is not Labs' to cancel.
   const converted = await run("converted", async () => {
     await store.update("converted", current => current ? { ...current, kind: undefined, overloadStep: undefined } : undefined);
     return false;
@@ -4565,7 +4505,6 @@ test("a switch turned off after planning read it retires the overload retry just
   assert.deepEqual([converted.row?.kind, converted.ended], [undefined, []]);
   const unreadable = await run("unreadable", async () => null);
   assert.deepEqual([unreadable.row?.kind, unreadable.ended], ["overload", []]);
-  // A switch turned off before the write is judged by the row stored then, for a limit row too.
   const limit = await run("limit", null, true, failed(CODEX_LIMIT));
   assert.deepEqual([limit.row, limit.ended], [undefined, [["provider_off", null]]]);
 });
@@ -4590,7 +4529,6 @@ test("a background switch turned off while a reservation is being planned cancel
   hold = true;
   const scheduling = resumer.onTurnEnded(turnEnded("bg", "codex", failed(CODEX_LIMIT)), api);
   await reading;
-  // The sweep runs before the row exists, so only the write's own re-read can see the switch.
   settings = { ...DEFAULT_PROVIDER_SETTINGS };
   await resumer.reconcileProviders();
   release();
@@ -4763,7 +4701,6 @@ test("due-time tick cancels pre-existing subagent reservations with reason subag
     },
   });
 
-  // Flip background off without sweeping so deliver() itself must prioritize subagent over background_off.
   settings = { ...DEFAULT_PROVIDER_SETTINGS };
   clock = new Date(CODEX_DUE);
   await resumer.tick();
@@ -4834,33 +4771,28 @@ test("pre-existing pending, sent, and sending subagent rows still clean up accur
       baseline: "2026-10-06T02:00:00.000Z", attempts: 0, retries: 0, state, enabled: true,
     }));
 
-  // 1. pending + finished turn -> canceled/turn_finished
   await seed("s1", "codex", "pending");
   await resumer.onTurnEnded(turnEnded("s1", "codex", { kind: "completed" }, undefined, "parent-1"), api);
   assert.equal((await store.list()).find((j) => j.agentId === "s1"), undefined);
   assert.deepEqual(await recorded(), ["s1 canceled/turn_finished"]);
 
-  // 2. sent + finished turn -> cleared silently
   await seed("s2", "codex", "sent");
   await resumer.onTurnEnded(turnEnded("s2", "codex", { kind: "completed" }, undefined, "parent-1"), api);
   assert.equal((await store.list()).find((j) => j.agentId === "s2"), undefined);
   assert.deepEqual(await recorded(), ["s1 canceled/turn_finished"]);
 
-  // 3. pending + new_message + limit stop -> canceled/new_message and does not schedule
   await seed("s3", "codex", "pending");
   agents.set("s3", { provider: "codex", labels: SUBAGENT_LABEL, lastUserMessageAt: "2026-10-06T03:30:00.000Z" });
   await resumer.onTurnEnded(turnEnded("s3", "codex", failed(CODEX_LIMIT), undefined, "parent-1"), api);
   assert.equal((await store.list()).find((j) => j.agentId === "s3"), undefined);
   assert.deepEqual(await recorded(), ["s1 canceled/turn_finished", "s3 canceled/new_message"]);
 
-  // 4. pending + limit stop without new message -> neither mis-canceled as turn_finished nor replanned
   await seed("s4", "claude", "pending");
   const beforeS4 = (await store.list()).find((j) => j.agentId === "s4");
   await resumer.onTurnEnded(turnEnded("s4", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT), "parent-1"), api);
   assert.deepEqual((await store.list()).find((j) => j.agentId === "s4"), beforeS4);
   assert.deepEqual(await recorded(), ["s1 canceled/turn_finished", "s3 canceled/new_message"]);
 
-  // 5. sending -> fast-path skips timeline read and leaves sending claim untouched
   await seed("s5", "codex", "sending");
   timelineReads.length = 0;
   await resumer.onTurnEnded(turnEnded("s5", "codex", { kind: "completed" }, undefined, "parent-1"), api);
@@ -4935,8 +4867,6 @@ test("startup attach and background-off reconciliation leave live background sub
     },
   });
 
-  // Startup attach cancels disabled-provider and confirmed non-subagent background rows, and its
-  // tick cancels the already-due subagent; the future-due subagent stays pending for Resume now.
   assert.deepEqual((await store.list()).map((job) => job.agentId), ["bgSubFuture"]);
   assert.equal(workspaceReads(), 0);
   assert.equal(inspections, 0);
@@ -4954,7 +4884,6 @@ test("startup attach and background-off reconciliation leave live background sub
   assert.equal(inspections, 0);
   assert.equal((await history.list()).find((entry) => entry.agentId === "bgSubFuture")?.title, "Future background worker");
 
-  // Toggling Resume background agents off after attach also leaves a live subagent for delivery.
   settings = { ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: true };
   await store.update("toggleSub", () => ({
     id: "job-toggleSub", agentId: "toggleSub", provider: "codex", resetAt: null, dueAt: CODEX_DUE,
@@ -4998,18 +4927,15 @@ test("reconcileProviders never falls back to background_off when API is unattach
   const { api } = fakePaseo(agents, fakeOptions);
   const resumer = createResumer({ store, history, now: () => clock, readSettings: async () => settings });
 
-  // Pre-attach: disabled provider cancels, while background subagent stays for attach/delivery.
   await resumer.reconcileProviders();
   assert.deepEqual((await store.list()).map((job) => job.agentId), ["bgSub"]);
   assert.deepEqual(await recorded(), ["offSub canceled/provider_off"]);
 
-  // Transient snapshot failure after attach also leaves the background subagent untouched.
   fakeOptions.refreshError = new Error("transient refresh error");
   await resumer.attach(api);
   assert.deepEqual((await store.list()).map((job) => job.agentId), ["bgSub"]);
   assert.deepEqual(await recorded(), ["offSub canceled/provider_off"]);
 
-  // Once snapshots work again, Resume now cancels it with subagent (not background_off).
   fakeOptions.refreshError = undefined;
   assert.deepEqual(await resumer.resumeNow(api, "bgSub", await pinOf(store, "bgSub")), { result: "canceled", reason: "subagent" });
   assert.deepEqual(await store.list(), []);
@@ -5067,7 +4993,6 @@ test("reconcileProviders does not cancel a new background reservation created af
   const reconciling = resumer.reconcileProviders();
   await refreshing;
 
-  // User turns background resumption back on and a replacement reservation is saved while refresh was paused.
   settings = { ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: true };
   await store.update("bg", () => ({
     id: "new-bg", agentId: "bg", provider: "codex", resetAt: null, dueAt: CODEX_DUE,
@@ -5159,12 +5084,10 @@ test("delivery cancels with subagent when a parent link is added during the usag
     if (existing) agents.set(agentId, { ...existing, labels: SUBAGENT_LABEL });
   };
 
-  // Manual Resume now
   assert.deepEqual(await resumer.resumeNow(api, "a2", await pinOf(store, "a2")), { result: "canceled", reason: "subagent" });
   assert.deepEqual(sent, []);
   assert.equal((await history.list()).find((entry) => entry.agentId === "a2")?.title, "Adopted manual");
 
-  // Automatic due-time tick
   clock = new Date(CODEX_DUE);
   await resumer.tick();
   assert.deepEqual(await store.list(), []);
@@ -5192,19 +5115,16 @@ test("delivery re-reads provider, background and Labs settings after the final a
     readSubscription: async () => ({ auth: "subscription", status: "ready", identity: "account" }),
     duringAgentRefresh: async () => {
       refreshCount += 1;
-      // Only trigger on the post-usage final refresh (second refresh inside deliver).
       if (refreshCount === 2) onFinalRefresh?.();
     },
   });
 
-  // 1. Provider turned off during final agent refresh (manual Resume now)
   await resumer.onTurnEnded(turnEnded("p1", "codex", failed(CODEX_LIMIT)), api);
   refreshCount = 0;
   onFinalRefresh = () => { settings = { ...DEFAULT_PROVIDER_SETTINGS, disabledProviders: ["codex"] }; };
   assert.deepEqual(await resumer.resumeNow(api, "p1", await pinOf(store, "p1")), { result: "canceled", reason: "provider_off" });
   assert.deepEqual(sent, []);
 
-  // 2. Background switch turned off during final agent refresh (automatic tick)
   settings = { ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: true };
   onFinalRefresh = undefined;
   await resumer.onTurnEnded(turnEnded("b1", "codex", failed(CODEX_LIMIT)), api);
@@ -5215,7 +5135,6 @@ test("delivery re-reads provider, background and Labs settings after the final a
   assert.deepEqual(sent, []);
   assert.equal((await store.list()).find((job) => job.agentId === "b1"), undefined);
 
-  // 3. Labs turned off during final agent refresh on overload reservation (manual Resume now)
   settings = { ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: true };
   resumeSettings = labs;
   onFinalRefresh = undefined;
@@ -5226,7 +5145,6 @@ test("delivery re-reads provider, background and Labs settings after the final a
   assert.deepEqual(await resumer.resumeNow(api, "l1", await pinOf(store, "l1")), { result: "canceled", reason: "overload_off" });
   assert.deepEqual(sent, []);
 
-  // 4. Provider settings become unreadable during final agent refresh (holds without sending)
   settings = { ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: true };
   resumeSettings = labs;
   onFinalRefresh = undefined;
@@ -5269,11 +5187,9 @@ test("delivery retries a failed workspace background check in Step 11 for pre-up
     readSubscription: async () => ({ auth: "subscription", status: "ready", identity: "account" }),
   });
 
-  // Manual Resume now: Step 2 workspace read fails (fallback false), Step 11 retries and sees background.
   assert.deepEqual(await resumer.resumeNow(api, "w1", await pinOf(store, "w1")), { result: "canceled", reason: "background_off" });
   assert.deepEqual(sent, []);
 
-  // Automatic due-time tick: same recovery in Step 11.
   clock = new Date(CODEX_DUE);
   await resumer.tick();
   assert.deepEqual(await store.list(), []);
@@ -5542,7 +5458,6 @@ test("an archived snapshot invalidates an API result before the archive hook arr
   assert.deepEqual(await recorded(), ["a1 canceled/archived"]);
 });
 
-/** A gateway check as the reader answers it: `route` is what a continue would use, proven by the session or not. */
 const onGateway = (route: string, proven = true): SubscriptionCheck =>
   proven ? { auth: "subscription", status: "ready", identity: route, gateway: route } : { auth: "unknown", status: "unknown", gateway: route };
 const gatewaySettings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { codex: { cli: "codex", urls: ["https://gateway.example"] } } };
@@ -5650,7 +5565,6 @@ test("a Claude stop on a provider's gateway is bound by the session that opened 
   assert.ok(bound?.identity);
   assert.doesNotMatch(JSON.stringify(bound), /example/, "the URL is not saved");
 
-  // After a restart no session is open, so what the reservation saved proves the route it reopens on.
   const saved = await store.list();
   const restarted = await setup(agents, { readSettings: async () => settings, readSubscription });
   Object.assign(restarted.raw, { config });
@@ -5659,7 +5573,6 @@ test("a Claude stop on a provider's gateway is bound by the session that opened 
   assert.equal(restarted.sent.length, 1);
   await store.update("a1", () => saved[0]!);
 
-  // The provider now names another trusted gateway while the session stays open on the first.
   env.ANTHROPIC_BASE_URL = B;
   clock = new Date(CODEX_DUE);
   await resumer.tick();
@@ -5669,13 +5582,11 @@ test("a Claude stop on a provider's gateway is bound by the session that opened 
 });
 
 const GATEWAY_A = "https://a.example", GATEWAY_B = "https://b.example";
-/** What Codex's configuration names: a provider with its base URL, a native login, or nothing readable. */
 type CodexConfigured = { provider: string; url: string } | "native" | "unreadable";
 const onA: CodexConfigured = { provider: "custom", url: GATEWAY_A }, onB: CodexConfigured = { provider: "custom", url: GATEWAY_B };
 
 const trustingBoth: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { codex: { cli: "codex", urls: [GATEWAY_A, GATEWAY_B] } } };
 
-/** A resumer whose Codex reads `current()`, as it is at each read, for a provider that trusts both gateways. */
 async function codexRoutes(current: () => CodexConfigured, options: { provider?: string; duringAgentRefresh?: FakeOptions["duringAgentRefresh"]; duringRead?: () => Promise<void>; settings?: () => ProviderSettings | null; readResumeSettings?: FakeOptions["readResumeSettings"] } = {}) {
   const provider = options.provider ?? "codex";
   await signIn(join(dir, "codex"), "auth.json", { auth_mode: "chatgpt", tokens: { access_token: "opaque", account_id: "account" } });
@@ -5697,13 +5608,11 @@ async function codexRoutes(current: () => CodexConfigured, options: { provider?:
     readSettings: async () => (options.settings ? options.settings() : trustingBoth), readSubscription,
     readCodexConfig: async () => ({ config: config() }), readResumeSettings: options.readResumeSettings,
   });
-  // Empty, so a base URL in the shell running the tests does not decide the route.
   const open = (reason: "resume" | "refresh" = "resume") => world.resumer.rememberSession({ ...codexOpen, provider, reason, env: { OPENAI_BASE_URL: "" }, cwd: dir }, world.api);
   const stop = () => world.resumer.onTurnEnded(turnEnded("a1", provider, failed(CODEX_LIMIT)), world.api);
   return { ...world, open, stop };
 }
 
-/** Sends the due reservation by the tick or Resume now. */
 async function deliver({ api, resumer }: Pick<Awaited<ReturnType<typeof setup>>, "api" | "resumer">, mode: "auto" | "manual") {
   clock = new Date(CODEX_DUE);
   if (mode === "auto") await resumer.tick();
@@ -5785,7 +5694,6 @@ test("trust removed while the last route check runs stops the continue, even whe
     const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => onA, {
       settings: () => trusted ? trustingBoth : DEFAULT_PROVIDER_SETTINGS,
       duringRead: async () => {
-        // One read binds the stop, one checks usage, and the third is the last before the claim.
         if (++checks !== 3) return;
         for (const next of again ? [false, true] : [false]) { trusted = next; await world.resumer.reconcileProviders(); }
       },
@@ -5837,7 +5745,6 @@ for (const mode of ["auto", "manual"] as const) {
   test(`a gateway only Claude's settings file names resumes while it is trusted and unchanged (${mode})`, async () => {
     const claude = join(dir, "claude"), trusted = [GATEWAY_A, GATEWAY_B];
     const name = (url?: string) => writeFile(join(claude, "settings.json"), JSON.stringify(url ? { env: { ANTHROPIC_BASE_URL: url } } : {}));
-    // The setup token is a valid login, which a gateway must never be taken for.
     const env = { CLAUDE_CONFIG_DIR: claude, ANTHROPIC_BASE_URL: "", ANTHROPIC_AUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "setup-token" };
     const readSubscription = createSubscriptionReader({
       run: async () => JSON.stringify({ apiProvider: "firstParty", authMethod: "oauth_token" }),
@@ -5930,7 +5837,6 @@ test("a live Claude stop waits for the opening route still being read", async ()
   const opening = world.open("create");
   await reading;
   world.config.get = async () => {
-    // Let the stop start reading the provider while the opening lookup is outstanding.
     release();
     return get();
   };
@@ -6871,7 +6777,6 @@ async function pooledCodex(limits: unknown[] = []) {
             world.resumer.providerSettingsChanged(settings);
           }
         };
-        // Report the change just before or after the awaiting reader observes its snapshot.
         if (handoff.before) queueMicrotask(remove);
         else queueMicrotask(() => queueMicrotask(remove));
       }
@@ -7038,7 +6943,6 @@ for (const phase of ["planning", "auto", "manual"] as const) {
       await open();
       const stop = (message: string) => world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(message)), world.api);
       if (phase === "planning") {
-        // The first read admits the live turn. The scheduler reads settings again.
         revokeOnRead(2, before);
         await stop("You've hit your usage limit.");
       } else {

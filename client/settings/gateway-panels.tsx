@@ -64,7 +64,8 @@ function useGateways(hostId: string, providers: readonly GatewayProvider[]): Gat
   const [advanced, setAdvanced] = useState(false);
   const [managed, manage] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  // Otherwise a provider that goes and comes back would open by itself.
+  // `managed` must be cleared when its provider disappears: a provider that comes back would otherwise open its panel
+  // by itself.
   if (managed !== null && !discovery.has(managed)) manage(null);
   return {
     hostId, discovery, advanced, managed, manage, drafts,
@@ -103,7 +104,8 @@ function TrustedGateways(props: GatewayPanelProps) {
   const [open, setOpen] = useState(false);
   const key = gatewayKey(gateways.hostId, provider);
   const managed = gateways.managed === key;
-  // Closed, not hidden meanwhile: closing it under Advanced must not open it here again.
+  // The panel must be closed here, not only hidden while `managed`: closing it under Advanced would otherwise open it
+  // again in this place.
   if (managed && open) setOpen(false);
   const label = trustedGatewaysLabel(trustedUrls(settings.values.trustedGateways, provider.id, provider.cli).length);
   return (
@@ -181,7 +183,6 @@ function AdvancedGateways({ providers, gateways, settings, edits, theme }: {
   );
 }
 
-/** Call it where the screen stays mounted, not where the provider settings are ready. */
 export function useGatewayPanels(hostId: string, providers: readonly DiscoveredProvider[], ready: Ready | null, theme: Theme): {
   under(provider: DiscoveredProvider): ReactElement | null;
   advanced: ReactElement | null;

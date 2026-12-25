@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { autoDelay, unknownCheck, usageHold, type SubscriptionCheck } from "./quota";
 
-// What an account check says about sending, before and after the notice's stated reset.
-
 const AT = new Date("2026-10-06T03:00:00.000Z");
 const SOON = "2026-10-06T04:00:00.000Z";
 const LATER = "2026-10-06T05:00:00.000Z";

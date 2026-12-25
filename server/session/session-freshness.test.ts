@@ -5,8 +5,6 @@ import { captureLaunch, captureTokens, routed, type LaunchContext } from "./sess
 import type { AgentRead } from "../paseo/paseo";
 import type { PaseoAgent } from "../paseo/paseo-types";
 
-// Whether what one operation observed about an agent's session still holds when it acts on it.
-
 const open = (fields: { agentId?: string; provider?: string; purpose?: string; env?: Record<string, string>; labels?: Record<string, string> | null } = {}) => ({
   agentId: "a1", provider: "codex", purpose: "interactive", env: { CODEX_HOME: "/codex" }, ...fields,
 }) as Parameters<ReturnType<typeof createSessionFreshness>["opened"]>[0];

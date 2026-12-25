@@ -1,5 +1,4 @@
-// UI phase of the e2e (Linux and Windows): drives the real Paseo web app with Playwright against the same
-// daemon/plugin as e2e.mjs. Imported by e2e.mjs when --ui 1.
+// Run by e2e.mjs only: in its claude suite, with --ui 1, without --min 1 and without --overload.
 import assert from 'node:assert/strict';
 import { gatewaySettings, manualGateway, unfinishedGateway } from './gateway-settings.mjs';
 import { createRequire } from 'node:module';
@@ -12,7 +11,6 @@ export async function uiPhase(run) {
   const isWin = process.platform === 'win32';
   const pwRoot = process.env.PW_ROOT ?? (isWin ? null : process.env.HOME + '/.npm/_npx/e41f203b7505f1fb/node_modules/');
   if (!pwRoot) throw new Error('--ui 1 on Windows needs PW_ROOT: the node_modules directory that holds playwright');
-  // CHROME, else Playwright's Chromium on Linux and the Edge every Windows install ships (no browser download).
   const browserAt = process.env.CHROME ? { executablePath: process.env.CHROME }
     : isWin ? { channel: 'msedge' } : { executablePath: process.env.HOME + '/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome' };
   const { chromium } = createRequire(pwRoot)('playwright');
@@ -29,7 +27,6 @@ export async function uiPhase(run) {
   page.on('pageerror', (e) => pageErrors.push(e.message));
   const shot = (name) => page.screenshot({ path: join(out, name + '.png'), fullPage: false }).catch(() => {});
   const iso = (ms) => new Date(ms).toISOString();
-  // The pill reads "Resume 23:40", "Tmr 01:02" or "Wed 09:00" by day, "Check …", "Resume off", "Resuming…" or "Unavailable".
   const pill = () => page.getByRole('button', { name: 'Auto Resume', exact: true }).filter({ hasText: /^(Resume|Tmr|Mon|Tue|Wed|Thu|Fri|Sat|Sun|Check|Resuming|Unavailable)\b/ });
   const toast = (t) => page.getByText(t, { exact: true });
   const openConversation = async (a) => {
@@ -47,9 +44,7 @@ export async function uiPhase(run) {
   };
   const dump = async (name) => { await shot('fail-' + name); await writeFile(join(out, 'fail-' + name + '.txt'), page.url() + '\n' + (await page.locator('body').ariaSnapshot().catch(() => ''))).catch(() => {}); };
   const guarded = (item, name, fn) => step(item, S, name, async () => { try { return await fn(); } catch (e) { await dump(`${item}-${name.slice(0, 12).replace(/\W+/g, '_')}`); throw e; } });
-  // Scrolls the open popover with the mouse wheel and clicks the control where it is on top, as a
-  // user would. Playwright's own click scrolls even a clipped container, so it would hide a body
-  // that cannot scroll.
+  // Playwright's own click scrolls even a clipped container, so it would hide a body that cannot scroll.
   const wheelAndClick = async (panel, control) => {
     const top = await panel.boundingBox();
     await page.mouse.move(top.x + top.width / 2, Math.max(top.y, 0) + 24);
@@ -82,19 +77,15 @@ export async function uiPhase(run) {
   const openScreen = async () => {
     await page.goto(origin);
     await page.getByRole('button', { name: 'Auto Resume', exact: true }).first().click({ timeout: 60000 });
-    // An empty list has no Turn all button; its empty state also shows that the screen loaded.
     await expect(page.getByRole('button', { name: /^Turn all (off|on)$/ }).or(page.getByText('Nothing scheduled', { exact: true }))).toBeVisible({ timeout: 60000 });
   };
-  // The section heading the screen files a reservation under, as client/reservations/local-time.ts dayLabel writes it.
   const dayLabel = (ms) => {
     const day = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
     const days = Math.round((day(ms) - day(Date.now())) / 86400000);
     return days <= 0 ? 'Today' : days === 1 ? 'Tomorrow' : new Date(ms).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
   };
-  // The time button of a reservation row, which exists only inside the Auto Resume screen. The
-  // agent's title alone also appears in the sidebar, so a text locator would match before a row.
+  // The agent's title alone also appears in the sidebar, so a text locator would match before a row.
   const screenRow = (title) => page.getByRole('button', { name: new RegExp(`^Change time for ${title}, now `) });
-  // Walks up from a row to its card, whose previous sibling is the day heading.
   const headingOf = (title) => page.getByRole('button', { name: new RegExp(`^Change time for ${title}, now `) }).evaluate((el) => {
     for (let n = el; n; n = n.parentElement) {
       const prev = n.previousElementSibling;
@@ -104,7 +95,6 @@ export async function uiPhase(run) {
   });
 
   try {
-    // ---- item 4 in the UI: presets and Change time -----------------------------------------
     const u1 = await mkAgent('UI presets');
     let j1 = await hit(u1, 'claude');
     await guarded(4, 'composer pill: +10m / +30m / +1h and Change time', async () => {
@@ -118,7 +108,6 @@ export async function uiPhase(run) {
         await waitFor(async () => (await jobOf(u1.id)).dueAt === want, `${label} applied`, 20000, 300);
         cur = want; seen.push(`${label}->${want.slice(11, 16)}Z`);
       }
-      // Change time: the same day, 2h later, typed as the app shows it (device-local HH:MM).
       const target = Date.parse(cur) + 2 * 3600000 + 3 * 60000;
       const crosses = new Date(target).getDate() !== new Date().getDate();
       await panel.getByRole('button', { name: 'Change time', exact: true }).click();
@@ -131,11 +120,9 @@ export async function uiPhase(run) {
       return `${seen.join(', ')}, then Change time -> ${(await jobOf(u1.id)).dueAt} (typed ${hhmm(target)}); each moved the reservation's own due time`;
     });
 
-    // A due time with seconds, as a reset with seconds plans it: the typed hh:mm:00 alone is before reset + 2 minutes.
     await guarded(4, 'composer Change time opens clean on a due time with seconds; Cancel and unchanged Save move nothing; the shown earliest saves', async () => {
       const due = Math.floor((Date.now() + 40 * 60000) / 60000) * 60000 + 27000;
       const first = Math.ceil(due / 60000) * 60000;
-      // Off, so a save that wrongly went to the server would also show up as turned on.
       await editJob(u1.id, { resetAt: iso(due - 120000), dueAt: iso(due), enabled: false });
       await openConversation(u1);
       const panel = await openPanel(u1);
@@ -143,7 +130,6 @@ export async function uiPhase(run) {
       await panel.getByRole('button', { name: 'Change time', exact: true }).click();
       const box = panel.getByRole('textbox', { name: /^New time for / });
       const save = panel.getByRole('button', { name: 'Save time', exact: true });
-      // Before any edit: the reservation's own time, no error, Save on.
       await expect(box).toHaveValue(hhmm(due));
       await expect(panel.getByText(/^Too early/)).toHaveCount(0);
       await expect(save).toBeEnabled();
@@ -159,7 +145,6 @@ export async function uiPhase(run) {
       assert.equal(kept.dueAt, iso(due), 'Cancel and an unchanged save keep the due time, seconds and all');
       assert.equal(kept.enabled, false, 'an unchanged save does not turn the reservation on');
       await expect(toast('Resume time updated')).toHaveCount(0);
-      // A minute before the reservation's own is refused with the first whole minute; that minute saves.
       await panel.getByRole('button', { name: 'Change time', exact: true }).click();
       await box.fill(hhmm(due - 60000));
       await expect(panel.getByText(`Too early — the limit resets at ${hhmm(due - 120000)}. Earliest is ${hhmm(first)}.`, { exact: true })).toBeVisible({ timeout: 10000 });
@@ -172,13 +157,11 @@ export async function uiPhase(run) {
       return `opened on ${hhmm(due)} (${iso(due)}) with Save on and no error; Cancel and unchanged Save kept it off at that time; ${hhmm(due - 60000)} refused, earliest ${hhmm(first)} saved and turned on`;
     });
 
-    // ---- item 5 in the UI: extra instructions + custom prompt --------------------------------
     const u2 = await mkAgent('UI note and prompt');
     await guarded(5, 'extra instructions (composer) + custom continue prompt (settings) are sent together; note deleted', async () => {
       const j2 = await hit(u2, 'claude');
       const NOTE = 'UI-NOTE-' + Math.random().toString(36).slice(2, 7), CUSTOM = 'UI-CUSTOM-' + Math.random().toString(36).slice(2, 7) + ' go on.';
       await openConversation(u2);
-      // A short window: the open editor is taller than the popover, so Save is reached by scrolling.
       await page.setViewportSize({ width: 1280, height: 360 });
       try {
         const panel = await openPanel(u2);
@@ -193,7 +176,6 @@ export async function uiPhase(run) {
       await openSettings();
       await shot('ui-3-settings');
       await writeFile(join(out, 'ui-3-plugin-row.txt'), pluginRowSnapshot).catch(() => {});
-      // The Labs switch explains itself from the (i) beside its label.
       await page.getByRole('button', { name: 'About Retry after a provider overload', exact: true }).hover();
       await expect(page.getByText(/If a turn fails because the provider is busy/)).toBeVisible({ timeout: 15000 });
       await shot('ui-3-labs-info');
@@ -209,7 +191,6 @@ export async function uiPhase(run) {
       const after = await jobOf(u2.id);
       assert.ok(!after || !after.note, 'note kept after sending');
       await waitFor(async () => !(await jobOf(u2.id)), 'row cleared', 200000, 1000);
-      // back to the default prompt
       await openSettings();
       await page.getByRole('button', { name: 'Reset to default' }).click().catch(() => {});
       await sleep(1000);
@@ -217,7 +198,6 @@ export async function uiPhase(run) {
       return `one continue carries the settings-screen prompt + heading + composer note (${NOTE}); note deleted after sending; settings opened from the installed plugin row in the gallery`;
     });
 
-    // ---- item 6 in the UI: Resume now ---------------------------------------------------------
     const u3 = await mkAgent('UI resume now');
     await guarded(6, 'composer Resume now: toasts for used up / unverified, then one continue', async () => {
       const j3 = await hit(u3, 'claude');
@@ -248,7 +228,6 @@ export async function uiPhase(run) {
       return 'toasts "Usage is still used up until ..." and "Couldn’t verify the account..." with reservation unchanged and nothing sent; then "Continue sent", exactly 1 continue, history manual';
     });
 
-    // ---- item 9 in the UI: provider switch ---------------------------------------------------
     const u4 = await mkAgent('UI provider off', 'claude-sub');
     await guarded(9, 'Auto Resume names the Claude Sub row by its Paseo name, at phone width too', async () => {
       await hit(u4, 'claude');
@@ -257,7 +236,6 @@ export async function uiPhase(run) {
       await expect(row).toBeVisible({ timeout: 30000 });
       await expect(page.getByText('Claude Sub', { exact: true }).first()).toBeVisible();
       assert.equal(await page.getByText('claude-sub', { exact: true }).count(), 0);
-      // The chip shrinks before the row's switch leaves the screen.
       await page.setViewportSize({ width: 390, height: 844 });
       try {
         await row.scrollIntoViewIfNeeded();
@@ -282,7 +260,6 @@ export async function uiPhase(run) {
       return 'history canceled/provider_off right after the switch; switched back on; settings opened from the installed plugin row in the gallery';
     });
 
-    // ---- item 22 in the UI: settings save failures ----------------------------------------
     const settingsDir = join(home, 'plugin-settings', 'usage-auto-resume');
     const u22 = await mkAgent('UI save failure', 'claude-sub');
     const RAW = /EACCES|\.tmp\b|plugin-settings|requestType|handler_error|Request failed/;
@@ -298,7 +275,6 @@ export async function uiPhase(run) {
       await expect(sw).toBeChecked();
       await chmod(settingsDir, 0o555);
       try {
-        // Turn off fails: the toast and the note beside the switch say so, and nothing changed.
         await sw.click();
         const off = 'Couldn’t turn off Claude Sub. Try again.';
         await expect(page.getByRole('alert').filter({ hasText: off })).toBeVisible({ timeout: 15000 });
@@ -309,7 +285,6 @@ export async function uiPhase(run) {
         await shot('ui-22-save-failed');
         assert.ok(await jobOf(u22.id), 'reservation kept after a failed save');
         assert.ok(!(await readHistory()).some((h) => h.agentId === u22.id && h.reason === 'provider_off'), 'no provider_off after a failed save');
-        // Writable again: the same click retries, clears the note and cancels the reservation.
         await chmod(settingsDir, 0o755);
         await sw.click();
         await expect(toast('Claude Sub turned off')).toBeVisible({ timeout: 15000 });
@@ -317,7 +292,6 @@ export async function uiPhase(run) {
         await waitFor(async () => (await readHistory()).some((h) => h.agentId === u22.id && h.reason === 'provider_off'), 'provider_off', 60000, 500);
         await sw.click();
         await expect(toast('Claude Sub turned on')).toBeVisible({ timeout: 15000 });
-        // A save from a client whose revision is stale is a conflict: the message offers Reload.
         await writeFile(join(settingsDir, 'providers.json'), JSON.stringify({ version: 2, values: { disabledProviders: [] } }, null, 2));
         await sw.click();
         const conflict = 'Settings changed elsewhere. Reload and try again.';
@@ -330,7 +304,6 @@ export async function uiPhase(run) {
         await expect(toast('Claude Sub turned off')).toBeVisible({ timeout: 15000 });
         await sw.click();
         await expect(toast('Claude Sub turned on')).toBeVisible({ timeout: 15000 });
-        // Labs fails the same way and keeps its saved value.
         const labs = page.getByRole('switch', { name: /Retry after a provider overload/ });
         const labsOn = await labs.isChecked();
         await chmod(settingsDir, 0o555);
@@ -338,7 +311,6 @@ export async function uiPhase(run) {
         const labsMsg = `Couldn’t turn ${labsOn ? 'off' : 'on'} Retry after a provider overload. Try again.`;
         await expect(inline(labsMsg)).toBeVisible({ timeout: 15000 });
         labsOn ? await expect(labs).toBeChecked() : await expect(labs).not.toBeChecked();
-        // The continue prompt fails and keeps the draft.
         const DRAFT = 'UI-DRAFT-' + Math.random().toString(36).slice(2, 7);
         const prompt = page.getByRole('textbox', { name: 'Continue prompt' });
         await prompt.fill(DRAFT);
@@ -356,11 +328,9 @@ export async function uiPhase(run) {
       return 'friendly toast + inline message, switch and reservation unchanged, no raw path; retry turned it off; conflict offered Reload; Labs and continue prompt kept their values';
     });
 
-    // ---- item 15: the Auto Resume screen ------------------------------------------------------
     const T1 = 'UI screen row', T2 = 'UI screen later day';
     const r1 = await mkAgent(T1), r2 = await mkAgent(T2);
     await hit(r1, 'claude'); await hit(r2, 'claude');
-    // Two days ahead, as a weekly reset would place it; jobs.json is reread by the store.
     const later = new Date(); later.setDate(later.getDate() + 2); later.setHours(10, 0, 0, 0);
     await editJob(r2.id, { resetAt: iso(later.getTime() - 120000), dueAt: iso(later.getTime()) });
     await guarded(15, 'screen groups reservations under their day', async () => {
@@ -375,7 +345,6 @@ export async function uiPhase(run) {
 
     await guarded(15, 'header names an earlier verification check before the next continue, matching row order', async () => {
       const saved = await jobOf(r2.id);
-      // Five minutes before the earliest enabled pending continue, whatever earlier steps left behind; still in the future, so no tick acts on it.
       const conts = (await readJobs()).filter((j) => j.agentId !== r2.id && j.state === 'pending' && j.enabled && !j.waiting).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
       assert.ok(conts[0], 'no enabled pending continue to seed the check before');
       const checkAt = Date.parse(conts[0].dueAt) - 5 * 60000;
@@ -400,19 +369,16 @@ export async function uiPhase(run) {
     });
 
     await guarded(15, 'screen row shows a weekly wait in days and speaks it in words', async () => {
-      // 167h 30m rounds up to 168h, so the row keeps reading "in 7d" for the whole step.
       const weekly = Date.now() + (167 * 60 + 30) * 60000;
       await editJob(r2.id, { resetAt: iso(weekly - 120000), dueAt: iso(weekly) });
       await openScreen();
       const change = page.getByRole('button', { name: `Change time for ${T2}, now ${hhmm(weekly)}`, exact: true });
       await expect(change).toBeVisible({ timeout: 30000 });
-      // The status follows the time button; what a sighted user reads is its aria-hidden part on the web.
       const shown = await change.evaluate((el) => {
         const status = el.nextElementSibling;
         return (status?.querySelector('[aria-hidden="true"]') ?? status)?.textContent ?? null;
       });
       assert.equal(shown, 'in 7d');
-      // What a screen reader gets for the time line: the button and the countdown in words, no "7d".
       const tree = await change.locator('xpath=..').ariaSnapshot();
       assert.match(tree, /^- text: in 7 days$/m, tree);
       assert.doesNotMatch(tree, /\b\d+[dhm]\b/, tree);
@@ -445,7 +411,6 @@ export async function uiPhase(run) {
       return `+10m -> ${bumped.slice(11, 16)}Z, Change time -> ${(await jobOf(r1.id)).dueAt} (typed ${hhmm(target)}), note ${NOTE} shown on the row; "${T2}" unchanged`;
     });
 
-    // The sidebar row shares the composer's editor: the same due time with seconds opens clean there too.
     await guarded(15, 'screen row Change time opens clean on a due time with seconds; Cancel and unchanged Save move nothing', async () => {
       const saved = await jobOf(r1.id);
       const due = Math.floor((Date.now() + 50 * 60000) / 60000) * 60000 + 27000;
@@ -515,7 +480,6 @@ export async function uiPhase(run) {
       return 'switch off -> "1 skipped" in the header; at the due time history skipped, row and its note gone, 0 continues';
     });
 
-    // ---- item 21: live updates from the plugin subscription -----------------------------------
     const u5 = await mkAgent('UI live screen'), u6 = await mkAgent('UI live pill');
     await guarded(21, 'a reservation from a hook appears on the Auto Resume screen within 5 s without reloading', async () => {
       await openScreen();
@@ -539,7 +503,6 @@ export async function uiPhase(run) {
       return `${job.dueAt} pill appeared ${ms} ms after the reservation was stored, with the conversation already open (no reload)`;
     });
 
-    // ---- item 12 in the UI: Recent activity -------------------------------------------------
     await guarded(12, 'Recent activity (UI) shows continued, resume-now, skipped, canceled outcomes', async () => {
       await page.goto(origin);
       await page.getByRole('button', { name: 'Auto Resume', exact: true }).first().click({ timeout: 60000 });

@@ -2,17 +2,11 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { throwIfConnectionClosed } from "./connection";
 import type { Paseo } from "./paseo";
 
-/** The part of Paseo's plugin API that the adapter uses. */
 export type RawPaseo = Pick<PluginHandlerContext["paseo"], "agents" | "config" | "providers" | "workspaces">;
 
-/** How many of the latest timeline items a tail read asks for. */
 const TAIL_TIMELINE_ITEMS = 20;
 
-/**
- * Makes a `Paseo` of the API that a hook or request got. Paseo hands plugins one only there, so each
- * gets its own, bound to that API for good; binding asks Paseo nothing. One binder serves the plugin's
- * lifetime, because it remembers which unreadable workspaces were reported.
- */
+/** Paseo gives a plugin its API only inside a hook or a request, so each hook or request needs a `Paseo` of its own. */
 export function createPaseoBinder(): (raw: RawPaseo) => Paseo {
   const unreadableWorkspaces = new Set<string>();
   return (raw) => ({
@@ -76,7 +70,8 @@ export function createPaseoBinder(): (raw: RawPaseo) => Paseo {
     },
     async sendContinue(agentId, text) {
       try {
-        // A turn that starts after the last check is steered, not replaced, where the provider can.
+        // `steer` must stay: when a turn starts after the last check, the continue then steers that turn, where the
+        // provider can, instead of replacing it.
         await raw.agents.ref(agentId).send(text, { activeTurnBehavior: "steer" });
         return { sent: true };
       } catch (cause) {

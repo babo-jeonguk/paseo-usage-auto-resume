@@ -7,8 +7,6 @@ import { detectOverloadStop } from "./overload";
 import type { AgentTimelineEntry, AgentTimelineItem } from "../paseo/paseo-types";
 import { latestPromptEvidence, liveTurnView } from "./timeline";
 
-// What each path may use as evidence of one turn, seen through the judgments that read it.
-
 const AT = new Date("2026-10-06T03:00:00.000Z");
 const RESET = { resetAt: new Date("2026-10-06T06:00:00.000Z") };
 const NOTICE = "You've hit your limit · resets 3pm (Asia/Seoul)";
@@ -19,7 +17,6 @@ const said = (text: string, messageId?: string): AgentTimelineItem => ({ type: "
 const asked = (text: string): AgentTimelineItem => ({ type: "user_message", text });
 const warned = (message: string, level: "warning" | "info" = "warning"): AgentTimelineItem => ({ type: "notification", level, message });
 const plugin: AgentTimelineItem = { type: "plugin", id: "r1", pluginId: "stats", kind: "turn-stats", version: 1, data: {} };
-/** Timeline rows from "turn ID or null, item" pairs. */
 const tail = (...rows: Array<[string | null, AgentTimelineItem]>): AgentTimelineEntry[] =>
   rows.map(([turnId, item], seqStart) => ({ item, seqStart, ...(turnId === null ? {} : { turnId }) }) as unknown as AgentTimelineEntry);
 const items = (entries: AgentTimelineEntry[]) => entries.map(({ item }) => item);
@@ -35,7 +32,6 @@ test("a tail that names turns is judged by its latest prompt only when no turn i
   assert.deepEqual(scanned(entries), RESET);
   assert.deepEqual(live(entries, "new"), RESET);
   for (const turnId of [null, " ", "elsewhere"]) assert.equal(live(entries, turnId), null, `asked for ${turnId}`);
-  // The old turn's own error does not survive the later prompt.
   assert.equal(live(entries, "old"), null);
 });
 

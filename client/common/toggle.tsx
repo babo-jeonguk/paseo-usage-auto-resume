@@ -10,7 +10,6 @@ const INSET = (TRACK_HEIGHT - THUMB_SIZE) / 2;
 const TRAVEL = TRACK_WIDTH - THUMB_SIZE - INSET * 2;
 const DURATION_MS = 180;
 
-/** True for a dark `#rrggbb` surface; other color formats count as light. */
 function isDark(color: string): boolean {
   const hex = /^#([0-9a-f]{6})$/i.exec(color)?.[1];
   if (!hex) return false;
@@ -65,7 +64,8 @@ export function Toggle(props: {
       style={{ opacity: disabled ? 0.5 : 1, minHeight: 28, justifyContent: "center" }}
     >
       <View style={{ width: TRACK_WIDTH, height: TRACK_HEIGHT, borderRadius: TRACK_HEIGHT / 2, overflow: "hidden" }}>
-        {/* Theme tokens have no switch-track color; a translucent muted fill clears both themes. */}
+        {/* Paseo's theme has no color for a switch track, which is why a translucent `foregroundMuted` stands in for
+            one. */}
         <View
           style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: theme.colors.foregroundMuted, opacity: 0.35 }}
         />

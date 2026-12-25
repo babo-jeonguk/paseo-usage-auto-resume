@@ -5,15 +5,12 @@ import { createPaseoBinder } from "./paseo-adapter";
 import type { AgentTimelineEntry, PaseoAgent } from "./paseo-types";
 import { rawPaseo, type RawAnswers } from "./test-paseo";
 
-// What the plugin asks of Paseo's own API, and what it makes of each answer and failure.
-
 const AGENT = { id: "a1", provider: "codex" } as PaseoAgent;
 const entry = (seqStart: number): AgentTimelineEntry => ({ seqStart, item: { type: "assistant_message", text: String(seqStart) } } as unknown as AgentTimelineEntry);
 const lost = () => Object.assign(new Error("lost"), { name: "DaemonConnectionError" });
 const LIST = { filter: { statuses: ["idle", "error", "closed"], includeBackground: true }, sort: [{ key: "updated_at", direction: "desc" }], page: { limit: 200 } };
 
 type Answer = () => unknown;
-/** Paseo's API with these answers, and every call it got with its arguments. */
 function host(answers: RawAnswers = {}) {
   const calls: unknown[][] = [];
   return { raw: rawPaseo(answers, (request, args) => { calls.push([request, ...args]); }), calls };
@@ -36,7 +33,6 @@ test("each agent read asks again and observes the agent and its project, its abs
     [() => null, { kind: "missing", agent: null }],
     [fails(failure), { kind: "unreadable", agent: null, cause: failure }],
   ];
-  // One connection throughout: an answer that was kept from an earlier read would show here.
   let answer: Answer = () => undefined;
   const { raw, calls } = host({ agent: () => answer() });
   const paseo = createPaseoBinder()(raw);
@@ -52,25 +48,19 @@ test("each agent read asks again and observes the agent and its project, its abs
 
 interface Operation {
   ask(paseo: Paseo): Promise<unknown>;
-  /** The one call it makes, however that ends. */
   call: unknown[];
-  /** What Paseo answers to that call, and what the operation makes of it. */
   given: unknown;
   made: unknown;
-  /** What an ordinary failure of that call becomes, or that it rejects with it. */
   failed: "rejects" | ((cause: unknown) => unknown);
-  /** What is logged of that failure. */
   said?: (cause: string) => unknown[];
 }
 const CONFIG = { config: { providers: {} } }, PAGE = { entries: [{ agent: AGENT }] }, SNAPSHOT = { entries: [{ provider: "codex", label: " Codex Work " }] };
-/** Every operation of `Paseo`: one left out does not pass the type check. */
 const OPERATIONS: { [K in keyof Paseo]: Operation } = {
   agent: {
     ask: (paseo) => paseo.agent("a1"), call: ["agent a1"], given: { agent: AGENT, project: null }, made: { kind: "found", agent: AGENT, project: null },
     failed: (cause) => ({ kind: "unreadable", agent: null, cause }),
   },
   tail: {
-    // Oldest first, without touching the page: sorting it in place would throw.
     ask: (paseo) => paseo.tail("a1"), call: ["tail a1", { direction: "tail", limit: 20 }], given: { entries: Object.freeze([entry(3), entry(1), entry(2)]) }, made: [entry(1), entry(2), entry(3)],
     failed: () => [], said: (cause) => ["[usage-auto-resume] could not read the timeline of a1", cause],
   },
@@ -88,11 +78,9 @@ const OPERATIONS: { [K in keyof Paseo]: Operation } = {
   },
 };
 const operations = Object.entries(OPERATIONS);
-/** The API on which every request ends in `answer`. */
 const all = (answer: Answer) => host({ list: answer, agent: answer, tail: answer, send: answer, workspace: answer, config: answer, providers: answer });
 
 test("however its call ends, each operation makes that one call, and answers, rejects and logs as it says", async () => {
-  // Not an Error, and equal to nothing but itself.
   const busy = Symbol("busy");
   const closed = [lost(), new Error("Daemon client closed"), new Error("Transport not connected: x")];
   for (const [name, { ask, call, given, made, failed, said }] of operations) {
@@ -158,7 +146,6 @@ test("labels are the nonblank names, the last one given for each provider", asyn
   assert.deepEqual([[...named.value], named.logged], [[["codex", "Codex Work"], ["mine", "Last"]], []]);
   const empty = await quietly(() => createPaseoBinder()(host({ providers: () => ({ entries: [] }) }).raw).labels());
   assert.deepEqual([[...empty.value], empty.logged], [[], []]);
-  // An answer that is no snapshot is not one Paseo could not give.
   await assert.rejects(createPaseoBinder()(host({ providers: () => ({}) }).raw).labels(), TypeError);
 });
 

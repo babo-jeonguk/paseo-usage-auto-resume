@@ -8,9 +8,6 @@ import type { PaseoAgent } from "../paseo/paseo-types";
 import type { ResumeJob } from "./reservation-row";
 import { rawPaseo, scriptedPaseo, unreadable } from "../paseo/test-paseo";
 
-// The two lists as a screen asks for them: which source names each field, what a missing agent
-// costs, and what fails the whole request.
-
 const DUE = "2026-10-06T05:02:00.000Z", LATER = "2026-10-06T09:00:00.000Z";
 const CLOSED = new Error("Daemon client closed");
 
@@ -25,10 +22,8 @@ const entry = (agentId: string, fields: Partial<HistoryEntry> = {}): HistoryEntr
 type Live = { title?: string | null; workspaceId?: string; archivedAt?: string; background?: boolean; project?: { projectName: string; workspaceName: string } };
 type Step<T> = () => T | Promise<T>;
 
-/** Stored rows and a daemon stand-in, with every read traced in the order it starts. */
 function world(options: {
   jobs?: ResumeJob[]; entries?: HistoryEntry[];
-  /** An agent not named here is gone. */
   agents?: Record<string, Step<Live | AgentRead>>;
   labels?: Step<Map<string, string>>;
   background?: Step<boolean>;
@@ -137,7 +132,6 @@ test("a closed connection fails the request, whichever read meets it, and leaves
     const rows = { jobs: [job("a1", { background: undefined }), job("a2")], entries: [entry("a1"), entry("a2")] };
     const agents = { a1: () => ({}), a2: () => ({}) };
     for (const [name, w] of Object.entries({
-      // Nothing else would notice: no row needs a name.
       "labels, with no rows": world({ labels: closed }),
       "every read": world({ ...rows, labels: closed, agents: { a1: closed, a2: closed } }),
       "one agent": world({ ...rows, agents: { ...agents, a2: closed } }),
@@ -165,7 +159,6 @@ test("of two connection errors the request fails with the one that came first, f
       const failed = assert.rejects(lists[list](paseo), (error) => error === first, `${list}: ${first.message}`);
       await settled();
       fail.get(first)!();
-      // An agent's error passes two more joins than the labels'; one turn more, and it would lose here.
       await null;
       await null;
       fail.get(first === agentLost ? labelsLost : agentLost)!();

@@ -1,7 +1,3 @@
-// Runs the plugin's account check against a real installed CLI (`npm run test:native`).
-// NATIVE_CLI selects claude or codex; NATIVE_CLI_HANDSHAKE_ONLY limits Codex to starting up, for
-// releases that do not answer a fixture login. Logins are fixtures in a temporary home and HTTP
-// is answered in-process, so no credential is used or sent.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
@@ -17,10 +13,10 @@ const tool = process.env.NATIVE_CLI as "claude" | "codex" | undefined;
 const handshakeOnly = !!process.env.NATIVE_CLI_HANDSHAKE_ONLY;
 const onWindows = process.platform === "win32";
 const skip = tool ? false : "set NATIVE_CLI to claude or codex";
-/** Token expiry far beyond any test run: 2100-01-01, in seconds. */
 const FAR_FUTURE_SECONDS = 4_102_444_800;
 
-// Only the fixture homes below may decide which login the CLI and the plugin see.
+// These variables must be removed, so that their values on this machine do not decide which login the CLI and the
+// plugin see.
 for (const key of Object.keys(process.env)) {
   if (/^(CLAUDE_CONFIG_DIR|CLAUDE_SECURESTORAGE_CONFIG_DIR|CODEX_HOME|XDG_CONFIG_HOME|XDG_DATA_HOME|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CLAUDE_CODE_SSE_PORT|CLAUDE_AGENT_SDK_VERSION|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_.*|ANTHROPIC_.*|OPENAI_.*|CODEX_API_KEY|CODEX_ACCESS_TOKEN|RUNTIME_PROXY_.*)$/.test(key)) delete process.env[key];
 }
@@ -60,7 +56,6 @@ const fixtureFetch = (async (url: string | URL, options?: RequestInit) => {
   return new Response("unexpected", { status: 500 });
 }) as typeof fetch;
 
-/** The plugin's real reader with process homes and provider config as given. */
 async function check(homes: { HOME: string; USERPROFILE: string }, provider: Record<string, unknown> = {}) {
   const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
   Object.assign(process.env, homes);
@@ -75,7 +70,7 @@ async function check(homes: { HOME: string; USERPROFILE: string }, provider: Rec
   }
 }
 
-/** The installed file that `where`/`which` finds first, skipping the extensionless npm script on Windows. */
+/** On Windows, npm also installs an extensionless script, which is not the one to start. */
 function installed(): string {
   const found = execFileSync(onWindows ? "where.exe" : "which", [tool!], { encoding: "utf8" }).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const path = onWindows ? found.find((entry) => /\.(exe|cmd)$/i.test(entry)) : found[0];
@@ -83,7 +78,6 @@ function installed(): string {
   return path;
 }
 
-/** Running codex.exe processes with their parent and command line, for a leftover's diagnosis. */
 function codexProcessList(): string[] {
   if (!onWindows) return [];
   const out = execFileSync("powershell.exe", ["-NoProfile", "-Command",
@@ -91,7 +85,7 @@ function codexProcessList(): string[] {
   return out.split(/\r?\n/).filter(Boolean);
 }
 
-/** Waits briefly for the count to settle, since a terminated process can linger in the list. */
+/** Windows can still list a process for a moment after the process has ended. */
 async function assertNoNewCodex(before: number): Promise<void> {
   for (let tries = 0; tries < 10 && codexProcessList().length > before; tries++) await new Promise((resolve) => setTimeout(resolve, 500));
   const left = codexProcessList();

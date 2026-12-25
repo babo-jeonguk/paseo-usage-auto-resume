@@ -33,7 +33,6 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
   gateways: ReturnType<typeof useGatewayPanels>;
 } & Pick<PluginSurfaceProps, "host" | "theme">) {
   const listScheduled = useRpc(listScheduledRpc);
-  // Shares the Auto Resume screen's cache, so counts match the list there.
   const jobs = useQuery({
     queryKey: jobsQueryKey(host.id),
     queryFn: async () => (await listScheduled({})).jobs,

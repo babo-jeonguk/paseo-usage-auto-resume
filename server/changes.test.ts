@@ -36,8 +36,8 @@ test("a listener that throws does not stop the others", () => {
 });
 
 test("a subscription is told the current revision as it opens", () => {
-  // The app reopens a subscription on a new connection without telling the client, so a write
-  // made while it was away would otherwise show only after the next one.
+  // Paseo's app opens a subscription again on a new connection without telling the plugin's client, so a change made
+  // while disconnected would stay hidden until the next one.
   const feed = createChangeFeed();
   const subscriptions = createChangeSubscriptions(feed);
   feed.notify();
@@ -68,7 +68,6 @@ test("a change listener is released on abort and the rest on cleanup", () => {
   subscriptions.clear();
   feed.notify();
   assert.deepEqual([first, second], [[0, 1], [0, 1, 2]], "cleanup releases the remaining listener");
-  // An abort after cleanup must not touch another subscription's listener.
   two.abort();
   feed.notify();
   assert.deepEqual(second, [0, 1, 2]);

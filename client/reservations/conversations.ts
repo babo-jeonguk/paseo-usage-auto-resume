@@ -4,7 +4,7 @@ import { changesSubscription, listScheduledRpc, type ScheduledJob } from "../../
 import { clockLabel, shortDay } from "./local-time";
 import { onScheduleChanged } from "./schedule-changes";
 
-/** Fits Paseo's narrow pill; the popover shows the full day and time. */
+/** Paseo's composer pill is narrow, so these labels must stay short. */
 function composerLabel(job: ScheduledJob, now: number): string {
   if (job.sending) return "Resuming…";
   if (!job.enabled) return "Resume off";
@@ -14,7 +14,6 @@ function composerLabel(job: ScheduledJob, now: number): string {
   return `${shortDay(job.dueAt, now) ?? "Resume"} ${time}`;
 }
 
-/** One directory poll per installation, including reservations in background workspaces. */
 export function installConversationControls(client: PluginClientContext, Content: ComponentType<PluginButtonContentProps>) {
   type Registration = { workspaceId: string; label: string; button: PluginButtonRegistration };
   const registrations = new Map<string, Registration>();
@@ -34,7 +33,9 @@ export function installConversationControls(client: PluginClientContext, Content
     loading = true;
     try {
       const { jobs } = await client.rpc(listScheduledRpc, {});
-      // A local mutation during the read makes that response stale.
+      // `requested` means that another read was asked for while `client.rpc` ran, because the reservations may have
+      // changed. The answer may be older than that change and must not be shown; unless `stopped`, the list is read
+      // again right after.
       if (stopped || requested) return;
       const seen = new Set<string>();
       for (const job of jobs) {
@@ -65,7 +66,8 @@ export function installConversationControls(client: PluginClientContext, Content
         registrations.delete(id);
       }
     } catch {
-      // Keep controls reachable for retry, but never present a stale time as current.
+      // After a failed read the pills must stay, so that the user can open one and retry, but without their last times,
+      // which may be wrong by now.
       if (!stopped) for (const entry of registrations.values()) updateLabel(entry, "Unavailable");
     } finally {
       loading = false;
@@ -74,7 +76,6 @@ export function installConversationControls(client: PluginClientContext, Content
   }
 
   const unsubscribeChanges = onScheduleChanged(() => void refresh(true));
-  // Pushed changes arrive as they happen; the interval only catches renamed or moved agents.
   const RETRY_DELAYS_MS = [5_000, 15_000, 60_000];
   let subscription: PluginSubscriptionHandle | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
@@ -91,7 +92,8 @@ export function installConversationControls(client: PluginClientContext, Content
   function listen() {
     if (stopped) return;
     const next = client.subscribe(changesSubscription, {}, () => void refresh(true), {
-      // The daemon closed it: a handler error or a plugin stop. Keep polling, then try again.
+      // Paseo's daemon closes a subscription when its handler fails or the plugin stops, and does not open it again, so
+      // it must be opened again here.
       onClosed: () => { void refresh(true); resubscribe(); },
     });
     subscription = next;

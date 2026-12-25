@@ -32,9 +32,7 @@ type ControlsRpc = ScheduleRpc & { resumeNow(input: Pin): Promise<ResumeNowResul
 type NoteRpc = { setNote(input: { agentId: string; id: string; note: string }): Promise<SetNoteResult> };
 type Mutation<V, R = void, C = void> = UseMutationOptions<R, unknown, V, C>;
 
-/** One cached row a change altered, before and after the patch. */
 type Touched = { before: ScheduledJob; after: ScheduledJob };
-/** What a failed change may put back: only the rows it altered, and only the fields it owns. */
 type Undo = { kind: "toggle" | "move"; rows: readonly Touched[] };
 
 function pin(job: ScheduledJob, agentId = job.agentId): Pin {
@@ -42,9 +40,8 @@ function pin(job: ScheduledJob, agentId = job.agentId): Pin {
 }
 
 /**
- * The key of an open Resume now confirmation: the pin Send would carry, so the question lasts
- * exactly as long as what it would send. Time alone is not enough, because a new message at the
- * limit replaces a reservation with another for the same reset, so at the same time.
+ * The time alone is not enough: a new message at the limit replaces a reservation with another that can have the same
+ * reset and so the same time, and a confirmation given for the first must not send the second.
  */
 export function resumeConfirmKey(job: ScheduledJob): string {
   return JSON.stringify(pin(job));
@@ -62,7 +59,6 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Could not update the schedule.";
 }
 
-/** On failure, put back only the owned fields of rows that still carry the change's values. */
 function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: Undo | undefined) {
   if (!undo || undo.rows.length === 0) return;
   queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) => {
@@ -82,8 +78,8 @@ function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: 
 }
 
 /**
- * Applies an edit to the cached rows the change was shown on. A row is matched by its time too,
- * because a refresh may have moved the reservation since it was shown.
+ * A row must match by time as well as by ID: a refresh may have moved the reservation since it was shown, and an edit
+ * made for the old time must not change the newer row.
  */
 function applyEdit(queryClient: QueryClient, queryKey: readonly unknown[], edit: Edit, touched?: Touched[]) {
   const shown = edit.kind === "bulk" ? edit.jobs : [edit.job];
@@ -99,7 +95,6 @@ function applyEdit(queryClient: QueryClient, queryKey: readonly unknown[], edit:
       touched?.push({ before: entry, after });
       return after;
     });
-    // A move changes the order; the list header and rows read it earliest first.
     return edit.kind === "move" ? byDueAt(next) : next;
   });
 }
@@ -112,7 +107,6 @@ export function listEdits(d: Common & ListRpc): {
   const { hostId, queryClient, toast, dispatch, setEnabled, reschedule, setAllEnabled } = d;
   const queryKey = jobsQueryKey(hostId);
   const historyKey = historyQueryKey(hostId);
-  // A change never records a result itself, but one may have come due meanwhile.
   const settle = () => {
     notifyScheduleChanged();
     void queryClient.invalidateQueries({ queryKey: historyKey });
@@ -138,13 +132,11 @@ export function listEdits(d: Common & ListRpc): {
     onSettled: settle,
   };
 
-  // Moving a job turns it on, like changing an alarm's time; it may also change its day group.
   const move: Mutation<Move, void, Undo> = {
     mutationFn: async ({ job, dueAt }) => {
       assertRescheduled(job, await reschedule({ ...pin(job), newDueAt: dueAt }));
     },
     onMutate: ({ job, dueAt }) => {
-      // Only this row's time editor closes; one open on another row, or a note, stays.
       dispatch({ type: "moved", reservation: job.id });
       return optimistic({ kind: "move", job, dueAt });
     },
@@ -152,7 +144,6 @@ export function listEdits(d: Common & ListRpc): {
     onSettled: settle,
   };
 
-  // Only the rows on screen change; one being sent cannot be turned off any more.
   const bulk: Mutation<Bulk, number, Undo> = {
     mutationFn: async ({ jobs, enabled }) =>
       (await setAllEnabled({ enabled, jobs: jobs.map((job) => pin(job)) })).changed,
@@ -189,7 +180,6 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
     },
     onSuccess: (_result, input) => {
       if (input.kind === "move") dispatch({ type: "moved", reservation: input.job.id });
-      // Reflect only an acknowledged mutation, in the sidebar's shared cache too.
       applyEdit(queryClient, queryKey, input);
       toast.show(input.kind === "toggle" ? `Auto Resume turned ${input.enabled ? "on" : "off"}` : "Resume time updated");
     },
@@ -197,7 +187,6 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
     onSettled: settle,
   };
 
-  // The server checks the agent and its usage first, which can take several seconds.
   const resume: Mutation<ScheduledJob, ResumeNowResult> = {
     mutationFn: async (shown) => {
       await queryClient.cancelQueries({ queryKey });
@@ -211,7 +200,8 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
         jobs?.filter((entry) => entry.id !== shown.id));
       close();
     },
-    // A timeout, a lost connection or a server error: the daemon may still have finished, and sent.
+    // The message must not say that nothing was sent: after a timeout, a lost connection or a server error the daemon
+    // may still have sent the continue.
     onError: () => toast.error(RESUME_NOW_UNFINISHED),
     onSettled: () => {
       notifyScheduleChanged();
@@ -228,14 +218,16 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
 export function noteEdit(d: Common & NoteRpc & { agentId: string }): Mutation<Note, SetNoteResult> {
   const { hostId, queryClient, toast, dispatch, agentId, setNote } = d;
   const queryKey = jobsQueryKey(hostId);
-  // The results are handled here, not per call, so they still arrive if the row is drawn again.
+  // These callbacks must stay in the mutation's options, not in a call of `mutate`: React Query drops the callbacks of
+  // `mutate` when the component unmounts, and the editor would then stay in its saving state.
   return {
     mutationFn: async ({ note, reservation }) => {
       await queryClient.cancelQueries({ queryKey });
+      // The note is saved by the reservation's ID, without its time: that a reservation was moved while the note was
+      // written must not prevent the save, and a reservation that replaced it must not get the note.
       return setNote({ agentId, id: reservation, note });
     },
     onSuccess: (result, { note, reservation, opened }) => {
-      // Refused only once the reservation is gone, replaced or being sent: the list then closes the editor.
       if (!result.changed) return dispatch({ type: "refused", opened, problem: noteRefusal(result.reason) });
       const saved = note.trim() || undefined;
       queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) =>
@@ -252,7 +244,6 @@ export function noteEdit(d: Common & NoteRpc & { agentId: string }): Mutation<No
 }
 
 const SENDING = "This agent is continuing now.";
-/** A guarded change found the reservation already ran, was canceled, or moved since it was shown. */
 const SCHEDULE_CHANGED = "This schedule already ran or changed.";
 
 function refusalLabel(job: ScheduledJob, result: Extract<RescheduleResult, { changed: false }>): string {
@@ -268,15 +259,10 @@ function refusalLabel(job: ScheduledJob, result: Extract<RescheduleResult, { cha
   }
 }
 
-/** When Resume now got no result at all: the daemon may still have finished, and sent. */
 const RESUME_NOW_UNFINISHED = "Resume now didn’t finish. Refresh to see whether the continue was sent.";
 
 interface ResumeNowToast {
   message: string;
-  /**
-   * A block or a removed reservation warns, a result the user already has or a stale screen
-   * informs, and only a send that failed or settings that could not be read are errors.
-   */
   tone: "success" | "info" | "warning" | "error";
 }
 
@@ -285,7 +271,6 @@ const UNVERIFIED: Record<Waiting, string> = {
   usage: "Couldn’t verify usage. Try again shortly.",
 };
 
-/** The toast after Resume now. */
 function resumeNowToast(result: ResumeNowResult, now: number): ResumeNowToast {
   switch (result.result) {
     case "sent":
@@ -311,10 +296,6 @@ function resumeNowToast(result: ResumeNowResult, now: number): ResumeNowToast {
   }
 }
 
-/**
- * Why a note was not saved; the editor stays open with the text until the list closes it. A note
- * follows its reservation wherever it moves, so a refusal is never solved by saving again.
- */
 function noteRefusal(reason: Extract<SetNoteResult, { changed: false }>["reason"]): string {
   return reason === "sending"
     ? "This reservation is being sent, so its extra instructions can’t change."

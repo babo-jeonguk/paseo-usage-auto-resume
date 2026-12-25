@@ -50,7 +50,6 @@ test("Claude reports its 5-hour limit as the closing assistant message", () => {
     latestPromptEvidence(completed, [prompt, { type: "assistant_message", text: "You've hit your limit · resets 3pm (Asia/Seoul)" }]),
     observedAt,
   );
-  // 12:00 KST observed → 15:00 KST the same day.
   assert.deepEqual(stop, { resetAt: new Date("2026-10-06T06:00:00.000Z") });
 });
 
@@ -82,7 +81,6 @@ test("only chunks of the final message are joined, preserving a streamed reset t
 test("rows another plugin appends do not hide Claude's closing limit notice", () => {
   const row = (id: string): AgentTimelineItem => ({ type: "plugin", id, pluginId: "stats", kind: "turn-stats", version: 1, data: { ms: 42_000 } });
   const notice = "You've hit your 5-hour limit · resets 1:40am (Asia/Singapore)";
-  // 11:00 in Singapore observed → 01:40 there the next day.
   const expected = { resetAt: new Date("2026-10-06T17:40:00.000Z") };
   for (const messageId of ["limit", undefined]) {
     const closing: AgentTimelineItem = { type: "assistant_message", text: notice, messageId };
@@ -273,7 +271,6 @@ test("ordinary failures and normal turns are not usage limits", () => {
 test("discussion of limits is not a limit stop", () => {
   const essay = `I added handling for when "you've hit your usage limit" appears. ${"Details. ".repeat(120)}`;
   assert.equal(detectLimitStop(latestPromptEvidence(completed, [prompt, { type: "assistant_message", text: essay }]), observedAt), null);
-  // A notice quoted earlier in the turn is not the turn's closing output.
   assert.equal(
     detectLimitStop(
       latestPromptEvidence(completed, [
@@ -286,7 +283,6 @@ test("discussion of limits is not a limit stop", () => {
     ),
     null,
   );
-  // Only the latest turn counts.
   assert.equal(
     detectLimitStop(
       latestPromptEvidence(completed, [
@@ -333,8 +329,6 @@ test("one notice read as a provider's structured error and as a notice in the tu
     if (next <= observedAt) next.setDate(next.getDate() + 1);
     return next;
   };
-  // A structured error is long and diagnostic, so its time must be unambiguous. A short notice
-  // gives one time by a fixed order of forms and is not checked for agreement.
   const cases: Array<[notice: string, structured: Date | null, inTurn: Date | null]> = [
     ["Try again in 2 hours 13 minutes", iso("05:13:00"), iso("05:13:00")],
     ["Try again in 6h53m44s", iso("09:53:44"), iso("09:53:44")],

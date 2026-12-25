@@ -29,7 +29,6 @@ type SendEnd =
   | { kind: "sent"; title: string | null; trigger?: "manual" }
   | { kind: "failed"; title: string | null; trigger?: "manual"; cause: unknown };
 
-/** Every stored change to a reservation: matching, writing, logging and history belong here. */
 export interface StoredReservations {
   list(): Promise<ResumeJob[]>;
   plan(planned: PlannedStop, kind: "limit" | "overload", origin: Origin, guard: AtWrite, title: string | null): Promise<ResumeJob | null>;
@@ -59,17 +58,12 @@ export function createStoredReservations(deps: {
     console.log(`[usage-auto-resume] ${message}`);
   }
 
-  /**
-   * Adds how a reservation ended to the history, described by that row; a failed write is logged
-   * and never stops a resume.
-   */
   async function record(row: Pick<ResumeJob, "agentId" | "provider" | "kind">, outcome: Outcome): Promise<void> {
     const { agentId, provider, kind } = row;
     await history.append({ agentId, provider, ...(kind ? { kind } : {}), outcome: outcome.outcome, reason: outcome.reason, title: outcome.title ?? null, trigger: outcome.trigger })
       .catch((error) => console.error("[usage-auto-resume] could not record history", String(error)));
   }
 
-  /** Runs one decision in a single store write and resolves with its result after the write. */
   async function transact<T>(
     agentId: string,
     decide: (current: ResumeJob | null) => { next: ResumeJob | null | undefined; result: T },
@@ -99,7 +93,6 @@ export function createStoredReservations(deps: {
       const stop: Stop = { ...planned, plan: schedule };
       const next = kind === "overload" ? replanOverload(current, stop, random) : replan(current, stop);
       if (!next) return { next: undefined, result: { ended: null, written: null } };
-      // A plan only ends the row it found.
       const ended = next.end && current ? { row: current, outcome: next.end } : null;
       if (ended) log(`${ended.outcome.outcome} ${stop.agentId}: ${ended.outcome.detail}`);
       const job = next.write;
@@ -107,17 +100,12 @@ export function createStoredReservations(deps: {
       log(`scheduled ${stop.agentId} (${stop.provider}) for ${job.dueAt}; ${job.kind === "overload" ? `overload retry ${job.overloadStep} of 3` : stop.plan.kind === "retry" ? `retry ${job.retries} of ${RETRY_DELAYS_MS.length}` : `reset ${job.resetAt ?? "unknown"}`}`);
       return { next: job, result: { ended, written: job } };
     });
-    // Recorded outside the update so the job file is never held waiting on the history file.
+    // The history must be written after `transact`, not inside it: every other change of a reservation would otherwise
+    // wait for the history file.
     if (outcome.ended) await record(outcome.ended.row, { ...outcome.ended.outcome, title });
     return outcome.written;
   }
 
-  /**
-   * Applies a stored reservation change when it matches the current row, then logs and records why.
-   * A removal reports its outcome; a quietly cleared sent record is not recorded. A continue still
-   * being sent keeps its claim. Returns whether a matching job was removed; one that changed
-   * meanwhile is left alone, or only cleared, and nothing is recorded.
-   */
   async function retire(
     agentId: string,
     request: Exclude<Retire, { kind: "turnSent" }>,
@@ -136,7 +124,6 @@ export function createStoredReservations(deps: {
     return true;
   }
 
-  /** Clears a finished turn's or an archive's sent record quietly. */
   async function clearFinished(agentId: string, seen: ResumeJob | null): Promise<void> {
     await transact(agentId, (current) => ({
       next: retirement(current, { kind: "turnSent", seen }) === "cleared" ? null : undefined,
@@ -144,18 +131,12 @@ export function createStoredReservations(deps: {
     }));
   }
 
-  /** Each agent's latest opened route until its save succeeds. A route whose session is no longer current changes nothing. */
   const unsavedRoutes = new Map<string, (row: ResumeJob) => ResumeJob | undefined>();
   async function saveRoute(agentId: string, route: (row: ResumeJob) => ResumeJob | undefined): Promise<void> {
     await transact(agentId, (row) => ({ next: row ? route(row) : undefined, result: undefined }));
     if (unsavedRoutes.get(agentId) === route) unsavedRoutes.delete(agentId);
   }
 
-  /**
-   * Saves the route of an agent's newly opened session with its reservation, in any state, while
-   * that session is current. One that could not be saved is kept for `rerouteAgain` and for a claim
-   * given back before it.
-   */
   async function reroute(agentId: string, provider: string, opening: LaunchContext, current: AtWrite): Promise<void> {
     const route = (row: ResumeJob) => current() ? rerouted(row, provider, opening) : undefined;
     unsavedRoutes.set(agentId, route);
@@ -163,21 +144,17 @@ export function createStoredReservations(deps: {
   }
 
   let reroutingAgain = false;
-  /** Tries once more, never rejecting, to save the routes that failed to be; the first failure was reported. */
   async function rerouteAgain(): Promise<void> {
     if (reroutingAgain) return;
     reroutingAgain = true;
     try {
       for (const [agentId, route] of [...unsavedRoutes]) await saveRoute(agentId, route);
     } catch {
-      // They share one file, so the rest would fail too; the next call tries them all.
+      // All reservations are in one file, so when one save fails the others will most likely fail too. The routes that
+      // are still unsaved stay queued for the next call.
     } finally { reroutingAgain = false; }
   }
 
-  /**
-   * Saves what a held check newly verified while the row is unchanged, keeping its time and
-   * switch. Stale when the session was invalidated while the write was queued.
-   */
   async function verifyHeld(checked: ResumeJob, facts: Remember, current: AtWrite): Promise<"kept" | "stale"> {
     if (!current()) return "stale";
     if (!verified(checked, facts)) return "kept";
@@ -191,10 +168,6 @@ export function createStoredReservations(deps: {
     return "kept";
   }
 
-  /**
-   * A used-up window, or a stated reset still ahead, moves a due job to when it renews; unverified
-   * auth or usage moves it to the next check. Stale when the observed session was invalidated.
-   */
   async function postpone(checked: ResumeJob, hold: Hold, current: AtWrite): Promise<"postponed" | "stale"> {
     if (!current()) return "stale";
     return transact<"postponed" | "stale">(checked.agentId, (row) => {
@@ -207,10 +180,8 @@ export function createStoredReservations(deps: {
   }
 
   /**
-   * Claims a checked row for one send, or reports why it lost: a row being sent answers `sending`,
-   * any other row `changed`. The note comes from the claimed row rather than the checked snapshot:
-   * one saved while the agent was being checked must go with it, and `isSameJob` ignores notes so
-   * that saving one never fails a claim.
+   * The note must come from the stored row, not from `checked`: a note saved while the agent was being checked would
+   * otherwise not be sent.
    */
   async function claim(
     checked: ResumeJob,
@@ -227,13 +198,6 @@ export function createStoredReservations(deps: {
     });
   }
 
-  /**
-   * Finishes a claim only while the stored row is still its send: `restore` returns the exact
-   * prior row but for the route of a session really opened since, saved or not, `failed` removes
-   * it, and `sent` marks it sent; any other row is left alone. The sent record stays until the
-   * agent's next turn ends, which clears it without a report, and the note went with the continue.
-   * A sent or failed attempt still logs and records its own result.
-   */
   async function finish(ticket: ClaimTicket, end: SendEnd): Promise<void> {
     const action: "restore" | "failed" | "sent" =
       end.kind === "restore" ? "restore" : end.kind === "failed" ? "failed" : "sent";
@@ -252,7 +216,6 @@ export function createStoredReservations(deps: {
     }
   }
 
-  /** Turns one pending job on or off, for the reservation and time the screen showed. */
   async function setEnabled(agentId: string, pin: FullPin, enabled: boolean): Promise<boolean> {
     return transact<boolean>(agentId, (current) => {
       if (pinned(current, pin) !== "pending") return { next: undefined, result: false };
@@ -261,10 +224,6 @@ export function createStoredReservations(deps: {
     });
   }
 
-  /**
-   * Turns the jobs the screen showed on or off and counts the ones that flipped. Jobs scheduled
-   * after the screen loaded are not in `jobs`, and one being sent is no longer pending.
-   */
   async function setAllEnabled(enabled: boolean, jobs: readonly NamedPin[]): Promise<number> {
     let changed = 0;
     for (const { agentId, ...pin } of jobs) {
@@ -278,11 +237,6 @@ export function createStoredReservations(deps: {
     return changed;
   }
 
-  /**
-   * Saves or, when blank, removes the note sent with one pending job's continue. Its time and
-   * switch stay as they are. The note is for the reservation, not its time, so the pin is the
-   * reservation alone: one moved since the screen showed it still takes it. The log never has the text.
-   */
   async function setNote(agentId: string, pin: Pick<Pin, "id">, note: string): Promise<SetNoteResult> {
     const text = note.trim();
     return transact<SetNoteResult>(agentId, (current) => {
@@ -293,10 +247,6 @@ export function createStoredReservations(deps: {
     });
   }
 
-  /**
-   * Moves one pending job to `dueAt` and turns it on, like changing an alarm's time, for the
-   * reservation and time the screen showed.
-   */
   async function reschedule(agentId: string, pin: FullPin, dueAt: string): Promise<RescheduleResult> {
     const at = now();
     const target = new Date(dueAt);

@@ -4,8 +4,6 @@ import { agentGate, turnAction, type TurnEvent } from "./decisions";
 import type { PaseoAgent } from "../paseo/paseo-types";
 import type { ResumeJob } from "./reservation-row";
 
-// One case per cell of the table in docs/behavior.md.
-
 const BASELINE = "2026-10-06T02:00:00.000Z";
 const LATER = "2026-10-06T03:00:00.000Z";
 
@@ -18,7 +16,6 @@ const agent = (fields: Partial<PaseoAgent> = {}) => ({
   attentionReason: null, archivedAt: null, activeTurn: null, ...fields,
 }) as PaseoAgent;
 const reason = (action: { cancel?: { reason: string } }) => action.cancel?.reason ?? null;
-/** The gate's cancel reason, or its wait/skip/go-on result. */
 const gate = (row: ResumeJob, snapshot: PaseoAgent | null, mode: "auto" | "manual" = "auto") => {
   const result = agentGate(row, snapshot, mode, "codex");
   return result && typeof result === "object" ? result.reason : result;

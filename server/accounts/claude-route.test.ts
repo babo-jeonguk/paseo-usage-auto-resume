@@ -6,8 +6,6 @@ import { test, type TestContext } from "node:test";
 import { claudeBaseUrl } from "./claude-route";
 import { managedSettings } from "./test-home";
 
-// Which gateway a Claude session's requests go to.
-
 const A = "https://a.example", B = "https://b.example";
 
 async function claudeFiles(t: TestContext) {
@@ -22,9 +20,7 @@ async function claudeFiles(t: TestContext) {
     user: (env: Record<string, string>) => put(join(home, "settings.json"), env),
     project: (env: Record<string, string>) => put(join(cwd, ".claude", "settings.json"), env),
     local: (env: Record<string, string>) => put(join(cwd, ".claude", "settings.local.json"), env),
-    /** The user file as these exact bytes. */
     bytes: (contents: string | Buffer) => writeFile(join(home, "settings.json"), contents),
-    /** A user file that is there but cannot be read. */
     unreadable: async () => { await rm(join(home, "settings.json"), { force: true }); await mkdir(join(home, "settings.json")); },
   };
 }
@@ -55,8 +51,6 @@ test("outside any project only the user's own settings file counts", async (t) =
   assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A })), B);
 });
 
-// It also proves that the path read here is the one `test-home` knows for the platform it runs on: any
-// other would leave the tests to the machine's own file, or be another platform's, and miss the URL.
 test("an administrator's settings file outranks every other one, in a project or outside", async (t) => {
   const files = await claudeFiles(t);
   t.after(() => rm(managedSettings, { force: true }));
@@ -66,8 +60,8 @@ test("an administrator's settings file outranks every other one, in a project or
   for (const cwd of [files.cwd, undefined]) assert.equal(await claudeBaseUrl(files.env(), cwd), A);
 });
 
-// Observed with Claude Code 2.1.354 against two local servers: a byte order mark is accepted, and a
-// file it cannot parse is passed over as a whole, so requests go to the environment's URL.
+// Observed with Claude Code 2.1.354 against two local servers: a byte order mark is accepted, and a file it cannot
+// parse is passed over as a whole.
 test("a settings file counts exactly when Claude itself can parse it", async (t) => {
   const files = await claudeFiles(t);
   const named = JSON.stringify({ env: { ANTHROPIC_BASE_URL: B } });

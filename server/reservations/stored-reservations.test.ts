@@ -26,7 +26,6 @@ const stop = (fields: Partial<Stop> = {}): Stop => ({
 });
 const fullPin = ({ id, dueAt }: ResumeJob) => ({ id, dueAt });
 
-/** Real files, with every write and history entry logged in the order they were made. */
 async function fixture(t: TestContext, seed?: ResumeJob, options: { append?: (record: HistoryRecord) => Promise<void> } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "usage-auto-resume-rows-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -90,7 +89,7 @@ test("a slow history write does not hold the reservations, and a failed one is o
   const f = await fixture(t, job(), { append: () => held });
   let finished = false;
   const done = f.rows.retire("a1", { kind: "archived" }, NEW_MESSAGE).then((result) => { finished = true; return result; });
-  while (await f.row()) { /* the removal is written first */ }
+  while (await f.row()) { }
   await f.put(job({ id: "B" }));
   assert.equal(finished, false);
   release();
@@ -107,7 +106,6 @@ test("a plan is stored before the reservation it ends is recorded", async (t) =>
   assert.equal(planned?.id, "S");
   assert.deepEqual(present(await f.row()), present(planned));
   assert.deepEqual(f.order, ["jobs", "history"]);
-  // The result describes the row that ended, not the stop that replaced it.
   assert.deepEqual(await f.results(), [{ agentId: "a1", provider: "claude", outcome: "canceled", reason: "provider_changed", title: "Fix CI" }]);
 });
 
@@ -124,7 +122,6 @@ test("a plan that changes nothing, waits, lost its turn or lost its session writ
   const first = (await f.row())!;
   f.order.length = 0;
   const seen = { row: first, initialMarker: T1 };
-  // The same stop again, a pending overload, a missed stop behind a pending row, another turn's row, a replaced session.
   assert.equal(await f.rows.plan(stop(), "limit", { kind: "turn", seen }, yes, null), null);
   assert.equal(await f.rows.plan(stop(), "overload", { kind: "turn", seen }, yes, null), null);
   assert.equal(await f.rows.plan(stop({ baseline: T2 }), "limit", { kind: "scan" }, yes, null), null);
@@ -148,11 +145,9 @@ test("a held check saves only what it newly verified, and says when its session 
   assert.deepEqual(f.order, []);
   assert.equal(await f.rows.verifyHeld(job(), { identity: "me" }, no), "stale");
   assert.deepEqual(f.order, []);
-  // The answer stands when the session changes only once the write is made.
   let calls = 0;
   assert.equal(await f.rows.verifyHeld(job(), { identity: "me" }, () => ++calls <= 2), "kept");
   assert.deepEqual(present(await f.row()), present(job({ note: "go on", identity: "me" })));
-  // A row that moved keeps its own account, and the answer still stands.
   await f.put(job({ dueAt: LATER }));
   assert.equal(await f.rows.verifyHeld(job(), { identity: "me" }, yes), "kept");
   assert.equal((await f.row())!.identity, undefined);

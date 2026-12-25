@@ -1,7 +1,3 @@
-/**
- * Announces new Paseo releases as issues on this repository: see `paseo-release.ts` for which ones.
- * `--dry-run` reads npm and the issues but only prints what it would post.
- */
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import {

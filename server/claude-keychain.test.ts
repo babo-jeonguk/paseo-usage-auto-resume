@@ -22,7 +22,6 @@ const authEnv = Object.fromEntries(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
 const api = { config: { get: async () => ({ config: { providers: { claude: { env: authEnv } } } }) },
   workspaces: { ref: () => ({ refresh: async () => null }) } } as unknown as RawPaseo;
 const paseo = createPaseoBinder()(api);
-/** An agent timeline whose latest turn ended with `notice`. */
 const timelineOf = (notice: string) => ({ refetch: async () => ({ error: null, entries: [{ item: { type: "assistant_message", text: notice }, seqStart: 0 }] }) });
 const agent = { id: "fixture-agent", provider: "claude", cwd: nowhere, model: "claude-opus-4-6" } as PaseoAgent;
 
@@ -69,7 +68,6 @@ for (const plan of ["pro", "max", "team"]) for (const window of ["five", "week"]
     const env = { ...authEnv, USER: "fixture-user", CLAUDE_CONFIG_DIR: home, CLAUDE_SECURESTORAGE_CONFIG_DIR: home };
     const service = `Claude Code-credentials-${createHash("sha256").update(home.normalize("NFC")).digest("hex").slice(0, 8)}`;
     const keychainRecord = JSON.stringify({ claudeAiOauth: { accessToken: "keychain-fixture-token", expiresAt: reset + 86_400_000 } });
-    // A stale fallback file must not shadow the valid selected Keychain record.
     await writeFile(join(home, ".credentials.json"), '{"claudeAiOauth":{"accessToken":"stale-file","expiresAt":1}}');
     let ready = false, reads = 0;
     const read = createSubscriptionReader({

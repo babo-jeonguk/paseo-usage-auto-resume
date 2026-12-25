@@ -4,26 +4,21 @@ import { isExhausted, type QuotaWindow, type SubscriptionCheck } from "./quota";
 import { throwIfConnectionClosed } from "../paseo/connection";
 import { record, timedRead } from "./usage-read";
 
-/** One native check, resolved from an account request and the configuration read for it. */
 export type NativeRequest = Pick<AccountRequest, "at" | "gatewayContext"> & {
   binary: string;
   options: { cwd: string; env: NodeJS.ProcessEnv };
   model: string | undefined;
   mode: CheckMode;
-  /** Gateway base URLs the user trusts for this agent's provider. */
   trusted: readonly string[];
-  /** What the agent's session opened on, as its launch recorded it. */
   openedRoute?: string;
-  /** Which route the session runs on is unknown, so only a new session can prove one. */
   uncertain?: boolean;
-  /** Fingerprint of the base URL a Claude session brought itself, which `env` may only mark as present. */
   ownUrl?: string;
 };
 export type NativeCheck = (request: NativeRequest) => Promise<SubscriptionCheck>;
 
 export const string = (value: unknown): string | undefined => typeof value === "string" && value ? value : undefined;
 export const identityOf = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
-/** A reset instant as normalized ISO; a number is seconds since the epoch. */
+/** For Claude, Codex and codex-lb: a reset time given as a number is in seconds since the epoch, not milliseconds. */
 export const resetIso = (value: unknown): string | null => {
   const time = typeof value === "number" ? value * 1000 : typeof value === "string" ? Date.parse(value) : NaN;
   return Number.isFinite(time) ? new Date(time).toISOString() : null;
@@ -31,7 +26,6 @@ export const resetIso = (value: unknown): string | null => {
 
 export const apiCheck = (): SubscriptionCheck => ({ auth: "api", status: "unknown" });
 
-/** A verified binding keeps its identity through a failed usage read; a closed connection still stops the caller. */
 export async function afterBinding(identity: string, mode: CheckMode, readUsage: () => Promise<SubscriptionCheck>): Promise<SubscriptionCheck> {
   if (mode === "identity") return { auth: "subscription", status: "unknown", identity };
   try {
@@ -48,7 +42,6 @@ export function rolling(windows: QuotaWindow[], identity: string): SubscriptionC
 }
 
 export function nativeHttp(fetchApi: typeof fetch) {
-  /** A status and body, for an endpoint whose refusal carries meaning. */
   const answer = (url: string, headers: Record<string, string>) =>
     timedRead(fetchApi, url, headers, async (response) => ({
       ok: response.ok, status: response.status, body: await response.json().catch(() => undefined),

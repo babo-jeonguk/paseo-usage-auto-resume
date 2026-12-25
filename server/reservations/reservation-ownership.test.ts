@@ -4,12 +4,8 @@ import { claimEligible, finishClaim, retirement, scanWaits, turnOwns, type Retir
 import type { ResumeJob } from "./reservation-row";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings } from "../../shared/settings";
 
-// Which stored reservation a change may act on. Each kind of change has its own rule: a turn event
-// acts on the row it saw, a due-time attempt on the row it checked, a sweep on whatever matches,
-// a send on its own claim.
-
 const T1 = "2026-10-06T01:00:00.000Z";
-const T1_TEXT = "2026-10-06T01:00:00Z"; // the same instant, written differently
+const T1_TEXT = "2026-10-06T01:00:00Z";
 const T2 = "2026-10-06T02:00:00.000Z";
 const T0 = "2026-10-06T00:00:00.000Z";
 
@@ -116,7 +112,6 @@ test("recovery drops the send it found, not one that replaced it since", () => {
   assert.equal(of(job({ state: "sending", claimId: "c1", id: "B" }), found), "kept");
   assert.equal(of(job(), found), "kept");
   assert.equal(of(job({ state: "sent" }), found), "kept");
-  // A row an older version claimed has no claim ID, which matches only another without one.
   const legacy = { kind: "interrupted", id: "A", claimId: undefined } as const;
   assert.equal(of(job({ state: "sending" }), legacy), "removed");
   assert.equal(of(job({ state: "sending", claimId: "c2" }), legacy), "kept");

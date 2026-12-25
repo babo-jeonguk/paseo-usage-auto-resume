@@ -19,9 +19,6 @@ import { routeFingerprint } from "../session/session-launch";
 import { createStoredReservations } from "./stored-reservations";
 import { scriptedPaseo, unreadable, type PaseoScript } from "../paseo/test-paseo";
 
-// One delivery attempt, for the tick and Resume now: what it reads and in which order, where it
-// stops, and what it leaves behind.
-
 const AT = new Date("2026-10-06T03:00:00.000Z");
 const BASE = "2026-10-06T01:00:00.000Z", STOPPED = "2026-10-06T01:30:00.000Z", NEWER = "2026-10-06T02:00:00.000Z";
 const SOON = "2026-10-06T04:00:00.000Z", LATER = "2026-10-06T05:00:00.000Z";
@@ -45,7 +42,6 @@ type Step<T> = T | (() => T | Promise<T>);
 interface World {
   provider?: Step<ProviderSettings | null>;
   resume?: Step<ResumeSettings | null>;
-  /** One entry per agent read; the last one repeats. */
   agents?: PaseoScript["agent"];
   background?: Step<boolean>;
   usage?: Step<SubscriptionCheck>;
@@ -114,7 +110,6 @@ test("an attempt reads everything once, checks what can change again after usage
     assert.deepEqual(await overload.results(), [mode === "manual" ? "continued (manual)" : "continued"]);
     assert.equal((await overload.row())!.state, "sent");
   }
-  // A usage limit does not read Labs, background resumption skips the workspace, and an older row has no stop time.
   const limit = await world(t, job({ stoppedAt: undefined }));
   assert.deepEqual(await limit.attempt("auto"), { result: "sent" });
   assert.deepEqual(limit.trace, ["provider", "cli", "agent", "usage", "agent", "provider", ...CLAIM]);
@@ -176,10 +171,8 @@ test("API billing outranks a changed account, which outranks usage; a continue i
   const cases: Array<[mode: "auto" | "manual", row: Partial<ResumeJob>, usage: SubscriptionCheck, result: object, after: Partial<ResumeJob> | null]> = [
     ["auto", { identity: "A" }, check({ auth: "api", identity: "B" }), { result: "canceled", reason: "api_route" }, null],
     ["manual", { identity: "A" }, { ...usedUp, identity: "B" }, { result: "canceled", reason: "account_changed" }, null],
-    // A pinned account the check cannot confirm does not authorize a ready continue.
     ["manual", { identity: "A" }, check(), { result: "unverified", waiting: "usage" }, {}],
     ["auto", { identity: "A" }, check(), { result: "postponed" }, { waiting: "usage", dueAt: "2026-10-06T03:15:00.000Z" }],
-    // Resume now reports the hold and keeps the time; the tick moves it to the renewal.
     ["manual", { enabled: false }, usedUp, { result: "used_up", until: LATER }, {}],
     ["manual", {}, check({ status: "limited" }), { result: "used_up", until: null }, {}],
     ["manual", {}, check({ auth: "unknown", status: "unknown" }), { result: "unverified", waiting: "auth" }, {}],
@@ -194,7 +187,6 @@ test("API billing outranks a changed account, which outranks usage; a continue i
     assert.ok(!w.trace.includes("tail") && !w.trace.includes("send"), name);
     assert.deepEqual(plain(await w.row()), after && plain(job({ ...fields, ...after })), name);
   }
-  // Resume now ignores a reset only the notice stated.
   const stated = await world(t, job({ resetAt: SOON }));
   assert.deepEqual(await stated.attempt("manual"), { result: "sent" });
 });
@@ -338,9 +330,7 @@ test("an unreadable agent and a closed connection reach the caller as they are, 
 });
 
 const trustedGateways: TrustedGateways = { codex: { cli: "codex", urls: ["https://gateway.example"] } };
-/** A gateway check whose session proves the route it would take. */
 const gateway = (route: string, fields: Partial<SubscriptionCheck> = {}) => check({ identity: route, gateway: route, ...fields });
-/** The route a continue would take now, which the session does not prove. */
 const unproven = (route: string): SubscriptionCheck => ({ auth: "unknown", status: "unknown", gateway: route });
 
 test("a trusted gateway's route is checked again just before the claim", async (t) => {

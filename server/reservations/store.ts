@@ -10,7 +10,6 @@ export function defaultStorePath(): string {
   return join(home, "plugin-data", "usage-auto-resume", "jobs.json");
 }
 
-/** One job per agent, persisted so a daemon or plugin restart keeps the schedule. */
 export function createJobStore(path = defaultStorePath(), onChange?: () => void) {
   const file = createRowFile<ResumeJob>({
     path,
@@ -23,10 +22,6 @@ export function createJobStore(path = defaultStorePath(), onChange?: () => void)
   return {
     conflicts: createConflictStore(join(dirname(path), "route-conflicts.json")),
     list: () => file.list(),
-    /**
-     * Applies `change` to the agent's job: a job replaces it, null removes it, undefined keeps it.
-     * A job without an id is a new reservation and gets one.
-     */
     update: (agentId: string, change: (current: ResumeJob | null) => StoredJob | null | undefined) =>
       file.edit((jobs) => {
         const index = jobs.findIndex((job) => job.agentId === agentId);
@@ -41,5 +36,4 @@ export function createJobStore(path = defaultStorePath(), onChange?: () => void)
 }
 
 type StoreFiles = ReturnType<typeof createJobStore>;
-/** Without `conflicts`, a restart forgets a route conflict no reservation saved. */
 export type JobStore = Omit<StoreFiles, "conflicts"> & Partial<Pick<StoreFiles, "conflicts">>;

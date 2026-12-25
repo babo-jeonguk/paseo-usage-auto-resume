@@ -3,7 +3,10 @@ import { outlined } from "../common/button-styles";
 import type { SaveFailure } from "./save-failure";
 import { bodyText, dangerText, type Colors } from "../common/text-styles";
 
-/** Not a live region: the toast already announces it. */
+/**
+ * The note must not be a live region: the toast already announces the same failure, and a screen reader would read it
+ * twice.
+ */
 export function SaveFailureNote({ failure, onReload, saving, colors }: { failure: SaveFailure | null; onReload(): Promise<void>; saving: boolean; colors: Colors }) {
   if (!failure) return null;
   return (

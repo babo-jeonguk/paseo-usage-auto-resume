@@ -20,7 +20,6 @@ test("every provider has a captured final result", () => {
 
 test("real CLI final results match only their provider, including Claude's completed notice", () => {
   for (const f of fixtures) {
-    // Limit detection runs first, so it must leave every captured overload alone.
     const turn = latestPromptEvidence(f.outcome, f.timeline);
     assert.equal(detectLimitStop(turn, new Date()), null, `${f.source} as a limit`);
     for (const source of sources) assert.equal(detectOverloadStop(turn, source), source === f.source, `${f.source} as ${source}`);

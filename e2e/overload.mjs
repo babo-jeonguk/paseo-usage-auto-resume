@@ -1,4 +1,4 @@
-// --overload 1: real CLI final-error capture and Labs lifecycle against fake model APIs.
+// Runs with --overload 1.
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';

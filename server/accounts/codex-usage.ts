@@ -25,10 +25,6 @@ function jwt(value: unknown): Record<string, unknown> {
   catch { return {}; }
 }
 
-/**
- * Credits, spending controls and the reached-limit type only say whether usage could run past a
- * window. The exact model's availability, else the 5-hour and weekly windows, decide.
- */
 function codexUsage(usage: Record<string, unknown>, identity: string, model: string): SubscriptionCheck {
   const specific = record(record(usage.model_usage)[model]);
   if (specific.available === true) return { auth: "subscription", status: "ready", identity, windows: [] };
@@ -43,12 +39,6 @@ function codexUsage(usage: Record<string, unknown>, identity: string, model: str
   return rolling(windows, identity);
 }
 
-/**
- * An access token's quota as Codex's app-server reads it. The backend's own usage permission
- * decides when given; otherwise the stopped model's bucket, else the `codex` bucket, decides as
- * rolling windows do. The workspace and user name the seat; the token does not, so rotating it
- * keeps the reservation.
- */
 function codexRateLimits(response: unknown, accountRead: Record<string, unknown>, model: string): SubscriptionCheck {
   const limits = record(response);
   const accountId = string(limits.accountId), userId = string(accountRead.userId);
@@ -63,12 +53,12 @@ function codexRateLimits(response: unknown, accountRead: Record<string, unknown>
   const specific = Object.values(record(limits.rateLimitsByLimitId)).map(record).find((entry) => entry.normalModelSlug === model);
   const windows = specific ? windowsOf(specific) : shared;
   if (limits.ordinaryUsageAllowed === true) return { auth: "subscription", status: "ready", identity, windows };
-  // The refusal does not say which bucket is used up, so either one's renewal counts.
+  // When Codex refuses ordinary usage, it does not say whether the model's own limit or the shared one is used up, so
+  // the windows of both must be returned.
   if (limits.ordinaryUsageAllowed === false) return { auth: "subscription", status: "limited", identity, windows: specific ? [...windows, ...shared] : windows };
   return rolling(windows, identity);
 }
 
-/** The trusted URL a configured base URL exactly matches once normalized. */
 function trustedMatch(trusted: readonly string[], raw: string | undefined): string | undefined {
   const url = raw ? normalizeGatewayUrl(raw) : null;
   return url === null ? undefined : trusted.find((entry) => entry === url);
@@ -81,19 +71,22 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
   const checkCodex: NativeCheck = async (request) => {
     const { binary, options, model, mode, trusted, openedRoute, uncertain } = request;
     const env = options.env;
-    // Codex's app-server reports the credential it uses; only the base URL is invisible to it.
+    // Codex sends requests to `OPENAI_BASE_URL` when it is set, but its app-server does not report the variable, so the
+    // variable must be checked before the reported login.
     if (env.OPENAI_BASE_URL) return apiCheck();
     if (env.CODEX_ACCESS_TOKEN === PLACEHOLDER) return unknownCheck();
     const snapshot = await codex(binary, [], options);
     const route = codexRoute(record(record(snapshot.config).config));
-    // A base URL for the built-in provider is excluded like OPENAI_BASE_URL, trusted or not.
     if (route.kind === "builtin" && route.baseUrl) return apiCheck();
     const gateway = trustedMatch(trusted, route.baseUrl);
     if (gateway && route.kind === "custom") {
       if (!model) return { ...unknownCheck(), gateway: null };
       const identity = trustedGatewayIdentity("codex", gateway, model, route.name);
-      // A launch without a route, such as one saved before it was read, leaves the stop's own reading to decide.
+      // A missing `openedRoute` must count as agreement: a launch saved before routes were recorded has none, and its
+      // reservation could otherwise not be verified.
       const { check, readsUsage } = gatewayCheck(identity, !openedRoute || openedRoute === route.opening, request);
+      // Nothing may be awaited between `gatewayCheck` and the usage request: trust removed meanwhile would not be seen,
+      // and the gateway's key would be sent to a gateway that is no longer trusted.
       if (!readsUsage) return check;
       const usageUrl = codexLbUsageUrl(gateway);
       const key = route.envKey ? string(env[route.envKey]) : undefined;
@@ -102,12 +95,15 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
           const usage = codexLbUsage(await json(usageUrl, { Authorization: `Bearer ${key}`, Accept: "application/json" }), identity, model);
           if (usage.windows?.length) return { ...usage, gateway: identity };
         } catch {
-          // A gateway without readable usage still follows its limit notice below.
+          // A usage read that fails must not fail the check: the reservation can still follow the gateway's limit
+          // notice.
         }
       }
       return check;
     }
-    // A base URL Codex names decides on its own, so removing its trust ends the route whatever login is reported.
+    // A base URL that is not trusted must count as API billing whatever login Codex reports. Without a reported login
+    // the check would otherwise end as unknown, and a reservation whose gateway is no longer trusted could wait instead
+    // of being canceled.
     if (route.baseUrl) return apiCheck();
     const method = record(snapshot.authStatus).authMethod;
     if (method === "apikey") return apiCheck();
@@ -115,22 +111,22 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
     const accountRead = record(snapshot.account), account = record(accountRead.account);
     if (account.type !== "chatgpt") return account.type ? apiCheck() : unknownCheck();
     if (route.kind === "custom" || route.excludesLogin) return apiCheck();
-    // The login configured now is not what a session opened on a gateway runs on, and may not be when that is unknown.
+    // A session opened on a gateway does not run on the login configured now, and one whose route is uncertain may not
+    // either, so that login must not verify the reservation.
     if (gatewayRoute(openedRoute)) return { ...unknownCheck(), gateway: model ? trustedGatewayIdentity("codex", null, model) : null };
     if (uncertain) return unknownCheck();
     if (method !== "chatgpt") {
-      // An access token's quota is read by Codex itself, which attaches the credential.
       if (!account.planType || !model) return unknownCheck();
       return codexRateLimits(snapshot.rateLimits, accountRead, model);
     }
-    // The home Codex reports is the one it read; older versions leave it to the same defaults.
     const home = string(snapshot.home) ?? (env.CODEX_HOME || join(cliHome(env), ".codex"));
     const auth = record(await readJson(join(home, "auth.json")));
     if (auth.auth_mode !== "chatgpt") return unknownCheck();
     const tokens = record(auth.tokens);
     const token = string(tokens.access_token), accountId = string(tokens.account_id);
     if (!token || !accountId || !model) return unknownCheck();
-    // account/read must describe the same saved login used for this read-only fetch.
+    // When both name an email, the login in `auth.json` must be the one `account/read` described: the user may have
+    // signed in to another account in between, and that account's usage would decide.
     const claims = jwt(record(tokens).id_token);
     if (string(claims.email) && string(account.email) && claims.email !== account.email) return unknownCheck();
     const identity = identityOf("codex", accountId, model);
