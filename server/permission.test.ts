@@ -7,9 +7,8 @@ import { codexRoute } from "./accounts/codex-route";
 import { fingerprint } from "./session/session-launch";
 import { ended, failed, NOW, world } from "./test-flows";
 
-// What lets the plugin ask a trusted gateway for its usage, plan on it and send a continue, and what
-// takes that away. Every loss meets every place that needs the permission, while the work there is
-// under way, and is judged by what comes of it: what was asked and sent, and the row that is left.
+// What lets the plugin ask a trusted gateway for its usage, plan on it and send, and what takes that away. Every loss
+// meets every place that needs the permission, while the work there is under way.
 
 const NO_RESET = "You've hit your usage limit.", LIMIT = "You've hit your usage limit. Try again in 2 hours.";
 const URL = "http://codex-lb:2455/backend-api/codex", USAGE = "usage http://codex-lb:2455/v1/usage";
@@ -35,12 +34,10 @@ async function onGateway(t: TestContext, opened = true) {
     { agentId: "a1", provider: "work", purpose: "interactive", cwd: "/repo", env: ENV, ...(reason ? { reason } : {}) }, w.host());
   if (opened) await open();
   const stop = (message = NO_RESET) => w.resumer.onTurnEnded(ended("a1", "work", failed(message)), w.host());
-  /** Forgets what was asked so far. */
   const begin = () => { w.clear(); w.asked.length = w.launched.length = reads = 0; };
   begin();
   return {
     ...w, open, stop, begin,
-    /** Plans the reservation and makes it due, with usage to go on. */
     async due(): Promise<ResumeJob> {
       await stop();
       const [planned] = await w.rows();
@@ -50,7 +47,6 @@ async function onGateway(t: TestContext, opened = true) {
       begin();
       return row;
     },
-    /** The settings as they are from now on, told as Paseo tells of a change. */
     change(settings: ProviderSettings | null) { w.now.settings = settings; w.resumer.providerSettingsChanged(settings); },
     count: (step: string) => w.trace.filter((entry) => entry.startsWith(step)).length,
   };
@@ -60,7 +56,6 @@ const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 
 /** How Resume now answers and what is left of the reservation, once a delivery could not go on. */
 const LEFT = {
-  /** Exactly as it was. */
   kept: { answer: { result: "changed" }, row: "same", results: [] },
   unread: { answer: { result: "unavailable" }, row: "same", results: [] },
   /** Nothing is known of its usage: the tick looks again later. */
@@ -84,7 +79,6 @@ interface Loss {
   planning: { [P in keyof typeof PLANNING]: keyof typeof PLANNED };
   delivery: { [P in keyof typeof DELIVERY]: keyof typeof LEFT };
 }
-/** The same at every place, but for the ones named. */
 const planning = (left: keyof typeof PLANNED, but: Partial<Loss["planning"]> = {}): Loss["planning"] => ({ "the usage check": left, "the write": left, ...but });
 const delivery = (left: keyof typeof LEFT, but: Partial<Loss["delivery"]> = {}): Loss["delivery"] => ({
   "the usage check": left, "the last route check": left, "the claim": left, "the prompt": left, "the last settings read": left, ...but,
@@ -113,7 +107,6 @@ const LOSSES = {
 } satisfies Record<string, Loss>;
 const losses = Object.entries<Loss>(LOSSES);
 
-/** Runs `happens` during the step's nth coming, and says whether that came. */
 function during(w: Scene, [step, nth]: readonly [string, number], happens: () => unknown): () => boolean {
   let left = nth;
   w.now.during = (at) => (at === step && (left -= 1) === 0 ? happens() : undefined);

@@ -8,10 +8,8 @@ import type { ResumeJob } from "./reservations/reservation-row";
 import { ended, failed, PROMPTED, STOPPED, world } from "./test-flows";
 import { managedSettings } from "./accounts/test-home";
 
-// What a reservation holds of the route its session opened on and of the gateway its stop was bound
-// to. Reservations saved by earlier versions hold the same texts and are compared with them, so each
-// is written out as the version before this test saved it, never computed: a changed one would
-// cancel or strand every reservation waiting on a gateway.
+// Reservations saved by earlier versions hold these same texts and are compared with them, so each is written out as
+// saved, never computed: a changed one would cancel or strand every reservation waiting on a gateway.
 
 const A = "https://a.example/v1", OTHER = "https://b.example", LB = "https://lb.example/backend-api/codex";
 /** The base URLs' own names, one of them for every URL that can never be trusted, and for none. */
@@ -34,7 +32,6 @@ interface Opened {
   profile?: string;
   provider?: Env;
   session?: Env;
-  /** Claude's settings files, by whose they are. */
   files?: { user?: Env; project?: Env; managed?: Env };
   codex?: Record<string, unknown>;
 }

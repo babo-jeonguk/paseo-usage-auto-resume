@@ -22,15 +22,12 @@ export const PROMPTED = "2026-10-06T02:00:00.000Z", STOPPED = "2026-10-06T02:30:
 
 /** What stands around the core. A test may change any of it while a flow runs. */
 export interface World {
-  /** Agents by ID, in the order Paseo lists them. */
   agents: Record<string, Record<string, unknown>>;
   timelines: Record<string, AgentTimelineItem[]>;
-  /** Paseo's configuration of each provider. */
   providers: Record<string, Record<string, unknown>>;
   /** Null while they cannot be read. */
   settings: ProviderSettings | null;
   resume: ResumeSettings;
-  /** The configuration Codex reports for itself. */
   codexConfig: Record<string, unknown>;
   /** Whether Codex reports its status; Claude never does. */
   codexAnswers: boolean;

@@ -58,7 +58,6 @@ const savedCodexHome = process.env.CODEX_HOME;
 const jwt = (claims: Record<string, unknown>) =>
   ["header", Buffer.from(JSON.stringify(claims)).toString("base64url"), "signature"].join(".");
 
-/** Writes the files each CLI keeps its signed-in account in, as the agents' homes. */
 async function signIn(home: string, file: string, contents: unknown) {
   await mkdir(home, { recursive: true });
   await writeFile(join(home, file), JSON.stringify(contents));
@@ -96,42 +95,32 @@ interface FakeOptions {
   readSubscription?: SubscriptionReader;
   readCodexConfig?: Parameters<typeof createResumer>[0]["readCodexConfig"];
   timelines?: Record<string, AgentTimelineItem[]>;
-  /** How reading an agent's timeline fails: an error page, or a rejected request. */
   timelineFailure?: "page" | "throw";
   backgroundAgents?: string[];
-  /** Workspaces Paseo treats as background. */
   backgroundWorkspaces?: string[];
-  /** Every workspace read fails, so only the agent's own flag decides. */
   workspaceFailure?: boolean;
-  /** Runs while a workspace is being read, as a concurrent change would. */
   duringWorkspaceRead?: () => Promise<void>;
-  /** Runs while a timeline is being read, as a concurrent change would. */
   duringTimelineRead?: (agentId: string) => Promise<void>;
-  /** Runs while an agent snapshot is being refreshed, as a concurrent change would. */
   duringAgentRefresh?: (agentId: string) => Promise<void>;
   listError?: Error;
-  /** Thrown by an agent read, an agent send, a workspace read or a timeline read. Mutable after setup. */
+  /** Mutable after setup. */
   refreshError?: Error;
   sendError?: Error;
   workspaceError?: Error;
   timelineError?: Error;
   usage?: Array<{ providerId: string; displayName: string; status?: string; windows: Array<Record<string, unknown>> }>;
-  /** Runs while usage is being read, as a concurrent change would. */
   duringListUsage?: () => Promise<void>;
   claudeConfigDir?: string;
   claudeAliasEnv?: Record<string, string>;
   readSettings?: () => Promise<ProviderSettings | null>;
   readResumeSettings?: () => Promise<ResumeSettings | null>;
-  /** Paseo's provider snapshot, read on each call; without it the snapshot lists no providers. */
   providerSnapshot?: () => Array<{ provider: string; label?: string }>;
 }
 
-/** The account discovery shows for one provider. */
 async function signedInAs(raw: RawPaseo, provider: string): Promise<string | null> {
   return (await discoverProviders({ configuration: () => raw.config.get(), providers: async () => ({ entries: [{ provider }] }) }))[0]?.account ?? null;
 }
 
-/** Daemon stand-in: agent snapshots by ID, recorded sends, and no way to create agents. */
 function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOptions = {}) {
   const sent: Array<{ agentId: string; text: string }> = [];
   const sendOptions: unknown[] = [];
@@ -275,7 +264,6 @@ function turnEnded(
   };
 }
 
-/** Replaces the agents' send; `send` gets the original, to wait before it or not call it at all. */
 function overrideSend(raw: RawPaseo, send: (text: string, original: (text: string) => Promise<unknown>) => Promise<unknown>) {
   const originalRef = raw.agents.ref;
   raw.agents.ref = (id) => {
@@ -668,14 +656,12 @@ test("a turn the user did not start keeps the reservation, and a limit again kee
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   assert.deepEqual(await store.list(), before, "the same reset changes nothing");
 
-  // "Try again in 2 hours" read half an hour later: a new reset, still before the user's time.
   advance(30 * MINUTE);
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   let [job] = await store.list();
   assert.equal(job?.resetAt, "2026-10-06T05:30:00.000Z");
   assert.deepEqual([job?.dueAt, job?.enabled, job?.note], [dueAt, false, "Rerun the failing test first."]);
 
-  // A reset after the user's time moves it there, and the switch and note stay.
   advance(3 * 60 * MINUTE);
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   [job] = await store.list();
@@ -2251,7 +2237,6 @@ test("a scan cut off by the daemon closing is information, and the tick after it
   }
 });
 
-/** Runs `body` with console.error and console.log captured. */
 async function capturingConsole<T>(body: () => Promise<T>): Promise<{ result: T; errors: unknown[][]; lines: string[] }> {
   const errors: unknown[][] = [];
   const lines: string[] = [];
@@ -2628,7 +2613,6 @@ test("jobs saved before the toggle existed load as turned on", async () => {
   assert.equal((await store.list())[0]?.enabled, true);
 });
 
-/** This host resumes Claude only through Claude Main. */
 const LOCAL_PROVIDERS: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, disabledProviders: ["claude", "claude-sub"] };
 const CLAUDE_MAIN_OFF: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, disabledProviders: ["claude-main"] };
 
@@ -4095,7 +4079,6 @@ test("a postponed or re-planned reservation keeps its note", async () => {
   assert.equal(postponed?.dueAt, "2026-10-09T00:02:00.000Z");
   assert.equal(postponed?.note, NOTE, "postponed");
 
-  // Another stop before the continue replaces the plan of the reservation still waiting.
   await resumer.onTurnEnded(turnEnded("m1", "claude", { kind: "completed" }, claudeNotice("You've hit your limit · resets 9pm (Asia/Seoul)")), api);
   const [replanned] = await store.list();
   assert.notEqual(replanned?.dueAt, postponed?.dueAt);
@@ -4155,7 +4138,6 @@ test("a note saved while the agent is being checked is the one sent", async () =
     if (mode === "tick") await resumer.tick();
     else assert.deepEqual(await resumer.resumeNow(api, "a1", await pinOf(store, "a1", CODEX_DUE)), { result: "sent" });
     assert.deepEqual(sent.at(-1), { agentId: "a1", text: note ? withNote(note) : DEFAULT_CONTINUE_PROMPT }, mode);
-    // Back to a waiting reservation for the next mode.
     await store.update("a1", (current) => current && { ...current, state: "pending", note: "An older note." });
   }
   assert.equal(sent.length, 2);
@@ -4834,33 +4816,28 @@ test("pre-existing pending, sent, and sending subagent rows still clean up accur
       baseline: "2026-10-06T02:00:00.000Z", attempts: 0, retries: 0, state, enabled: true,
     }));
 
-  // 1. pending + finished turn -> canceled/turn_finished
   await seed("s1", "codex", "pending");
   await resumer.onTurnEnded(turnEnded("s1", "codex", { kind: "completed" }, undefined, "parent-1"), api);
   assert.equal((await store.list()).find((j) => j.agentId === "s1"), undefined);
   assert.deepEqual(await recorded(), ["s1 canceled/turn_finished"]);
 
-  // 2. sent + finished turn -> cleared silently
   await seed("s2", "codex", "sent");
   await resumer.onTurnEnded(turnEnded("s2", "codex", { kind: "completed" }, undefined, "parent-1"), api);
   assert.equal((await store.list()).find((j) => j.agentId === "s2"), undefined);
   assert.deepEqual(await recorded(), ["s1 canceled/turn_finished"]);
 
-  // 3. pending + new_message + limit stop -> canceled/new_message and does not schedule
   await seed("s3", "codex", "pending");
   agents.set("s3", { provider: "codex", labels: SUBAGENT_LABEL, lastUserMessageAt: "2026-10-06T03:30:00.000Z" });
   await resumer.onTurnEnded(turnEnded("s3", "codex", failed(CODEX_LIMIT), undefined, "parent-1"), api);
   assert.equal((await store.list()).find((j) => j.agentId === "s3"), undefined);
   assert.deepEqual(await recorded(), ["s1 canceled/turn_finished", "s3 canceled/new_message"]);
 
-  // 4. pending + limit stop without new message -> neither mis-canceled as turn_finished nor replanned
   await seed("s4", "claude", "pending");
   const beforeS4 = (await store.list()).find((j) => j.agentId === "s4");
   await resumer.onTurnEnded(turnEnded("s4", "claude", { kind: "completed" }, claudeNotice(CLAUDE_LIMIT), "parent-1"), api);
   assert.deepEqual((await store.list()).find((j) => j.agentId === "s4"), beforeS4);
   assert.deepEqual(await recorded(), ["s1 canceled/turn_finished", "s3 canceled/new_message"]);
 
-  // 5. sending -> fast-path skips timeline read and leaves sending claim untouched
   await seed("s5", "codex", "sending");
   timelineReads.length = 0;
   await resumer.onTurnEnded(turnEnded("s5", "codex", { kind: "completed" }, undefined, "parent-1"), api);
@@ -4935,8 +4912,6 @@ test("startup attach and background-off reconciliation leave live background sub
     },
   });
 
-  // Startup attach cancels disabled-provider and confirmed non-subagent background rows, and its
-  // tick cancels the already-due subagent; the future-due subagent stays pending for Resume now.
   assert.deepEqual((await store.list()).map((job) => job.agentId), ["bgSubFuture"]);
   assert.equal(workspaceReads(), 0);
   assert.equal(inspections, 0);
@@ -4954,7 +4929,6 @@ test("startup attach and background-off reconciliation leave live background sub
   assert.equal(inspections, 0);
   assert.equal((await history.list()).find((entry) => entry.agentId === "bgSubFuture")?.title, "Future background worker");
 
-  // Toggling Resume background agents off after attach also leaves a live subagent for delivery.
   settings = { ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: true };
   await store.update("toggleSub", () => ({
     id: "job-toggleSub", agentId: "toggleSub", provider: "codex", resetAt: null, dueAt: CODEX_DUE,
@@ -4998,18 +4972,15 @@ test("reconcileProviders never falls back to background_off when API is unattach
   const { api } = fakePaseo(agents, fakeOptions);
   const resumer = createResumer({ store, history, now: () => clock, readSettings: async () => settings });
 
-  // Pre-attach: disabled provider cancels, while background subagent stays for attach/delivery.
   await resumer.reconcileProviders();
   assert.deepEqual((await store.list()).map((job) => job.agentId), ["bgSub"]);
   assert.deepEqual(await recorded(), ["offSub canceled/provider_off"]);
 
-  // Transient snapshot failure after attach also leaves the background subagent untouched.
   fakeOptions.refreshError = new Error("transient refresh error");
   await resumer.attach(api);
   assert.deepEqual((await store.list()).map((job) => job.agentId), ["bgSub"]);
   assert.deepEqual(await recorded(), ["offSub canceled/provider_off"]);
 
-  // Once snapshots work again, Resume now cancels it with subagent (not background_off).
   fakeOptions.refreshError = undefined;
   assert.deepEqual(await resumer.resumeNow(api, "bgSub", await pinOf(store, "bgSub")), { result: "canceled", reason: "subagent" });
   assert.deepEqual(await store.list(), []);
@@ -5159,12 +5130,10 @@ test("delivery cancels with subagent when a parent link is added during the usag
     if (existing) agents.set(agentId, { ...existing, labels: SUBAGENT_LABEL });
   };
 
-  // Manual Resume now
   assert.deepEqual(await resumer.resumeNow(api, "a2", await pinOf(store, "a2")), { result: "canceled", reason: "subagent" });
   assert.deepEqual(sent, []);
   assert.equal((await history.list()).find((entry) => entry.agentId === "a2")?.title, "Adopted manual");
 
-  // Automatic due-time tick
   clock = new Date(CODEX_DUE);
   await resumer.tick();
   assert.deepEqual(await store.list(), []);
@@ -5197,14 +5166,12 @@ test("delivery re-reads provider, background and Labs settings after the final a
     },
   });
 
-  // 1. Provider turned off during final agent refresh (manual Resume now)
   await resumer.onTurnEnded(turnEnded("p1", "codex", failed(CODEX_LIMIT)), api);
   refreshCount = 0;
   onFinalRefresh = () => { settings = { ...DEFAULT_PROVIDER_SETTINGS, disabledProviders: ["codex"] }; };
   assert.deepEqual(await resumer.resumeNow(api, "p1", await pinOf(store, "p1")), { result: "canceled", reason: "provider_off" });
   assert.deepEqual(sent, []);
 
-  // 2. Background switch turned off during final agent refresh (automatic tick)
   settings = { ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: true };
   onFinalRefresh = undefined;
   await resumer.onTurnEnded(turnEnded("b1", "codex", failed(CODEX_LIMIT)), api);
@@ -5215,7 +5182,6 @@ test("delivery re-reads provider, background and Labs settings after the final a
   assert.deepEqual(sent, []);
   assert.equal((await store.list()).find((job) => job.agentId === "b1"), undefined);
 
-  // 3. Labs turned off during final agent refresh on overload reservation (manual Resume now)
   settings = { ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: true };
   resumeSettings = labs;
   onFinalRefresh = undefined;
@@ -5226,7 +5192,6 @@ test("delivery re-reads provider, background and Labs settings after the final a
   assert.deepEqual(await resumer.resumeNow(api, "l1", await pinOf(store, "l1")), { result: "canceled", reason: "overload_off" });
   assert.deepEqual(sent, []);
 
-  // 4. Provider settings become unreadable during final agent refresh (holds without sending)
   settings = { ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: true };
   resumeSettings = labs;
   onFinalRefresh = undefined;
@@ -5669,7 +5634,6 @@ test("a Claude stop on a provider's gateway is bound by the session that opened 
 });
 
 const GATEWAY_A = "https://a.example", GATEWAY_B = "https://b.example";
-/** What Codex's configuration names: a provider with its base URL, a native login, or nothing readable. */
 type CodexConfigured = { provider: string; url: string } | "native" | "unreadable";
 const onA: CodexConfigured = { provider: "custom", url: GATEWAY_A }, onB: CodexConfigured = { provider: "custom", url: GATEWAY_B };
 
@@ -5703,7 +5667,6 @@ async function codexRoutes(current: () => CodexConfigured, options: { provider?:
   return { ...world, open, stop };
 }
 
-/** Sends the due reservation by the tick or Resume now. */
 async function deliver({ api, resumer }: Pick<Awaited<ReturnType<typeof setup>>, "api" | "resumer">, mode: "auto" | "manual") {
   clock = new Date(CODEX_DUE);
   if (mode === "auto") await resumer.tick();

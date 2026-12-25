@@ -28,13 +28,11 @@ import { isSubagent } from "./paseo/subagent";
 import { createSessionFreshness, type Observation } from "./session/session-freshness";
 import { createReservationLists } from "./reservations/reservation-lists";
 
-/** Startup scan looks at agents active this recently; older stops are left to the user. */
 const SCAN_WINDOW_MS = 12 * 3_600_000;
 
-/** A stop at a limit or an overload as the plugin saw it: on which provider, its stated reset, and when. */
 type SeenStop = LiveStopOpportunity["stop"];
 
-/** Where a stop came from. A scan brings the message time its agent was listed with, before any other read. */
+/** `baseline` is the message time the agent was listed with, before any other read. */
 type StopOrigin =
   | { kind: "live"; offer: LiveStopOpportunity }
   | { kind: "scan"; session: Observation; baseline: string | null };
@@ -48,7 +46,6 @@ function log(message: string): void {
   console.log(`[usage-auto-resume] ${message}`);
 }
 
-/** A CLI that returns true reports a limit as the last answer of a turn that completed, so an idle agent's timeline has to be read. */
 function endsLimitedTurnAsCompleted(source: UsageSource): boolean {
   switch (source) {
     case "claude":
@@ -60,26 +57,16 @@ function endsLimitedTurnAsCompleted(source: UsageSource): boolean {
   }
 }
 
-/**
- * Detects usage-limit stops, keeps one durable resume job per agent, and continues the same
- * agent once its limit resets. Paseo hands plugins an API only inside hooks and RPCs, so the
- * tick waits until a hook has attached it.
- */
 export function createResumer(options: {
   store: JobStore;
-  /** Where final results are recorded; without one nothing is kept. */
   history?: HistoryStore;
   now?: () => Date;
   random?: () => number;
-  /** Null means unreadable settings: wait instead of enabling the public defaults. */
+  /** Null means unreadable settings. */
   readSettings?: () => Promise<ProviderSettings | null>;
-  /**
-   * Null means unreadable settings. A continue still goes with the built-in prompt; overload
-   * retries are neither made nor canceled until the Labs switch can be read.
-   */
+  /** Null means unreadable settings. */
   readResumeSettings?: () => Promise<ResumeSettings | null>;
   readSubscription?: SubscriptionReader;
-  /** Reads a Codex provider's configuration as its session opens; the default starts its app-server. */
   readCodexConfig?: CodexConfigReader;
 }) {
   const history: HistoryStore = options.history ?? { list: async () => [], append: async () => {} };
@@ -91,7 +78,6 @@ export function createResumer(options: {
     try { return await (options.readResumeSettings?.() ?? DEFAULT_RESUME_SETTINGS); }
     catch { return null; }
   };
-  /** The Labs overload switch; null while it cannot be read. */
   const overloadRetry = async () => (await readResumeSettings())?.overloadRetry ?? null;
   const random = options.random ?? Math.random;
   const rows = createStoredReservations({ store: options.store, history, random, now });
@@ -109,7 +95,7 @@ export function createResumer(options: {
     }
   };
 
-  /** Takes the provider settings as Paseo reports a change, at once, so a send in progress sees it. */
+  /** At once, so a send in progress sees the change. */
   function providerSettingsChanged(settings: ProviderSettings | null): void {
     trust.observe(settings);
   }
@@ -123,10 +109,9 @@ export function createResumer(options: {
   }
 
   /**
-   * Only the fields read here, so the request type can grow across Paseo versions. The request has
-   * only the session's own variables, so the route a Claude or Codex session gets from its provider
-   * is read as it opens. The session counts as opened at once; the promise settles once that is read
-   * and saving what it changed was attempted.
+   * Only the fields read here, so the request type can grow across Paseo versions. It has only the session's own
+   * variables, so the route its provider gives is read as it opens. The session counts as opened at once; the promise
+   * settles once that is read and saving what it changed was attempted.
    */
   function rememberSession(
     request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; cwd?: string; labels?: PluginSessionOpenRequest["labels"] | null },
@@ -168,11 +153,9 @@ export function createResumer(options: {
   }
 
   /**
-   * Plans a reservation for a stop seen on `agent`. A stop belongs to the provider it happened on:
-   * after Paseo 0.19 switches the agent to another provider, that provider has not stopped, so the
-   * stop changes nothing. The account check takes seconds, so the agent is read again just before
-   * either write the stop makes (the plan, or the cleanup for API billing), which an agent archived,
-   * deleted or switched meanwhile does not get.
+   * A stop belongs to the provider it happened on, so one of a provider the agent has left changes nothing. The account
+   * check takes seconds, so the agent is read again just before either write (the plan, or the cleanup for API
+   * billing), which an agent archived, deleted or switched meanwhile does not get.
    */
   async function schedule(
     paseo: Paseo,
@@ -234,7 +217,6 @@ export function createResumer(options: {
       return;
     }
     if (!isProviderOn(agent.provider, settings)) return;
-    // A background agent is resumed only when the user turns that on.
     const background = await paseo.isBackground(agent);
     if (background && !settings.resumeBackground) return;
     if (overload && !(await overloadRetry())) return;
@@ -247,9 +229,9 @@ export function createResumer(options: {
     const { launch } = observation.route(seen.provider, previous);
     // A verified gateway is the one the session opened on.
     const gatewayUrl = bound && onGateway(check) && check.identity ? routeUrl(launch?.route) : undefined;
-    // Decided as the row is written, since trust can still change while that waits. Trust that changed
-    // since the check leaves only a stop on a gateway known to be still trusted, without the usage
-    // read before the change; its delivery reads that again.
+    // Decided as the row is written, since trust can still change while that waits. Trust that changed since the check
+    // leaves only a stop on a gateway known to be still trusted, without the usage read before the change; its delivery
+    // reads usage again.
     const plan = (): Plan | null => {
       const allowed = read.use(check, { cli: source, gatewayUrl });
       if (allowed === "none") return null;
@@ -287,7 +269,6 @@ export function createResumer(options: {
     return { guard, seen: null, baseline: origin.baseline };
   }
 
-  /** Sends a stop to the scheduler for a live turn after reading the provider settings and CLI. */
   async function considerLiveStop(paseo: Paseo, offer: LiveStopOpportunity): Promise<void> {
     const settings = await readSettings();
     if (!settings) return;
@@ -300,41 +281,32 @@ export function createResumer(options: {
     await schedule(paseo, offer.agent, source, offer.stop, { kind: "live", offer });
   }
 
-  /** A pending row seen by this event is retired for a marker newer than its stored baseline, once. */
   async function retireNewer(agentId: string, row: ResumeJob | null, marker: string | null): Promise<boolean> {
     if (!row || row.state !== "pending" || !marker) return false;
     return rows.retire(agentId, { kind: "newer", seen: row, marker }, NEW_MESSAGE);
   }
 
   /**
-   * Finds agents that a limit stopped while this plugin was not running (before install, or
-   * during a reload), whose turn_ended was therefore never seen. Codex failures leave the
-   * agent in `error` with the notice as `lastError`; Claude, and Antigravity over ACP (Paseo
-   * 0.17), end idle with a closing notice. An agent whose runtime Paseo released since is `closed`
-   * and keeps that error until its next turn, so it is judged by the error alone: its timeline is
-   * not read, which would load the agent again on Paseo 0.18 and earlier. Its stop is counted from
-   * updatedAt, which is the stop or a later change to the closed agent, never earlier.
+   * Finds limit stops whose `turn_ended` this plugin never saw. A closed agent's timeline is not read: that would load
+   * the agent again on Paseo 0.18 and earlier.
    */
   async function scan(paseo: Paseo): Promise<void> {
     const settings = await readSettings();
     if (!settings) return;
     const { config } = await paseo.configuration();
-    // Visibility does not opt an agent out of recovery, so background work is scanned too.
     const { entries } = await paseo.scanCandidates();
     const since = now().getTime() - SCAN_WINDOW_MS;
     for (const { agent } of entries) {
-      // A subagent is the parent's to resume, so it is skipped before any workspace or timeline read.
       if (isSubagent(agent)) continue;
       const observation = sessions.begin(agent.id);
       const baseline = agent.lastUserMessageAt ?? null;
       const source = isProviderOn(agent.provider, settings) ? cliFor(config, agent.provider) : null;
       if (!source || agent.archivedAt) continue;
       if (Date.parse(agent.updatedAt) < since) continue;
-      // Paseo also moves a closed agent's updatedAt when it is marked read, renamed, labelled or restored,
-      // so its error is recent only if the prompt of the turn that failed is.
+      // Paseo moves a closed agent's updatedAt for more than its turns, so its error is recent only if the failed
+      // turn's prompt is.
       if (agent.status === "closed" && !(Date.parse(agent.lastUserMessageAt ?? "") >= since)) continue;
       if (agent.activeTurn || agent.pendingPermissions.length > 0 || agent.attentionReason === "permission") continue;
-      // Read the workspace only for agents that could be scheduled; it is not needed to filter.
       if (!settings.resumeBackground && (await paseo.isBackground(agent))) continue;
       // Paseo moves updatedAt when a turn ends, so a prompt recorded after it is a new message.
       const observedAt = new Date(agent.updatedAt);
@@ -348,14 +320,12 @@ export function createResumer(options: {
     }
   }
 
-  /** An archived agent's reservation goes with it; a continue already sent is cleared quietly. */
   async function forget(agentId: string): Promise<void> {
     const forgotten = sessions.forgotten(agentId);
     await rows.retire(agentId, { kind: "archived" }, canceled("archived", "agent was archived"));
     await forgotten;
   }
 
-  /** Sends the continue now if the agent and its usage allow it, for the reservation and time the screen showed. */
   async function resumeNow(paseo: Paseo, agentId: string, pin: Required<Pin>): Promise<ResumeNowResult> {
     await ready();
     const job = (await rows.list()).find((entry) => entry.agentId === agentId) ?? null;
@@ -390,7 +360,6 @@ export function createResumer(options: {
     }
   }
 
-  /** One failed step is logged and the next one still runs. */
   function step(name: string, run: () => Promise<void>): Promise<void> {
     return run().catch((error) => {
       // The daemon stopping mid-step is expected; only a real failure is an error.
@@ -399,7 +368,6 @@ export function createResumer(options: {
     });
   }
 
-  /** Called from every hook; the first one after a start recovers cut-off sends, scans for missed stops and runs due jobs. */
   function attach(paseo: Paseo): Promise<void> {
     const first = attached === null;
     attached = paseo;
@@ -411,17 +379,12 @@ export function createResumer(options: {
       .then(() => step("due checks", tick));
   }
 
-  /**
-   * A setting that widens what is scanned (the background switch) looks for missed stops at once,
-   * when the API is attached; otherwise the next attach's scan covers it.
-   */
   function scanIfAttached(): Promise<void> {
     const paseo = attached;
     if (!paseo) return Promise.resolve();
     return recover().then(() => step("rescan", () => scan(paseo)));
   }
 
-  /** Shares one run among its callers until it succeeded, and keeps that; after a failure the next caller runs it again. */
   function untilDone<T>(run: () => Promise<T>): () => Promise<T> {
     let running: Promise<T> | null = null;
     return () => running ??= run().catch((error) => {
@@ -431,8 +394,8 @@ export function createResumer(options: {
   }
 
   /**
-   * Reads what was saved before this start and hands each job's evidence to its session, so it
-   * outlives the job in one that stays open. Resolves with the sends that first read found cut off.
+   * Hands each job's evidence to its session, so it outlives the job in one that stays open. Resolves with the sends
+   * that first read found cut off.
    */
   const recall = untilDone(async () => {
     const jobs = await rows.list();
@@ -442,10 +405,9 @@ export function createResumer(options: {
 
   const dropFailed = (error: unknown) => console.error("[usage-auto-resume] could not drop interrupted continues", String(error));
   /**
-   * Resolves once the saved jobs were recalled and the continues cut off by the last stop, which may
-   * already have been delivered, were dropped. Nothing is claimed before it, so the sends that first
-   * read found are all cut-off ones, and none of this start is ever dropped. Rejects while the jobs
-   * cannot be read. Scans need it too: a send still stored as `sending` would hide a missed stop.
+   * Drops the continues cut off by the last stop, which may already have been delivered. Nothing is claimed before it,
+   * so every send that first read found is a cut-off one. Rejects while the jobs cannot be read. Scans need it too: a
+   * send still stored as `sending` would hide a missed stop.
    */
   const ready = untilDone(async () => {
     for (const job of await recall()) {

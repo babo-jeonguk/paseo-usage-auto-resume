@@ -22,7 +22,6 @@ const authEnv = Object.fromEntries(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
 const api = { config: { get: async () => ({ config: { providers: { claude: { env: authEnv } } } }) },
   workspaces: { ref: () => ({ refresh: async () => null }) } } as unknown as RawPaseo;
 const paseo = createPaseoBinder()(api);
-/** An agent timeline whose latest turn ended with `notice`. */
 const timelineOf = (notice: string) => ({ refetch: async () => ({ error: null, entries: [{ item: { type: "assistant_message", text: notice }, seqStart: 0 }] }) });
 const agent = { id: "fixture-agent", provider: "claude", cwd: nowhere, model: "claude-opus-4-6" } as PaseoAgent;
 
