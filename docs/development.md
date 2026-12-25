@@ -32,7 +32,7 @@ Plugin logs use the `[usage-auto-resume]` prefix in the daemon log. Paseo compil
 
 `server/` runs in the Paseo daemon, `client/` in the app, and `shared/` holds what both have to agree on: requests, settings, the built-in prompt and the rules for a reservation's time. The entry files register the plugin with Paseo: `index.server.ts` its hooks, requests and settings, `index.client.tsx` its screens.
 
-A turn ends. The plugin decides whether a limit or an overload stopped it, checks the agent's account where the provider lets it, and saves a reservation. At the due time it checks the agent, the account and the settings again and sends the continue if they still allow it. [Behavior](behavior.md) is the exact contract for each step; this page says where each part lives.
+When a turn ends, the plugin decides what ended it. If a limit or an overload did and the agent qualifies, it checks the account where the provider lets it and saves a reservation. At the due time it checks the agent, the account and the settings again and sends the continue if they still allow it. [Behavior](behavior.md) is the exact contract for each step; this page says where each part lives.
 
 | Folder | What it is about | Change it when |
 |---|---|---|
