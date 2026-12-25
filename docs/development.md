@@ -16,7 +16,7 @@ npm run check
 paseo plugin install "$PWD"
 ```
 
-`npm run check` runs TypeScript checking and the Node test suite. `npm run test:native` runs the account check against an installed CLI selected by `NATIVE_CLI=claude` or `NATIVE_CLI=codex`, using fixture logins in a temporary home; CI runs it on Linux and Windows for Claude Code (native installer and npm) and Codex (npm: a pinned release through the full check, and the latest release started and stopped only, since it does not answer a fixture login).
+`npm run check` runs TypeScript checking, the Node test suite and lint. `npm run test:native` runs the account check against an installed CLI selected by `NATIVE_CLI=claude` or `NATIVE_CLI=codex`, using fixture logins in a temporary home; CI runs it on Linux and Windows for Claude Code (native installer and npm) and Codex (npm: a pinned release through the full check, and the latest release started and stopped only, since it does not answer a fixture login).
 
 `e2e/` holds a by-hand end-to-end simulation. It installs the plugin from GitHub (or a local checkout with `--source file://…`) into an isolated real Paseo daemon and drives limit stops, reservations, Resume now, the tick, cancellations, the startup scan, background agents, restart recovery, a rollback and, with `--upgrade-cli`, reservations carried across a Paseo upgrade, with the real Claude Code, Codex, Antigravity and OpenCode CLIs against local fake model APIs, on Linux and Windows. OpenCode needs 2.2.2 or later and its own `--opencode` binary. Run it before a release or after a Paseo upgrade; see [its README](../e2e/README.md).
 
@@ -46,7 +46,7 @@ When a turn ends, the plugin decides what ended it. If a limit or an overload di
 | `client/settings/` | The settings screen: its switches, the continue prompt and the trusted gateways, and how a change is saved | A setting is shown, edited or saved differently |
 | `client/common/` | What both draw in the same way, and the names of the caches they share | Both have to change together |
 
-Within `server/`, a file imports only from its own folder, from server folders below it in this table, and from `shared/`. Within `client/`, a file imports only from its own folder, from `client/common/`, and from `shared/`, so `reservations/` and `settings/` never import each other. A test sits beside what it tests. Tests of whole flows sit in `server/`, and so do the OpenCode reader's, which share their fixtures with OpenCode's flows.
+Within `server/`, a file imports only from its own folder, from server folders below it in this table, and from `shared/`. Within `client/`, a file imports only from its own folder, from `client/common/`, and from `shared/`, so `reservations/` and `settings/` never import each other. Lint holds this, tests and type-only imports included; the order is the list at the top of `eslint.config.mjs`, where a new folder gets its place. A test sits beside what it tests. Tests of whole flows sit in `server/`, and so do the OpenCode reader's, which share their fixtures with OpenCode's flows.
 
 These principles explain most of the code:
 

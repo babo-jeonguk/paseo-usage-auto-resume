@@ -31,7 +31,8 @@
     "test": "tsx --import ./server/accounts/test-home.ts --test \"*.test.ts\" \"client/**/*.test.ts\" \"server/**/*.test.ts\" \"shared/**/*.test.ts\" \"scripts/**/*.test.ts\"",
     "test:focus": "tsx --import ./server/accounts/test-home.ts --test",
     "test:native": "tsx --test server/accounts/native-cli.integration.ts",
-    "check": "npm run typecheck && npm test"
+    "lint": "eslint --max-warnings 0 . && echo ESLint found no problems",
+    "check": "npm run typecheck && npm test && npm run lint"
   },
   "devDependencies": {
     "@getpaseo/client": "0.22.1",
@@ -40,10 +41,12 @@
     "@tanstack/react-query": "^5.90.11",
     "@types/node": "^22.20.4",
     "@types/react": "~19.2.0",
+    "eslint": "^10.17.0",
     "react": "19.1.0",
     "react-native": "0.81.5",
     "tsx": "^4.20.0",
     "typescript": "^5.9.3",
+    "typescript-eslint": "^8.77.0",
     "zod": "^4.6.7"
   }
 }
