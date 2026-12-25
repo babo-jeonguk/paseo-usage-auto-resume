@@ -42,8 +42,11 @@ When a turn ends, the plugin decides what ended it. If a limit or an overload di
 | `server/accounts/` | Which CLI, login and route a provider means, and what its account has left | A CLI changes its login, configuration or usage answer, or a rule for trusted gateways changes |
 | `server/session/` | What an agent's session was opened with, and whether that still holds | What has to be remembered of a session changes |
 | `server/paseo/` | What the plugin asks of Paseo about agents, timelines and providers, and how it sends a continue | Paseo answers one of these differently, or the plugin has to ask something new |
+| `client/reservations/` | The Auto Resume screen and a conversation's button and popover: what they show of a reservation and how they change it | A reservation is shown, worded or edited differently |
+| `client/settings/` | The settings screen: its switches, the continue prompt and the trusted gateways, and how a change is saved | A setting is shown, edited or saved differently |
+| `client/common/` | What both draw in the same way, and the names of the caches they share | Both have to change together |
 
-A file imports only from its own folder, from folders below it in this table, and from `shared/`. A test sits beside what it tests. Tests of whole flows sit in `server/`, and so do the OpenCode reader's, which share their fixtures with OpenCode's flows.
+Within `server/`, a file imports only from its own folder, from server folders below it in this table, and from `shared/`. Within `client/`, a file imports only from its own folder, from `client/common/`, and from `shared/`, so `reservations/` and `settings/` never import each other. A test sits beside what it tests. Tests of whole flows sit in `server/`, and so do the OpenCode reader's, which share their fixtures with OpenCode's flows.
 
 These principles explain most of the code:
 
@@ -54,9 +57,9 @@ These principles explain most of the code:
 
 In the app, the Auto Resume screen and the conversation's popover show the same reservations and share the code that changes them and that keeps an open editor. The editor belongs to the surface rather than to the row, so a row that is drawn again loses nothing. The change feed says only that something changed; each surface then reads its lists again. An agent's project and workspace come from the live agent and are never saved with a reservation. What the interface calls **extra instructions** is `note` in the code, the requests and the stored file.
 
-The settings screen edits two documents, kept apart so that either can fail without the other: `providers` (which providers resume, background agents and trusted gateways) and `resume` (the continue prompt and Labs). `client/settings.tsx` is the screen and its provider switches, and `client/resume-settings.tsx` is the part for the second document. `shared/settings.ts` says what both hold. A save replaces a whole document, so every change goes through `client/settings-edits.ts`, which keeps the other values and lets Paseo refuse the save when another client changed the document first. The daemon acts on a change only once it is saved.
+The settings screen edits two documents, kept apart so that either can fail without the other: `providers` (which providers resume, background agents and trusted gateways) and `resume` (the continue prompt and Labs). `client/settings/settings.tsx` is the screen and its provider switches, and `client/settings/resume-settings.tsx` is the part for the second document. `shared/settings.ts` says what both hold. A save replaces a whole document, so every change goes through `client/settings/settings-edits.ts`, which keeps the other values and lets Paseo refuse the save when another client changed the document first. The daemon acts on a change only once it is saved.
 
-The plugin suggests a gateway but never trusts one by itself, because it cannot verify the subscription behind it. A suggestion comes from the provider's own configuration alone (`server/accounts/providers.ts`), without contacting the gateway or an account, and only the user's confirmation of that exact address saves it. `client/gateway-panels.tsx` places the gateways on the screen, `client/gateway-settings.tsx` draws those of one provider, and `client/gateway-edit.ts` decides what an unfinished edit may trust, replace or remove.
+The plugin suggests a gateway but never trusts one by itself, because it cannot verify the subscription behind it. A suggestion comes from the provider's own configuration alone (`server/accounts/providers.ts`), without contacting the gateway or an account, and only the user's confirmation of that exact address saves it. `client/settings/gateway-panels.tsx` places the gateways on the screen, `client/settings/gateway-settings.tsx` draws those of one provider, and `client/settings/gateway-edit.ts` decides what an unfinished edit may trust, replace or remove.
 
 ## Adding a provider
 
@@ -66,7 +69,7 @@ Add the CLI to `USAGE_SOURCES` in `shared/settings.ts`. The type check then fail
 - `server/accounts/providers.ts`: the email it is signed in with
 - `server/stops/overload.ts`: its overload errors
 - `server/resumer.ts`: whether an idle agent can have stopped at a limit
-- `client/settings.tsx`: its name
+- `client/settings/settings.tsx`: its name
 
 The type check does not cover limit notices, because `server/stops/limit.ts` recognizes them by their text or error code. Add the CLI's real notices there, each with a test. See [#3](https://github.com/babo-jeonguk/paseo-usage-auto-resume/issues/3) for the providers planned.
 

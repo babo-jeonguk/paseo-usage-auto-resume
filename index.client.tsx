@@ -1,9 +1,9 @@
 import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
-import { AutoResumeScreen } from "./client/screen";
-import { ProviderSettingsScreen } from "./client/settings";
-import { installConversationControls } from "./client/conversations";
-import { ConversationControls } from "./client/conversation";
+import { AutoResumeScreen } from "./client/reservations/screen";
+import { ProviderSettingsScreen } from "./client/settings/settings";
+import { installConversationControls } from "./client/reservations/conversations";
+import { ConversationControls } from "./client/reservations/conversation";
 
 // A stable ID, so saved `/plugin/usage-auto-resume/scheduled` links keep opening it.
 const SCREEN_ID = "scheduled";
