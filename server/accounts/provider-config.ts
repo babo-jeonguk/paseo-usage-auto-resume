@@ -11,10 +11,7 @@ type PathItem = { id: string; entry: ProviderEntry | undefined } | null;
 /** Provider plugins that run a supported CLI under their own ID, with no `extends` to follow. */
 const PLUGIN_PROVIDERS: ReadonlyMap<string, UsageSource> = new Map([["better-paseo-antigravity", "antigravity"]]);
 
-/**
- * One configured chain, from the requested provider toward its root. `null` marks a repeat and is
- * the last item; a missing entry ends the chain as its final ID, and an empty ID stops the walk.
- */
+/** `null` marks a repeat and is the last item; a missing entry ends the chain as its final ID. */
 function* lineage(config: DaemonConfig, first: string): Generator<PathItem> {
   const visited = new Set<string>();
   let id: string | undefined = first;
@@ -30,7 +27,6 @@ function* lineage(config: DaemonConfig, first: string): Generator<PathItem> {
   }
 }
 
-/** The supported CLI a provider runs, following `extends` to the built-in it starts from. */
 export function cliFor(config: DaemonConfig, provider: string): UsageSource | null {
   let terminal: string | null = null;
   for (const item of lineage(config, provider)) {
@@ -45,13 +41,12 @@ function rawEnvironment(config: DaemonConfig, provider: string): Record<string, 
   let env: Record<string, unknown> = {};
   for (const item of lineage(config, provider)) {
     if (!item) throw new Error("Cyclic provider inheritance");
-    // A provider overrides its ancestors, just as its CLI launch does.
     env = { ...item.entry?.env, ...env };
   }
   return env;
 }
 
-/** Follow the same provider inheritance as the daemon; command is replaced, env is merged. */
+/** As the daemon inherits them: the command is replaced, the environment merged. */
 export function providerLaunch(config: DaemonConfig, provider: string): { env: Record<string, string>; command?: string[] } {
   const env = Object.fromEntries(
     Object.entries(rawEnvironment(config, provider)).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
@@ -63,7 +58,6 @@ export function providerLaunch(config: DaemonConfig, provider: string): { env: R
   return { env };
 }
 
-/** A configured account directory, falling back nullishly to the daemon's environment. */
 export function accountDirectoryOverride(
   config: DaemonConfig,
   provider: string,

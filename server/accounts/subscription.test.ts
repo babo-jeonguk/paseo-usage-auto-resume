@@ -24,13 +24,10 @@ const baseUsage = {
 };
 const agent = (provider: string, selectedModel = model) => ({ id: "a", provider, cwd: nowhere, model: selectedModel }) as PaseoAgent;
 const api = (providers: Record<string, unknown> = {}) => scriptedPaseo({ configuration: [{ config: { providers } }] });
-/** A session whose launch, and the token values it opened with, are known. */
 const route = (launch: LaunchContext | undefined, tokens?: LaunchTokens): SessionRoute => ({ launch, tokens });
-/** A session opened with these variables. */
 const opened = (request: Parameters<typeof captureLaunch>[0]) => route(captureLaunch(request));
 const response = (data: unknown) => Promise.resolve(new Response(JSON.stringify(data), { status: 200 }));
 
-/** What a saved ChatGPT login's check says when Codex's usage endpoint answers `usage`. */
 async function savedCodexCheck(t: TestContext, usage: Record<string, unknown>) {
   const home = await mkdtemp(join(tmpdir(), "resume-auth-"));
   t.after(() => rm(home, { recursive: true, force: true }));
@@ -43,7 +40,6 @@ async function savedCodexCheck(t: TestContext, usage: Record<string, unknown>) {
   return read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: opened({ env: { CODEX_HOME: home, OPENAI_BASE_URL: "" } }) });
 }
 
-/** What a claude.ai login's check says for `selectedModel` when Claude's usage endpoint answers `usage`. */
 function savedClaudeCheck(usage: Record<string, unknown>, selectedModel: string) {
   const read = createSubscriptionReader({
     run: async () => JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "max", orgId: "org-a", email: "me@example.invalid" }),
@@ -714,7 +710,6 @@ async function claudeGateway(t: TestContext) {
   const claude = { ...agent("claude", OPUS), cwd: home };
   return {
     home, probes: () => probes,
-    /** The check for a provider configured with `url`, in a session opened as `launch`. */
     check: (url: string | undefined, launch: ReturnType<typeof captureLaunch> | undefined, trusted: TrustedGateways | undefined, mode: "identity" | "usage" = "usage", env: Record<string, string> = {}, who: PaseoAgent = claude) =>
       read({ paseo: api({ claude: { env: { CLAUDE_CONFIG_DIR: home, ANTHROPIC_AUTH_TOKEN: "fixture-gateway-key", ...(url === undefined ? { ANTHROPIC_BASE_URL: "" } : { ANTHROPIC_BASE_URL: url }), ...env } } }), agent: { ...who, cwd: home }, source: "claude", at, session: route(launch), mode, trustedGateways: trusted }),
   };
@@ -797,7 +792,6 @@ test("a Claude settings file that sends requests elsewhere overrides a trusted e
   assert.deepEqual(await g.check(GATEWAY, openedOn(GATEWAY), trusted), UNBOUND, "an unreadable file is not a removed trust");
 });
 
-/** What Codex's app-server reports for a custom model provider at `base_url`. */
 const codexGateway = (baseUrl: string, options: { envKey?: string; authMethod?: string | null } = {}) => async () => ({
   account: { account: { type: "chatgpt" } },
   config: { config: { model_provider: "custom", model_providers: { custom: { base_url: baseUrl, ...(options.envKey ? { env_key: options.envKey } : {}) } } } },

@@ -25,10 +25,9 @@ function credentials(raw: string): ClaudeCredentials | null {
 }
 
 /**
- * Read the CLI's selected store without refreshing or writing credentials.
  * Storage contract: https://code.claude.com/docs/en/authentication#credential-management
- * Lookup reference: Paseo v0.12.0 plugins/claude-usage-source/server/usage.ts.
- * The secure-storage override and NFC suffix also match Claude Code 2.1.303's native selector.
+ * Lookup reference: Paseo v0.12.0 plugins/claude-usage-source/server/usage.ts. The secure-storage override and the NFC
+ * suffix also match Claude Code 2.1.303's native selector.
  */
 export function createClaudeCredentialReader(deps: {
   platform?: NodeJS.Platform;
@@ -41,8 +40,6 @@ export function createClaudeCredentialReader(deps: {
     (await exec("/usr/bin/security", args, { env, timeout: 2_000, maxBuffer: 1_048_576 })).stdout);
 
   return async (env, configDirectory) => {
-    // An explicitly empty secure-storage override selects the default store, even with
-    // CLAUDE_CONFIG_DIR set. Never probe another profile's Keychain item or fallback file.
     const override = env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? env.CLAUDE_CONFIG_DIR;
     const directory = override?.normalize("NFC");
     if (platform === "darwin") {
@@ -57,8 +54,6 @@ export function createClaudeCredentialReader(deps: {
         } catch { /* Locked, denied or missing: try the same service's legacy lookup, then its file. */ }
       }
     }
-    // Any override decides, an empty one meaning the default store. Only without one does the
-    // CLI's reported directory decide; Windows builds default to the profile, not HOME.
     const reported = override === undefined ? configDirectory?.normalize("NFC") : undefined;
     const store = directory || reported || join(cliHome(env, platform), ".claude");
     try { return credentials(await read(join(store, ".credentials.json"))); }

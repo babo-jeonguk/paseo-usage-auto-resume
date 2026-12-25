@@ -33,6 +33,7 @@ const folders = [
   "shared/",
   "server/paseo/",
   "server/session/",
+  "server/accounts/",
 ];
 
 test("the rules hold in every folder and for every kind of file", async () => {

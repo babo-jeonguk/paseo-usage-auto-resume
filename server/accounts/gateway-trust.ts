@@ -2,51 +2,37 @@ import { trustedUrls, type ProviderSettings, type TrustedGateways, type UsageSou
 import { onGateway, type SubscriptionCheck } from "./quota";
 import { routeFingerprint } from "../session/session-launch";
 
-/** The gateway something was bound to: the CLI it ran on and the fingerprint of its base URL, when known. */
 type BoundGateway = { cli?: UsageSource; gatewayUrl?: string };
 type ProviderGateway = BoundGateway & { provider: string };
 
-/**
- * Whether these settings no longer trust the gateway a reservation is bound to. Its other URLs do
- * not matter, and a row saved without its URL never counts.
- */
+/** The gateway's other URLs do not matter, and a row saved without its URL never counts. */
 const trustRemoved = ({ provider, cli, gatewayUrl }: ProviderGateway, settings: Pick<ProviderSettings, "trustedGateways">): boolean =>
   !!cli && !!gatewayUrl && !trustedUrls(settings.trustedGateways, provider, cli).some((url) => routeFingerprint(url) === gatewayUrl);
 
-/** Settings as one read found them, and what evidence gathered since still allows. */
 export interface ProviderTrust {
   readonly settings: ProviderSettings;
   /**
-   * Whether nothing else observed since the read began has changed the provider's trust, not even a
-   * change that was undone. What the read itself found new does not count. It holds for any check,
-   * with a gateway or without.
+   * Whether nothing else observed since the read began has changed the provider's trust, not even a change that was
+   * undone. What the read itself found new does not count. It holds for any check, with a gateway or without.
    */
   unchanged(): boolean;
-  /** `trustRemoved` by this read's own settings, whatever was observed later. */
   removedAtRead(bound: BoundGateway): boolean;
   /**
-   * What a check begun with this read still says, for a reservation bound to `bound`. Trust matters
-   * only when either is on a gateway, and this speaks of trust alone, not of the session or the row.
-   * - `current`: all of it.
-   * - `bound-only`: trust changed since, so nothing the check read counts, its usage least of all;
-   *   only the bound gateway is left, which is not known to be removed.
-   * - `none`: nothing.
+   * Of trust alone, not of the session or the row. `bound-only`: trust changed since, so nothing the check read counts,
+   * its usage least of all, and only the bound gateway is left, which is not known to be removed.
    */
   use(check: SubscriptionCheck, bound?: BoundGateway): "current" | "bound-only" | "none";
 }
 
-/** Notices any change to a provider's trusted gateways, including one that was undone since. */
 export interface GatewayTrust {
-  /** Takes the settings as they are now; null while they cannot be read. */
+  /** Null while they cannot be read. */
   observe(settings: ProviderSettings | null): void;
   /**
-   * Reads and observes the settings in one step, so they are never paired with trust observed later.
-   * A read that disagrees with a change observed while it ran cannot tell which is newer, so it is
-   * made once more rather than bringing older trust back. Null while the settings cannot be read, or
-   * when that happens again: a later check decides.
+   * Reads and observes the settings in one step, so they are never paired with trust observed later. A read that
+   * disagrees with a change observed while it ran cannot tell which is newer. Null when that happens twice, or while
+   * the settings cannot be read.
    */
   read(): Promise<ProviderSettings | null>;
-  /** The same read as `read()`, with the trust it found for one provider. */
   read(provider: string): Promise<ProviderTrust | null>;
   /** `removedAtRead` by the settings last observed, without a read; false while they cannot be read. */
   removedNow(bound: ProviderGateway): boolean;

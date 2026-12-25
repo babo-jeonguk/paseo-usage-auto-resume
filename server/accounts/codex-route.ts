@@ -10,10 +10,8 @@ const codexRouteFingerprint = (provider: string, url: string | undefined) =>
   `${routeFingerprint(url ?? "")}:${fingerprint("CODEX_PROVIDER", provider)}`;
 
 /**
- * Where a Codex configuration sends requests: Codex's built-in provider, or a custom one by name.
- * `baseUrl` is the one configured, as written. `opening` names the route in what a session's opening
- * saves; two custom providers can share a base URL, so it names the provider too. Reservations saved
- * by earlier versions hold it, so its text must not change.
+ * `baseUrl` is the one configured, as written. `opening` names the route in what a session's opening saves; two custom
+ * providers can share a base URL, so it names the provider too. Reservations hold it, so its text must not change.
  */
 type CodexRoute =
   /** `excludesLogin`: the configuration changes how this provider signs in, or does not clearly select it. */
@@ -22,8 +20,8 @@ type CodexRoute =
   | { kind: "custom"; name: string; baseUrl: string | undefined; envKey: string | undefined; opening: string };
 
 /**
- * Interprets a configuration already read. Codex sends its built-in provider's requests to
- * `openai_base_url` and ignores a `base_url` configured for it, but either one counts as a base URL here.
+ * Codex sends its built-in provider's requests to `openai_base_url` and ignores a `base_url` configured for it, but
+ * either one counts as a base URL here.
  */
 export function codexRoute(config: Record<string, unknown>): CodexRoute {
   const name = string(config.model_provider) ?? "openai";
@@ -46,7 +44,6 @@ const CODEX_CONFIG_ENV = new Set([
 const codexConfigEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(
   Object.entries(env).filter(([key]) => CODEX_CONFIG_ENV.has(process.platform === "win32" ? key.toUpperCase() : key)));
 
-/** The configuration in effect for a provider's Codex; undefined when its command is ambiguous or it reports none. */
 async function codexConfig(launchCommand: string[] | undefined, { cwd, env }: CliOptions, read: CodexConfigReader): Promise<Record<string, unknown> | undefined> {
   const [command, ...rest] = launchCommand ?? ["codex"];
   // As for a check, arbitrary command arguments are ambiguous.
@@ -55,10 +52,7 @@ async function codexConfig(launchCommand: string[] | undefined, { cwd, env }: Cl
   return config && typeof config === "object" ? record(config) : undefined;
 }
 
-/**
- * The base URL of the custom model provider Codex selects outside any project, read from its
- * configuration alone; undefined for its own service or when OPENAI_BASE_URL outranks it.
- */
+/** Undefined for Codex's own service or when OPENAI_BASE_URL outranks its configuration. */
 export async function codexBaseUrl(launchCommand: string[] | undefined, env: NodeJS.ProcessEnv, read: CodexConfigReader): Promise<string | undefined> {
   if (env.OPENAI_BASE_URL) return undefined;
   const config = await codexConfig(launchCommand, { cwd: cliHome(env), env }, read);
@@ -68,9 +62,8 @@ export async function codexBaseUrl(launchCommand: string[] | undefined, env: Nod
 }
 
 /**
- * The route a Codex session is being opened on, when launched so. A base URL in the environment is
- * known without asking Codex, which is started to read its configuration only for a provider that
- * trusts a Codex gateway; without the reading a gateway is never taken for the session's.
+ * Codex is started to read its configuration only for a provider that trusts a Codex gateway; without the reading a
+ * gateway is never taken for the session's.
  */
 export async function openedCodexRoute(launchCommand: string[] | undefined, options: CliOptions, trustsGateway: boolean, read: CodexConfigReader): Promise<string> {
   const ownUrl = options.env.OPENAI_BASE_URL;

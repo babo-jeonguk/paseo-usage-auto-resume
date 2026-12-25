@@ -25,10 +25,6 @@ function jwt(value: unknown): Record<string, unknown> {
   catch { return {}; }
 }
 
-/**
- * Credits, spending controls and the reached-limit type only say whether usage could run past a
- * window. The exact model's availability, else the 5-hour and weekly windows, decide.
- */
 function codexUsage(usage: Record<string, unknown>, identity: string, model: string): SubscriptionCheck {
   const specific = record(record(usage.model_usage)[model]);
   if (specific.available === true) return { auth: "subscription", status: "ready", identity, windows: [] };
@@ -43,12 +39,6 @@ function codexUsage(usage: Record<string, unknown>, identity: string, model: str
   return rolling(windows, identity);
 }
 
-/**
- * An access token's quota as Codex's app-server reads it. The backend's own usage permission
- * decides when given; otherwise the stopped model's bucket, else the `codex` bucket, decides as
- * rolling windows do. The workspace and user name the seat; the token does not, so rotating it
- * keeps the reservation.
- */
 function codexRateLimits(response: unknown, accountRead: Record<string, unknown>, model: string): SubscriptionCheck {
   const limits = record(response);
   const accountId = string(limits.accountId), userId = string(accountRead.userId);
@@ -68,7 +58,6 @@ function codexRateLimits(response: unknown, accountRead: Record<string, unknown>
   return rolling(windows, identity);
 }
 
-/** The trusted URL a configured base URL exactly matches once normalized. */
 function trustedMatch(trusted: readonly string[], raw: string | undefined): string | undefined {
   const url = raw ? normalizeGatewayUrl(raw) : null;
   return url === null ? undefined : trusted.find((entry) => entry === url);
@@ -86,7 +75,6 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
     if (env.CODEX_ACCESS_TOKEN === PLACEHOLDER) return unknownCheck();
     const snapshot = await codex(binary, [], options);
     const route = codexRoute(record(record(snapshot.config).config));
-    // A base URL for the built-in provider is excluded like OPENAI_BASE_URL, trusted or not.
     if (route.kind === "builtin" && route.baseUrl) return apiCheck();
     const gateway = trustedMatch(trusted, route.baseUrl);
     if (gateway && route.kind === "custom") {
@@ -119,11 +107,9 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
     if (gatewayRoute(openedRoute)) return { ...unknownCheck(), gateway: model ? trustedGatewayIdentity("codex", null, model) : null };
     if (uncertain) return unknownCheck();
     if (method !== "chatgpt") {
-      // An access token's quota is read by Codex itself, which attaches the credential.
       if (!account.planType || !model) return unknownCheck();
       return codexRateLimits(snapshot.rateLimits, accountRead, model);
     }
-    // The home Codex reports is the one it read; older versions leave it to the same defaults.
     const home = string(snapshot.home) ?? (env.CODEX_HOME || join(cliHome(env), ".codex"));
     const auth = record(await readJson(join(home, "auth.json")));
     if (auth.auth_mode !== "chatgpt") return unknownCheck();

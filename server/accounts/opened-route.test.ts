@@ -7,8 +7,7 @@ import type { TrustedGateways } from "../../shared/settings";
 import { readOpenedRoute } from "./opened-route";
 import { nowhere } from "./test-home";
 
-// What a session's opening saves of its route, and what is read to tell it. The texts are written out
-// as reservations hold them.
+// The texts are written out as reservations hold them.
 
 const A = "https://a.example", B = "https://b.example";
 const AT_A = "5224b8d23cc5bb9b85488acd4a74c927d6608ec0af7a8ca25a306e9c995dcee5";
@@ -25,10 +24,8 @@ const opening = (cli: Opening["cli"], provider: { env?: Env; command?: string[] 
 const trusts = (trustedGateways: TrustedGateways) => ({ trustedGateways });
 const TRUSTING = trusts({ work: { cli: "codex", urls: [A] } });
 const CUSTOM = { config: { model_provider: "pool", model_providers: { pool: { base_url: A } } } };
-/** Answers with `value`, or fails with it when it is an error. */
 const answers = async (value: unknown) => { if (value instanceof Error) throw value; return value as never; };
 
-/** What the opening tells, or the error it ends with, and what it asked for on the way. */
 async function told(reading: Opening | undefined | Error, settings: unknown = null, codex: unknown = {}) {
   const asked: string[] = [];
   const route = await readOpenedRoute(
@@ -39,7 +36,6 @@ async function told(reading: Opening | undefined | Error, settings: unknown = nu
   return { route, asked };
 }
 
-/** A Claude configuration folder whose settings file has this `env`, or cannot be read. */
 async function claudeHome(root: string, env: Env | "unreadable"): Promise<Env> {
   const home = await mkdtemp(join(root, "claude-"));
   const file = join(home, "settings.json");

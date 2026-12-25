@@ -10,7 +10,6 @@ import { createCodexCheck, type CodexDeps } from "./codex-usage";
 import { createClaudeCheck, type ClaudeDeps } from "./claude-usage";
 import { apiCheck, type NativeRequest } from "./native-check";
 
-/** Uses native status and read-only endpoints; never requests model turns or token refresh. */
 export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): SubscriptionReader {
   const checkCodex = createCodexCheck(deps);
   const checkClaude = createClaudeCheck(deps);
@@ -24,8 +23,6 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
       const cli = cliFor(config, agent.provider);
       if (cli !== source) return { ...unknownCheck(), cliChanged: { to: cli } };
       const runtime = providerLaunch(config, agent.provider);
-      // A missed session-open hook (a session opened before this plugin loaded) leaves the daemon
-      // and provider environment, as v1.2.0 used; only values other session-open hooks add are unseen.
       const env = applyLaunch({ ...process.env, ...runtime.env }, launch, session?.tokens);
       // Status probes must not claim a running runtime proxy or inherit a parent Claude session.
       for (const key of Object.keys(env)) if (key.startsWith("RUNTIME_PROXY_") || ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_AGENT_SDK_VERSION"].includes(key)) delete env[key];
@@ -39,8 +36,6 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
             at, mode,
           );
         case "antigravity":
-          // Antigravity has no quota probe or account identity. API routes are excluded here, an
-          // unreadable config waits for verification, and otherwise the notice decides.
           if (env.GEMINI_API_KEY || env.AGY_ADC_AUTH || env.GOOGLE_GEMINI_BASE_URL) return apiCheck();
           return { auth: "subscription", status: "ready" };
         case "codex":
@@ -48,8 +43,7 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
           const model = subscriptionModel(agent);
           const options = { cwd: agent.cwd, env };
           const command = runtime.command ?? [source];
-          // A configured one-command launcher can answer the same native status protocol. Arbitrary
-          // command arguments are ambiguous.
+          // A launcher with arguments of its own is ambiguous.
           if (command.length !== 1) return unknownCheck();
           const binary = command[0]!;
           const request: NativeRequest = { binary, options, model, at, mode,

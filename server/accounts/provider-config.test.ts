@@ -3,8 +3,6 @@ import { test } from "node:test";
 import type { DaemonConfig } from "../paseo/paseo";
 import { accountDirectoryOverride, cliFor, providerLaunch } from "./provider-config";
 
-// What a configured provider takes from the providers it extends.
-
 const config = (providers: Record<string, unknown>) => ({ providers }) as unknown as DaemonConfig;
 
 test("a provider runs the CLI its chain ends at, whatever else its entries hold", () => {

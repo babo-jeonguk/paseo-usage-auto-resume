@@ -7,8 +7,6 @@ import { cliHome } from "./cli-launch";
 import { discoverGateway, discoverProviders } from "./providers";
 import { scriptedPaseo } from "../paseo/test-paseo";
 
-// What the Settings screen learns about each provider, including the account it signs in as.
-
 type Entry = { provider: string; label?: string; enabled?: boolean };
 const discover = (entries: Entry[], providers: Record<string, unknown>) => discoverProviders(scriptedPaseo({
   configuration: [{ config: { providers } }],
@@ -18,7 +16,7 @@ const discover = (entries: Entry[], providers: Record<string, unknown>) => disco
 const jwt = (claims: Record<string, unknown>) => ["header", Buffer.from(JSON.stringify(claims)).toString("base64url"), "signature"].join(".");
 const profile = (email: string) => ({ "https://api.openai.com/profile": { email } });
 
-/** Homes holding what each CLI saves for its login; `text` is written as is. */
+/** `text` is written as is. */
 async function homes(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "providers-"));
   t.after(() => rm(root, { recursive: true, force: true }));

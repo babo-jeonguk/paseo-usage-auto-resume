@@ -57,7 +57,6 @@ async function codexEmail(codexHome: string): Promise<string | null> {
   );
 }
 
-/** The email a provider of this CLI signs in as, or null when it cannot be read. */
 async function providerEmail(config: DaemonConfig, provider: string, source: UsageSource): Promise<string | null> {
   switch (source) {
     case "codex": {
@@ -73,7 +72,6 @@ async function providerEmail(config: DaemonConfig, provider: string, source: Usa
   }
 }
 
-/** Every provider the daemon knows that runs Claude, Codex, Antigravity, or OpenCode, with the account it signs in as. */
 export async function discoverProviders(paseo: ProvidersPaseo): Promise<DiscoveredProvider[]> {
   const [{ entries }, { config }] = await Promise.all([paseo.providers(), paseo.configuration()]);
   const found = entries.flatMap((entry) => {
@@ -94,11 +92,6 @@ export async function discoverProviders(paseo: ProvidersPaseo): Promise<Discover
 /** The base paths gateways are known to serve. Any other path may carry a key, so its URL is never suggested. */
 const SUGGESTED_PATHS = ["/", "/v1", "/backend-api/codex"];
 
-/**
- * The gateway base URL one provider is configured with, to suggest in Settings: the one Claude is
- * configured with, or the one Codex reports; null without a usable one. Only configuration is
- * read: nothing is saved, and neither the gateway nor an account is contacted.
- */
 export async function discoverGateway(
   paseo: ProvidersPaseo,
   { id, cli }: { id: string; cli: TrustedGatewayCli },

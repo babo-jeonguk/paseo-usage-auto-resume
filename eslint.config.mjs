@@ -63,6 +63,7 @@ export default defineConfig([
       "shared/*",
       "server/paseo/*",
       "server/session/*",
+      "server/accounts/*",
     ],
     plugins: { comments: commentRules },
     rules: {
