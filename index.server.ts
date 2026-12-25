@@ -44,7 +44,7 @@ export default function contribute(server: PluginServerContext) {
   void resumer.recover();
 
   // Turning background resumption on must start a scan: stops of background agents were skipped while it was off, and
-  // they would otherwise get no reservation before the next plugin start.
+  // they could otherwise stay without a reservation until the next plugin start.
   let resumeBackground = false;
   const onProviderSettings = (current: Awaited<ReturnType<typeof settings.read>>) => {
     resumer.providerSettingsChanged(current.status === "ready" ? current.values : null);
@@ -88,8 +88,8 @@ export default function contribute(server: PluginServerContext) {
       void push({ revision }).catch((error) => console.error("[usage-auto-resume] could not push a change", String(error)));
     }, signal);
   });
-  // Opening the screen must also call `resumer.attach`: after a restart the plugin has no Paseo API until a hook or a
-  // request brings one, and without agent activity no due reservation would be sent.
+  // Opening the screen must also call `resumer.attach`: after a restart the plugin has no Paseo API and sends no due
+  // reservation until a hook or a request brings one, and this request may be the first.
   server.handle(listScheduledRpc, async (_input, { paseo }) => {
     const host = bind(paseo);
     void resumer.attach(host);

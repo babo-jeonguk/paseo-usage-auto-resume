@@ -11,7 +11,7 @@ export function codexLbUsageUrl(baseUrl: string): string | null {
 
 /**
  * codex-lb (seen at 8fed204) reports a key's own limits in `limits` and those of its account pool in `upstream_limits`.
- * For a key without limits of its own, `limits` only repeats the pool's.
+ * Both apply, so neither may replace the other. For a key without limits of its own, `limits` only repeats the pool's.
  */
 export function codexLbUsage(usage: Record<string, unknown>, identity: string, model: string): SubscriptionCheck {
   const entries = (value: unknown) => (Array.isArray(value) ? value.map(record) : []);

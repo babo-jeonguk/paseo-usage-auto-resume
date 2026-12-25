@@ -33,9 +33,9 @@ export function createSettingsRetirement(deps: {
   }
 
   /**
-   * Reservations of a provider that is turned off must go without reading the agent, so that a closed connection or a
-   * failed read cannot keep them. For background agents the agent has to be read: a subagent or an unreadable agent is
-   * left to the due-time check, which gives the right reason.
+   * Pending reservations of a provider that is turned off must go without reading the agent, so that a closed
+   * connection or a failed read cannot keep them. For background agents the agent has to be read: a subagent is left to
+   * the due-time check, which gives the right reason, and an unreadable agent shows nothing.
    */
   async function reconcileProviders(): Promise<void> {
     const settings = await readSettings();

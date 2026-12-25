@@ -83,8 +83,10 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
       if (!model) return { ...unknownCheck(), gateway: null };
       const identity = trustedGatewayIdentity("codex", gateway, model, route.name);
       // A missing `openedRoute` must count as agreement: a launch saved before routes were recorded has none, and its
-      // reservation could otherwise never be verified.
+      // reservation could otherwise not be verified.
       const { check, readsUsage } = gatewayCheck(identity, !openedRoute || openedRoute === route.opening, request);
+      // Nothing may be awaited between `gatewayCheck` and the usage request: trust removed meanwhile would not be seen,
+      // and the gateway's key would be sent to a gateway that is no longer trusted.
       if (!readsUsage) return check;
       const usageUrl = codexLbUsageUrl(gateway);
       const key = route.envKey ? string(env[route.envKey]) : undefined;
@@ -93,14 +95,14 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
           const usage = codexLbUsage(await json(usageUrl, { Authorization: `Bearer ${key}`, Accept: "application/json" }), identity, model);
           if (usage.windows?.length) return { ...usage, gateway: identity };
         } catch {
-          // A usage read that fails must not fail the check: the reservation then follows the gateway's limit notice
-          // alone.
+          // A usage read that fails must not fail the check: the reservation can still follow the gateway's limit
+          // notice.
         }
       }
       return check;
     }
     // A base URL that is not trusted must count as API billing whatever login Codex reports. Without a reported login
-    // the check would otherwise end as unknown, and a reservation whose gateway is no longer trusted would wait instead
+    // the check would otherwise end as unknown, and a reservation whose gateway is no longer trusted could wait instead
     // of being canceled.
     if (route.baseUrl) return apiCheck();
     const method = record(snapshot.authStatus).authMethod;
@@ -123,8 +125,8 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
     const tokens = record(auth.tokens);
     const token = string(tokens.access_token), accountId = string(tokens.account_id);
     if (!token || !accountId || !model) return unknownCheck();
-    // The login in `auth.json` must be the one `account/read` described: the user may have signed in to another account
-    // in between, and that account's usage would decide.
+    // When both name an email, the login in `auth.json` must be the one `account/read` described: the user may have
+    // signed in to another account in between, and that account's usage would decide.
     const claims = jwt(record(tokens).id_token);
     if (string(claims.email) && string(account.email) && claims.email !== account.email) return unknownCheck();
     const identity = identityOf("codex", accountId, model);

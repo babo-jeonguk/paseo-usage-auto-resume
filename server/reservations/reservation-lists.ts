@@ -10,7 +10,7 @@ export function createReservationLists(deps: {
 }): { listScheduled(paseo: Paseo): Promise<ScheduledJob[]>; listHistory(paseo: Paseo): Promise<HistoryRow[]> } {
   /**
    * `paseo.agent` rejects on a closed connection instead of answering `missing`. That error must not be caught here, or
-   * every row would look as if its agent were gone.
+   * a row would look as if its agent were gone.
    */
   const shown = (read: AgentRead) => (read.kind === "found" ? read : null);
 

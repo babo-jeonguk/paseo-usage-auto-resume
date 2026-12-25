@@ -33,8 +33,8 @@ export function installConversationControls(client: PluginClientContext, Content
     loading = true;
     try {
       const { jobs } = await client.rpc(listScheduledRpc, {});
-      // `requested` means that the reservations changed while `client.rpc` ran. The answer may be older than that
-      // change and must not be shown; the list is read again right after.
+      // `requested` means that another read was asked for while `client.rpc` ran, because the reservations may have
+      // changed. The answer may be older than that change and must not be shown; the list is read again right after.
       if (stopped || requested) return;
       const seen = new Set<string>();
       for (const job of jobs) {

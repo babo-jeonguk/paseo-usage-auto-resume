@@ -46,7 +46,7 @@ export interface TurnAction {
 }
 
 /**
- * A new message or a finished turn must cancel whichever provider ran it: Paseo 0.19 can switch a conversation's
+ * A new message or a finished turn must count whichever provider ran it: Paseo 0.19 can switch a conversation's
  * provider under the same agent ID, and the reservation is for the conversation, which has moved on.
  */
 export function turnAction(row: ResumeJob | null, agent: PaseoAgent | null, event: TurnEvent, provider: string): TurnAction {
@@ -84,8 +84,9 @@ export function agentGate(job: ResumeJob, agent: PaseoAgent | null, mode: "auto"
   if (agent.provider !== job.provider) return canceled("provider_changed", `provider changed to ${agent.provider}`);
   if (job.model !== undefined && !runsModel(agent, job.model, source)) return canceled("model_changed", "model changed");
   if (hasNewMessage(agent, job)) return NEW_MESSAGE;
-  // Paseo sets an agent to `closed` only to release its runtime, after an idle hour or at a daemon shutdown, and a send
-  // reopens the saved session, so `closed` must not cancel. The user ends an agent by archiving it.
+  // Paseo sets an agent to `closed` when it releases the runtime, for example after an idle hour or at a daemon
+  // shutdown, and a send reopens the saved session, so `closed` must not cancel. The user ends an agent by archiving
+  // it.
   if (!inTurn(agent) && !RESUMABLE.has(agent.status)) {
     return canceled("agent_busy", `agent is ${agent.status}`);
   }

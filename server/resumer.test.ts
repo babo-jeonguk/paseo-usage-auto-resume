@@ -2176,8 +2176,8 @@ test("startup scan does not hide unrelated discovery failures by retrying a narr
 });
 
 /**
- * Paseo's client does not export its `DaemonConnectionError` class to plugins, so the plugin and this test can only use
- * the error's name.
+ * Paseo's client does not export its `DaemonConnectionError` class to plugins, so a caller can recognize that error by
+ * its name, but not with `instanceof`.
  */
 const daemonClosed = (message: string) => Object.assign(new Error(message), { name: "DaemonConnectionError" });
 

@@ -223,6 +223,8 @@ export function noteEdit(d: Common & NoteRpc & { agentId: string }): Mutation<No
   return {
     mutationFn: async ({ note, reservation }) => {
       await queryClient.cancelQueries({ queryKey });
+      // The note is saved by the reservation's ID, without its time: a reservation that was moved while the note was
+      // written must still get the note, and one that replaced it must not.
       return setNote({ agentId, id: reservation, note });
     },
     onSuccess: (result, { note, reservation, opened }) => {

@@ -505,7 +505,7 @@ test("a running Codex is asked for its login in one session, and for rate limits
   assert.ok(login.result.identity);
   assert.deepEqual(login.sent, CODEX_REQUESTS);
 
-  // An older Codex refuses `getAuthStatus` (request 4).
+  // Codex may refuse `getAuthStatus` (request 4).
   for (const refusal of [{ 4: refused }, { 2: refused, 4: { result: { authMethod: "chatgpt" } } }]) {
     const { result, sent } = await check({ ...answers, ...refusal }, access);
     assert.deepEqual(result, UNBOUND);

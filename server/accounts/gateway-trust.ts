@@ -19,7 +19,8 @@ export interface GatewayTrust {
   observe(settings: ProviderSettings | null): void;
   /**
    * When the trust changes during a read and the result differs from that change, nothing shows which of the two is
-   * newer. The settings must then be read again, and a second difference gives null instead of a guess.
+   * newer. The settings must then be read again, and when the same happens during the second read, null is given
+   * instead of a guess.
    */
   read(): Promise<ProviderSettings | null>;
   read(provider: string): Promise<ProviderTrust | null>;
@@ -66,7 +67,7 @@ export function createGatewayTrust(source: () => Promise<ProviderSettings | null
       if (now !== again && !isLast(trustIn(settings))) return null;
     }
     // `unchanged` must count what others observed during the read (`began` to `ended`), but not what this read observes
-    // itself (`ended` to `found`). An `await` between `ended` and `found` would hide a change made by others.
+    // itself (`ended` to `found`). An `await` between `ended` and `found` could hide a change made by others.
     const ended = now;
     observe(settings);
     const found = now;

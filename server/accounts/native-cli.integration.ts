@@ -15,7 +15,7 @@ const onWindows = process.platform === "win32";
 const skip = tool ? false : "set NATIVE_CLI to claude or codex";
 const FAR_FUTURE_SECONDS = 4_102_444_800;
 
-// These variables must be removed, so that only the fixture homes of these tests decide which login the CLI and the
+// These variables must be removed, so that the environment of this machine does not decide which login the CLI and the
 // plugin see.
 for (const key of Object.keys(process.env)) {
   if (/^(CLAUDE_CONFIG_DIR|CLAUDE_SECURESTORAGE_CONFIG_DIR|CODEX_HOME|XDG_CONFIG_HOME|XDG_DATA_HOME|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CLAUDE_CODE_SSE_PORT|CLAUDE_AGENT_SDK_VERSION|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_.*|ANTHROPIC_.*|OPENAI_.*|CODEX_API_KEY|CODEX_ACCESS_TOKEN|RUNTIME_PROXY_.*)$/.test(key)) delete process.env[key];

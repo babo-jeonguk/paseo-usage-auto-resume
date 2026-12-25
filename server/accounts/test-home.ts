@@ -4,8 +4,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// Loaded before every test file, so none depends on the logins, settings files or gateways of the
-// machine running it.
+// Loaded before every test file, so that the Claude and Codex logins, settings files and gateways of the machine
+// running the tests do not count.
 
 export const nowhere = join(tmpdir(), `usage-auto-resume-${randomUUID()}`);
 process.env.CLAUDE_CONFIG_DIR = nowhere;

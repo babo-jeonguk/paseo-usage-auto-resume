@@ -40,8 +40,8 @@ export type ResumeJob = StoredJob & { id: string };
 
 export function decodeResumeJob(raw: unknown): ResumeJob | null {
   const checked = JobSchema.safeParse(raw);
-  // A row saved without an ID must get the same one at every read, or no change and no claim would match it. `dueAt`
-  // can be part of that ID, because only a write changes `dueAt` and the first write stores the ID.
+  // A row saved without an ID must get the same one at every read, or a claim and the user's changes would not match
+  // it. `dueAt` can be part of that ID, because only a write changes `dueAt` and the first write stores the ID.
   return checked.success
     ? { ...checked.data, id: checked.data.id ?? `${checked.data.agentId}@${checked.data.dueAt}` }
     : null;

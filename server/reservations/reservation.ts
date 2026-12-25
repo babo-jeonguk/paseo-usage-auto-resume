@@ -17,9 +17,9 @@ export function pinned(current: ResumeJob | null, pin: Pin): "pending" | "sendin
 }
 
 /**
- * A claim or a cancellation decided for `right` must fail when the stored reservation was moved, planned again or
- * replaced since. `enabled` and `note` are left out on purpose: they do not outdate the checks, and `claimEligible` and
- * `checkedSkip` look at `enabled` themselves.
+ * A claim or a cancellation decided for `right` must fail when the stored reservation was moved, changed by a new plan
+ * or replaced since. `enabled` and `note` are left out on purpose: they do not outdate the checks, and `claimEligible`
+ * and `checkedSkip` look at `enabled` themselves.
  */
 export const isSameJob = (left: ResumeJob | null, right: ResumeJob) =>
   left !== null && left.id === right.id && left.state === right.state && left.dueAt === right.dueAt &&
@@ -106,6 +106,8 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     resetAt: plan.kind === "reset" ? plan.resetAt.toISOString() : null,
     dueAt: keepTime ? kept!.dueAt : planned,
     baseline: stop.baseline,
+    // A pending reservation that is planned again must keep its first `stoppedAt`: delivery cancels for a prompt
+    // recorded after that time, and a prompt sent between the two stops could otherwise be missed.
     stoppedAt: kept?.stoppedAt ?? stop.stoppedAt,
     attempts,
     retries,
@@ -266,6 +268,8 @@ export function retirement(current: ResumeJob | null, request: Retire): Retireme
 
 export function turnOwns(current: ResumeJob | null, seen: TurnSeen): boolean {
   if (!seen.row) return current === null;
+  // The reservation this turn saw was removed since. Only a turn whose message is later than a pending reservation may
+  // plan a new one: any other turn could bring back what was removed.
   if (!current) {
     return seen.row.state === "pending" &&
       seen.initialMarker !== null && seen.initialMarker !== undefined &&
@@ -289,10 +293,12 @@ export interface ClaimTicket {
 }
 
 /**
- * When `launch` is no longer the one the claim wrote, the session was really opened again during the claim. Restoring
+ * When the route in `launch` is no longer the one the claim wrote, the session was really opened again since. Restoring
  * `prior` alone would lose the new route, so the restored reservation must take that route.
  */
 export function finishClaim(current: ResumeJob | null, ticket: Pick<ClaimTicket, "prior" | "claimId" | "launch">, action: "restore" | "failed" | "sent"): ResumeJob | null | undefined {
+  // `claimId` must match as well as the reservation's ID: a later claim of the same reservation is another send, which
+  // a late result of this one must not restore, remove or mark as sent.
   if (!current || current.state !== "sending" || current.id !== ticket.prior.id || current.claimId !== ticket.claimId) return undefined;
   if (action === "restore") {
     const { launch } = current;

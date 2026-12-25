@@ -91,8 +91,8 @@ function next(state: SessionState, event: SessionEvent): SessionState {
       return { ...noted, waiting: [...noted.waiting, { launch, read }] };
     }
     case "stopped":
-      // A stop on a provider the session did not open on must not count as a conflict: it only shows that an opening
-      // was missed.
+      // A stop on a provider the session did not open on must not count as a conflict by itself: it only shows that an
+      // opening was missed.
       return observe(state, event.provider, event.cli);
     case "recalled": {
       const { provider, launch, cli } = event;

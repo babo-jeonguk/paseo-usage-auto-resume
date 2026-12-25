@@ -10,8 +10,8 @@ const codexRouteFingerprint = (provider: string, url: string | undefined) =>
 
 /**
  * The text of `opening` must not change: saved reservations hold it, and those waiting on a gateway would no longer
- * match their gateway and never be sent. The text names the provider as well as the URL, because two custom providers
- * can share a base URL.
+ * match their gateway and would be held instead of sent. The text names the provider as well as the URL, because two
+ * custom providers can share a base URL.
  */
 type CodexRoute =
   | { kind: "builtin"; baseUrl: string | undefined; opening: string; excludesLogin: boolean }

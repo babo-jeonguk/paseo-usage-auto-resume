@@ -193,7 +193,7 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
       savingAgain = true;
       for (const agentId of [...unsaved.keys()]) {
         const change = unsaved.get(agentId);
-        // All agents' conflicts are in one file, so when one save fails the others would fail too.
+        // All agents' conflicts are in one file, so when one save fails the others will most likely fail too.
         if (change && !(await store(agentId, change))) break;
       }
       savingAgain = false;

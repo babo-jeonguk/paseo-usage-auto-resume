@@ -37,7 +37,7 @@ function routeCancellation(job: ResumeJob, check: SubscriptionCheck, trust: Prov
 
 /**
  * A gateway that the stop did not verify, or that the session does not prove, may not be the one the conversation
- * started on, so it must only hold the reservation and never be saved on it.
+ * started on, so it must not let the continue go and must never be saved on the reservation.
  */
 const unprovenGateway = (job: ResumeJob, check: SubscriptionCheck): boolean =>
   onGateway(check) && (!job.identity || check.identity !== job.identity);
@@ -50,8 +50,8 @@ function decideUsage(job: ResumeJob, mode: Mode, at: Date, check: SubscriptionCh
     ? { ...check, status: "unknown" }
     : check;
   if (mode === "manual") {
-    // Only the account's own usage may hold a continue the user asked for, not `job.resetAt`: the reset time in the
-    // limit notice may be outdated.
+    // `job.resetAt` must not hold a continue the user asked for: the reset time in the limit notice may be outdated.
+    // What the check shows now decides.
     const hold = usageHold(effective, at);
     if (hold.kind === "used_up") return { kind: "keep", answer: { result: "used_up", until: hold.renews?.toISOString() ?? null } };
     if (hold.kind === "unverified") return { kind: "keep", answer: { result: "unverified", waiting: hold.waiting } };
@@ -64,13 +64,13 @@ function decideUsage(job: ResumeJob, mode: Mode, at: Date, check: SubscriptionCh
 
 /**
  * After a crash of Paseo 0.19.0 or 0.19.1, `lastUserMessageAt` can be older than the last prompt's row, so the rows
- * must be checked too. `since` must be the plugin's own time of the stop, never `lastUserMessageAt`, which Paseo does
- * not set at the same moment as a row's time.
+ * must be checked too. `since` must be the stop's saved time, which is on the daemon host's clock like the rows, not
+ * `lastUserMessageAt`: Paseo sets that at another moment than the row's time.
  */
 function promptRecordedAfter(timeline: readonly AgentTimelineEntry[], since: string): boolean {
   const after = Date.parse(since);
   // Rows without `clientMessageId` must not count: Paseo rebuilt them from the provider's history and stamped them with
-  // the time of the rebuild, so an old prompt would look new.
+  // the time of the rebuild, so an old prompt could look new.
   return timeline.some(({ item, timestamp }) => item.type === "user_message" && !!item.clientMessageId && Date.parse(timestamp) > after);
 }
 
@@ -98,7 +98,8 @@ export function createReservationDelivery(deps: {
   const overloadRetry = async () => (await readResumeSettings())?.overloadRetry ?? null;
   /**
    * The session's launch must be saved together with the identity: after a token rotation and a restart only the new
-   * token is available, and a row that still holds the old token's fingerprint could never be verified.
+   * token is available, and a row with the old token's fingerprint could not be verified. Nothing may be saved once
+   * `session.holds()` is false: the session may run on another route.
    */
   const verifiedFacts = (job: ResumeJob, check: SubscriptionCheck, session: AssessedRoute) =>
     check.identity && !unprovenGateway(job, check) && session.holds() ? { identity: check.identity, launch: session.launch } : {};
@@ -213,8 +214,8 @@ export function createReservationDelivery(deps: {
       return cancel({ ...NEW_MESSAGE, title });
     }
     // The agent and the switches must be read again: the usage check took seconds, and Paseo's send unarchives an
-    // agent, clears its permission requests and can replace a running turn. The agent comes first, so that a switch
-    // turned off during the agent read is still seen.
+    // agent, clears its permission requests and can replace a running turn. The agent comes first and the Labs switch
+    // last, so that a switch turned off during the reads before it is still seen.
     const latestAgent = agentOrThrow(await paseo.agent(job.agentId));
     const latestTitle = (latestAgent && titleOf(latestAgent)) ?? title;
     const latestRead = await providerGate(latestTitle);
@@ -246,14 +247,15 @@ export function createReservationDelivery(deps: {
     const sameSession = observation.against(latestAgent);
     const authorized = () => sameSession() && session.holds() && latestRead.use(check) === "current";
     // The claim must be saved before the send. A crash during the send, or a tick and Resume now at the same moment,
-    // would otherwise send a second continue.
+    // could otherwise send a second continue. `rows.claim` decides on the stored row: a reservation turned off during
+    // the checks stops a tick, but not Resume now.
     const claim = await rows.claim(job, mode, verifiedFacts(job, check, session), authorized);
     if (claim.result === "changed") return withdraw(latestTitle);
     if (claim.result !== "claimed") return { result: claim.result };
     const { ticket } = claim;
     const note = ticket.prior.note;
-    // The prompt must be read after the claim, so that a prompt saved during the checks is the one sent. A failed read
-    // must not throw, which would leave the reservation `sending`; the built-in prompt is sent instead.
+    // The prompt must be read after the claim, so that a custom prompt saved during the checks still counts. A failed
+    // read must not throw, which would leave the reservation `sending`; the built-in prompt is sent instead.
     const custom = (await readResumeSettings())?.continuePrompt ?? null;
     // The trust must be read after the claim and the prompt, so that trust removed during either is still seen.
     // Settings that cannot be read must stop the send even if no change was observed.

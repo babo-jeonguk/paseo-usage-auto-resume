@@ -97,8 +97,8 @@ type GoCandidate = { key: string; identity: string };
 const hostsSession = (db: DatabaseSync, sessionId: string): boolean =>
   db.prepare(SESSION_HOST).get(sessionId) !== undefined;
 
-// A row with a NULL or non-string value must still count as present. If that row counted as missing, `auth.json` would
-// replace the credential from the database.
+// A row with a NULL or non-string value must still count as present. If that row counted as missing, another
+// credential, such as the one in `auth.json`, could be used in its place.
 const rowOf = (value: unknown): CredentialRow | undefined => {
   if (!value || typeof value !== "object") return undefined;
   const row = record(value);

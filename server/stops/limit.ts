@@ -32,8 +32,7 @@ const CREDIT_NOTICE = /your workspace is out of credits|you(?:'|’)?re out of u
 const NOTICE_MAX_CHARS = 800;
 
 /**
- * Only codes that always mean a limit that renews. A generic HTTP 429 must stay out, because it can also mean a billing
- * stop.
+ * Only codes that name a limit that renews. A generic HTTP 429 must stay out, because it can also mean a billing stop.
  */
 const LIMIT_CODES = new Set([
   "rate_limit", "rate_limit_exceeded", "rate_limit_error", "usage_limit_reached", "usage_limit_exceeded", "usagelimitexceeded",
@@ -121,8 +120,8 @@ const RENEWAL_END = /^[ \t]*(?:$|\r?\n|[!?;·"]|\.(?!\d))/;
 
 /**
  * A provider's error is long and can mention several times, so a reset may only be used when all marked times agree. No
- * time (`undefined`) and a contradiction (`null`) must stay apart: only the first may fall back to a notice in the
- * timeline.
+ * time (`undefined`) and a contradiction or an invalid time (`null`) must stay apart: only the first may allow a notice
+ * in the timeline to be used instead.
  */
 function statedRenewal(texts: readonly string[], observedAt: Date): Date | null | undefined {
   let reset: Date | undefined;

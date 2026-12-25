@@ -1,4 +1,4 @@
-// Run by e2e.mjs only: in its claude suite, with --ui 1 and without --min 1.
+// Run by e2e.mjs only: in its claude suite, with --ui 1, without --min 1 and without --overload 1.
 import assert from 'node:assert/strict';
 import { gatewaySettings, manualGateway, unfinishedGateway } from './gateway-settings.mjs';
 import { createRequire } from 'node:module';

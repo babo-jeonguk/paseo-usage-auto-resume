@@ -136,7 +136,7 @@ type EntryCheck =
 
 /**
  * An entry the user did not change must return `job.dueAt`: the field has no seconds, so a time computed from the entry
- * would move the reservation up to a minute earlier.
+ * could differ from it and move the reservation.
  */
 function checkTime(time: TimeDraft, job: ScheduledJob, now: number): EntryCheck {
   const typed = parseTime(time.entry.text);

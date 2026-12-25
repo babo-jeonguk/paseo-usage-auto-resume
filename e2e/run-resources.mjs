@@ -8,8 +8,8 @@ const endedWithin = async (child, ms) => {
   for (const until = Date.now() + ms; !ended(child) && Date.now() < until;) await sleep(100);
   return ended(child);
 };
-// POSIX children lead a group of their own (they are started detached), so what they started goes with them.
-// Only for a child that was still running: the system may give the number of one that ended to another process.
+// On POSIX a child leads its own process group (it is started detached), so what it started is ended with it. The first
+// signal may only go to a child that still runs: the system may give the number of an ended one to another process.
 const killTree = (child, signal) => {
   if (isWin) { try { execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {} return; }
   try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch {} }
@@ -58,7 +58,8 @@ export function runResources(host) {
       await waitForExit();
     },
     async crash() {
-      // The foreground `paseo daemon run` supervises a worker; kill both and the process group.
+      // The foreground `paseo daemon run` supervises a worker process, so the worker must be killed too, and on POSIX
+      // the whole process group.
       const worker = await host.workerPid().catch(() => null);
       await disconnect();
       try { if (worker) process.kill(worker, 'SIGKILL'); } catch {}

@@ -25,8 +25,8 @@ const GIT_SOURCE = args.source ?? 'git:babo-jeonguk/paseo-usage-auto-resume';
 const OLD_REF = args.from ?? 'v1.2.2', NEW_REF = args.to ?? 'main';
 let oldRevision = '';
 const PLUGIN = 'usage-auto-resume';
-// Must be part of `DEFAULT_CONTINUE_PROMPT` in shared/prompt.ts. With another text the run would find no sent continue,
-// so a mismatch ends the run at once.
+// Must be part of `DEFAULT_CONTINUE_PROMPT` in shared/prompt.ts: with another text the run would find no sent continue.
+// The check only looks for the text somewhere in that file.
 const DEFAULT_MARK = 'Continue the unfinished work from where it stopped.';
 if (!readFileSync(join(here, '..', 'shared', 'prompt.ts'), 'utf8').includes(DEFAULT_MARK)) {
   throw new Error('e2e DEFAULT_MARK drifted from shared/prompt.ts');
@@ -75,7 +75,8 @@ const note = (item, suite, name, ev) => { results.push({ item, suite, ok: null, 
 
 const readJobs = async () => existsSync(jobsFile) ? JSON.parse(await readFile(jobsFile, 'utf8')).jobs : [];
 const readHistory = async () => existsSync(historyFile) ? JSON.parse(await readFile(historyFile, 'utf8')).entries : [];
-// Windows refuses to rename over a file another process (the plugin) has open, unlike POSIX; the refusal ends on its own.
+// Windows can refuse to rename over a file that another process (the plugin) has open, unlike POSIX; the refusal ends
+// when that process closes the file.
 const replace = async (path, text) => {
   await writeFile(path + '.tmp', text);
   for (const until = Date.now() + 10000; ; await sleep(100)) {
@@ -296,8 +297,8 @@ const checkStartupScan = (S, provider, title) => step(11, S, 'startup scan: agen
     await sleep(3000);
     assert.equal(await jobOf(h.id), undefined, 'reservation made while plugin disabled');
   } finally {
-    // Must run even when a step in the `try` fails: the plugin would otherwise stay disabled for the items after this
-    // one.
+    // `enablePlugin` must run even when a step in the `try` fails: the plugin would otherwise stay disabled for the
+    // items after this one.
     await setModel(API[S], { mode: 'text' });
     await resources.client.enablePlugin(PLUGIN);
   }
@@ -922,8 +923,6 @@ try {
   log('FATAL', e?.stack ?? e);
   results.push({ item: 'fatal', suite: '-', ok: false, name: 'harness', ev: String(e?.stack ?? e).slice(0, 800) });
 }
-// This must stay inside `resources.use`: a report that cannot be written must not leave the daemon and its helpers
-// running.
   const reqs = existsSync(modelLog) ? allRequests() : [];
   const summary = { label, paseoVersion, platform: process.platform, node: process.version, suites, eventLoopMaxMs: Math.round(loopDelay.max / 1e6), fakeRequestsTotal: reqs.length,
     fakeRequestsCounted: reqs.filter((r) => r.counted).length, byApi: Object.fromEntries(['claude', 'codex', 'agy', 'other'].map((k) => [k, reqs.filter((r) => r.api === k).length])),

@@ -21,7 +21,7 @@ export function createRowFile<T>(options: {
 } {
   const { path, noun, field, decode, strict, onChange } = options;
   // Hooks and the tick change the same file in one process, so every read and change must go through this queue: of two
-  // changes that overlap, one would be lost.
+  // changes that overlap, one could be lost.
   let tail: Promise<unknown> = Promise.resolve();
   const serialize = <R>(work: () => Promise<R>): Promise<R> => {
     const next = tail.then(work, work);

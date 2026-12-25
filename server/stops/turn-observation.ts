@@ -100,8 +100,8 @@ interface TurnContext {
 }
 
 /**
- * Must be called before anything more is awaited: a continue being sent at this moment must see that the stop
- * contradicts its route, even when the stop itself gets no reservation.
+ * Must be called before anything more is awaited: a continue being sent at this moment must see a stop that contradicts
+ * its route, even when the stop itself gets no reservation.
  */
 type NoteStop = (source: UsageSource | null) => void;
 
@@ -184,8 +184,8 @@ function tailEvidence(
       if (outcome.kind === "completed" && isNotificationOnlyTurn(entries, turnId)) return { kind: "notification-only" };
       const limit = detectLimitStop(view, observedAt);
       if (limit) return { kind: "limit", resetAt: limit.resetAt };
-      // The overload verdict must stay a function of the CLI: the first and the final judgment each read the Labs
-      // switch and the CLI themselves, at different times.
+      // The overload verdict must stay a function of the CLI: the final judgment may read the Labs switch and the CLI
+      // again, and can get other answers than the first one.
       return (source: UsageSource | null): EndVerdict => {
         if (source && detectOverloadStop(view, source)) return { kind: "overload", source };
         if (outcome.kind === "completed") return { kind: "finished" };
@@ -326,7 +326,7 @@ export function createLiveTurns(deps: {
     if (final.decision) {
       if (final.decision.kind === "block") return null;
       if (final.decision.kind === "finished") {
-        // A turn proven to have finished must cancel its reservation even when the session changed meanwhile, so
+        // A turn proven to have finished can cancel its reservation even when the session changed meanwhile, so
         // `observation.admit` must not be asked first.
         await settleFinalFinished(context, final);
         return null;
@@ -348,7 +348,8 @@ export function createLiveTurns(deps: {
     const agentId = event.agent.id;
     const subagentHook = isSubagent(event.agent);
     // The reservation and the agent's message time must be read before the timeline. A prompt sent during the timeline
-    // read would otherwise become this stop's baseline and never be recognized as a new message.
+    // read would otherwise become this stop's baseline and not count as a new message, and a reservation stored
+    // meanwhile would be taken for the one this turn saw and could be changed or removed.
     const seenRow = (await rows.list()).find((job) => job.agentId === agentId) ?? null;
     if (subagentHook && (!seenRow || seenRow.state === "sending")) return;
     const observedAt = now();
@@ -373,8 +374,8 @@ export function createLiveTurns(deps: {
     }
     const { provider } = event.agent;
     let agent = initialAgent;
-    // A stop may only be noted when the agent is no subagent, still runs the provider the turn ended on and has no
-    // other turn running: any other stop says nothing about this session and could put it in conflict.
+    // A stop must not be noted for an agent known to be a subagent, to run another provider than the turn ended on or
+    // to have another turn running: such a stop says nothing about this session and could put it in conflict.
     const noteStop: NoteStop = (source) => {
       if (subagentHook || activeTurnConflicts(agent, turnId)) return;
       if (agent && (agent.provider !== provider || isSubagent(agent))) return;
@@ -462,8 +463,8 @@ export function createLiveTurns(deps: {
     try {
       await firstPass(event, paseo, observation);
     } catch (error) {
-      // A closed connection decides nothing about the turn, so its reservation must stay as it is. A scan after the
-      // restart can still find the stop.
+      // A closed connection decides nothing about the turn, so its reservation must not be changed here. A scan after
+      // the restart can still find a limit stop.
       if (isConnectionClosed(error)) return log("turn end stopped: the daemon connection closed");
       throw error;
     } finally {

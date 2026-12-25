@@ -50,6 +50,8 @@ async function claudeGateway(request: NativeRequest): Promise<SubscriptionCheck 
   const { options, model, trusted, openedRoute: opened, ownUrl } = request;
   const { env, cwd } = options;
   const url = await claudeBaseUrl(env, cwd);
+  // Claude Code ignores `ANTHROPIC_BASE_URL` while a cloud provider (Bedrock, Vertex or Foundry) is switched on. The
+  // session must then not be checked as one on a gateway, even if it opened on a trusted one: it counts as API billing.
   if (!url && env.ANTHROPIC_BASE_URL) return null;
   const openedRoute = gatewayRoute(opened);
   if (!trusted.length) return url || openedRoute ? apiCheck() : null;
@@ -93,7 +95,8 @@ export function createClaudeCheck(deps: ClaudeDeps): NativeCheck {
       const profile = await answer("https://api.anthropic.com/api/oauth/profile", headers);
       if (profile.status === 403 && record(record(record(profile.body).error).details).error_code === "oauth_scope_insufficient") {
         // Claude's API answers `oauth_scope_insufficient` to a valid setup token that may only make model requests. Its
-        // usage cannot be read, so the check has to be `ready` and the limit notice alone decides when to continue.
+        // usage cannot be read, so the check has to be `ready`: the reset in the limit notice, or the retry delays
+        // without one, then decide when to continue.
         return { auth: "subscription", status: "ready", identity: identityOf("claude", fingerprint("CLAUDE_CODE_OAUTH_TOKEN", token), model) };
       }
       if (profile.status !== 200) return unknownCheck();

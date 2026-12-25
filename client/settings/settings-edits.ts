@@ -143,6 +143,8 @@ function trustGateways(values: ProviderSettings, provider: { id: string; cli: Tr
 function bindProviders(state: State, settings: Providers, effects: Effects): Bound<ProviderEdits> {
   const { feedback, afterCommit } = feedbackFor(state, settings, effects);
   if (settings.status === "ready") {
+    // `values` and `revision` must come from the same render, here and in `bindResume`: Paseo refuses a save whose
+    // revision is outdated, and old values saved with a newer revision could undo a change made on another client.
     const { values, revision } = settings;
     const edits: ProviderEdits = {
       ...feedback,
