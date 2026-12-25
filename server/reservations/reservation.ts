@@ -17,8 +17,8 @@ export function pinned(current: ResumeJob | null, pin: Pin): "pending" | "sendin
 }
 
 /**
- * A claim or a cancellation decided for `right` must fail when the stored reservation was moved, changed by a new plan
- * or replaced since. `enabled` and `note` are left out on purpose: they do not outdate the checks, and `claimEligible`
+ * A claim or a cancellation decided for `right` must fail when the stored reservation was replaced or a field compared
+ * here changed since. `enabled` and `note` are left out on purpose: they do not outdate the checks, and `claimEligible`
  * and `checkedSkip` look at `enabled` themselves.
  */
 export const isSameJob = (left: ResumeJob | null, right: ResumeJob) =>

@@ -301,8 +301,8 @@ export function createResumer(options: {
       if (agent.status === "closed" && !(Date.parse(agent.lastUserMessageAt ?? "") >= since)) continue;
       if (agent.activeTurn || agent.pendingPermissions.length > 0 || agent.attentionReason === "permission") continue;
       if (!settings.resumeBackground && (await paseo.isBackground(agent))) continue;
-      // The stop's time must be `updatedAt`, which Paseo moves when a turn ends, not the current time: a prompt
-      // recorded between the two would otherwise not count as a new message.
+      // The stop's time must be `updatedAt`, which Paseo moves when a turn ends, not the current time: delivery cancels
+      // for a prompt recorded after the stop's time, and could otherwise miss one recorded between the two.
       const observedAt = new Date(agent.updatedAt);
       let stop = null;
       if (agent.status !== "idle" && agent.lastError) {
@@ -343,9 +343,9 @@ export function createResumer(options: {
         try {
           await delivery.attempt(job, paseo, at, "auto");
         } catch (error) {
-          // Without a connection no other reservation can be checked either, so the tick ends. A reservation that is
-          // still pending stays as it is, and the first tick after a reconnect checks it again; one that was already
-          // claimed is not sent again.
+          // Without a connection the agents of the other reservations cannot be read either, so the tick ends. A
+          // reservation that is still pending and due is checked again by a later tick; one that was already claimed is
+          // not sent again.
           if (isConnectionClosed(error)) return log("due checks stopped: the daemon connection closed");
           console.error(`[usage-auto-resume] resume check failed for ${job.agentId}`, String(error));
         }

@@ -348,7 +348,7 @@ export function createLiveTurns(deps: {
     const agentId = event.agent.id;
     const subagentHook = isSubagent(event.agent);
     // The reservation and the agent's message time must be read before the timeline. A prompt sent during the timeline
-    // read would otherwise become this stop's baseline and not count as a new message, and a reservation stored
+    // read could otherwise become this stop's baseline and not count as newer than it, and a reservation stored
     // meanwhile would be taken for the one this turn saw and could be changed or removed.
     const seenRow = (await rows.list()).find((job) => job.agentId === agentId) ?? null;
     if (subagentHook && (!seenRow || seenRow.state === "sending")) return;

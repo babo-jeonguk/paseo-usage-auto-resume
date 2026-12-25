@@ -150,8 +150,8 @@ export function createStoredReservations(deps: {
     try {
       for (const [agentId, route] of [...unsavedRoutes]) await saveRoute(agentId, route);
     } catch {
-      // All reservations are in one file, so when one save fails the others will most likely fail too. The next call
-      // tries the routes that are still unsaved again.
+      // All reservations are in one file, so when one save fails the others will most likely fail too. The routes that
+      // are still unsaved stay queued for the next call.
     } finally { reroutingAgain = false; }
   }
 

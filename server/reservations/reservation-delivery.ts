@@ -98,7 +98,7 @@ export function createReservationDelivery(deps: {
   const overloadRetry = async () => (await readResumeSettings())?.overloadRetry ?? null;
   /**
    * The session's launch must be saved together with the identity: after a token rotation and a restart only the new
-   * token is available, and a row with the old token's fingerprint could not be verified. Nothing may be saved once
+   * token is available, and a row with the old token's fingerprint could not be verified. Neither may be saved once
    * `session.holds()` is false: the session may run on another route.
    */
   const verifiedFacts = (job: ResumeJob, check: SubscriptionCheck, session: AssessedRoute) =>
@@ -247,15 +247,16 @@ export function createReservationDelivery(deps: {
     const sameSession = observation.against(latestAgent);
     const authorized = () => sameSession() && session.holds() && latestRead.use(check) === "current";
     // The claim must be saved before the send. A crash during the send, or a tick and Resume now at the same moment,
-    // could otherwise send a second continue. `rows.claim` decides on the stored row: a reservation turned off during
-    // the checks stops a tick, but not Resume now.
+    // could otherwise send a second continue. `rows.claim` decides on the stored row: turning the reservation off
+    // during the checks blocks the claim of a tick, but not the claim of Resume now.
     const claim = await rows.claim(job, mode, verifiedFacts(job, check, session), authorized);
     if (claim.result === "changed") return withdraw(latestTitle);
     if (claim.result !== "claimed") return { result: claim.result };
     const { ticket } = claim;
     const note = ticket.prior.note;
-    // The prompt must be read after the claim, so that a custom prompt saved during the checks still counts. A failed
-    // read must not throw, which would leave the reservation `sending`; the built-in prompt is sent instead.
+    // The prompt must be read after the claim, so that a custom prompt saved during the checks is used, except for an
+    // overload, which has its own prompt. A failed read must count as no custom prompt: an error here would leave the
+    // reservation `sending`.
     const custom = (await readResumeSettings())?.continuePrompt ?? null;
     // The trust must be read after the claim and the prompt, so that trust removed during either is still seen.
     // Settings that cannot be read must stop the send even if no change was observed.

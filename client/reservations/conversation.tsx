@@ -66,7 +66,7 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
   const locks = editorLocks(session);
   const noteLocked = disabled || locks.note;
   // Resume now, Change time and the delays must be locked while a note is being written (`locks.time`): the continue
-  // would be sent without the unsaved note, and a delay would change the time the note is written for.
+  // could be sent without the unsaved note, and a delay could change the time the note is written for.
   const changeLocked = disabled || locks.time;
   const preview = job?.note ? notePreview(job.note, 200) : undefined;
   const button = (label: string, onPress: () => void, icon: string, unavailable = disabled) => (

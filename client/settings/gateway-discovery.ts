@@ -20,7 +20,7 @@ function createQueue(limit: number) {
   const waiting: Array<() => void> = [];
   return async <T>(signal: AbortSignal, task: () => Promise<T>): Promise<T> => {
     // A finished task passes its place on without lowering `running`, so a task that waited must not raise `running`:
-    // the count would stay too high, and after enough such tasks later lookups would wait forever.
+    // the count would stay too high, and after enough such tasks later lookups could wait forever.
     if (running >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
     else running += 1;
     try {

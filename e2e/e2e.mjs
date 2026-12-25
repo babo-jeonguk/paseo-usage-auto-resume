@@ -25,8 +25,8 @@ const GIT_SOURCE = args.source ?? 'git:babo-jeonguk/paseo-usage-auto-resume';
 const OLD_REF = args.from ?? 'v1.2.2', NEW_REF = args.to ?? 'main';
 let oldRevision = '';
 const PLUGIN = 'usage-auto-resume';
-// Must be part of `DEFAULT_CONTINUE_PROMPT` in shared/prompt.ts: with another text the run would find no sent continue.
-// The check only looks for the text somewhere in that file.
+// Must be part of `DEFAULT_CONTINUE_PROMPT` in shared/prompt.ts: with another text the run would not recognize a
+// continue sent with the built-in prompt. The check only looks for the text somewhere in that file.
 const DEFAULT_MARK = 'Continue the unfinished work from where it stopped.';
 if (!readFileSync(join(here, '..', 'shared', 'prompt.ts'), 'utf8').includes(DEFAULT_MARK)) {
   throw new Error('e2e DEFAULT_MARK drifted from shared/prompt.ts');
@@ -75,8 +75,8 @@ const note = (item, suite, name, ev) => { results.push({ item, suite, ok: null, 
 
 const readJobs = async () => existsSync(jobsFile) ? JSON.parse(await readFile(jobsFile, 'utf8')).jobs : [];
 const readHistory = async () => existsSync(historyFile) ? JSON.parse(await readFile(historyFile, 'utf8')).entries : [];
-// Windows can refuse to rename over a file that another process (the plugin) has open, unlike POSIX; the refusal ends
-// when that process closes the file.
+// Windows can refuse to rename over a file that another process (the plugin) has open, unlike POSIX, so a refused
+// rename must be tried again.
 const replace = async (path, text) => {
   await writeFile(path + '.tmp', text);
   for (const until = Date.now() + 10000; ; await sleep(100)) {
