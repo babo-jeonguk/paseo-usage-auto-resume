@@ -24,7 +24,7 @@ const importDirection = sides.flatMap(side => side.flatMap((line, index) => line
   const lower = side.slice(index + 1).flat();
   const open = [folder, ...lower].map(to => posix.relative(folder, `${to}/file`).slice(0, -"file".length).replaceAll(".", "\\."));
   // Any relative path but one to a file right in an open folder.
-  const closed = new RegExp(`^(?=\\.)(?!(?:\\./)?(?:${open.join("|")})[^./][^/]*$)`).source;
+  const closed = new RegExp(`^(?=\\.)(?!(?:\\./)?(?:${open.join("|")})[^/\\\\]*[^./\\\\]$)`).source;
   const message = `${folder}/ imports only from ${["its own folder", ...lower.map(to => `${to}/`)].join(", ")} (sides in eslint.config.mjs).`;
   return {
     files: [`${folder}/*`],

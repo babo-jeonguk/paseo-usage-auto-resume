@@ -54,6 +54,13 @@ test("every form that names a module counts", async () => {
     assert.match(message, /plain string/);
 });
 
+test("a path passes only when it ends in one file name after an open folder", async () => {
+  const lines = (paths: string[]) => paths.flatMap(path => [`import ${JSON.stringify(path)};`, `require(${JSON.stringify(path)});`]);
+  const refused = lines(["../paseo/b/../../accounts/b", "../paseo/b\\..\\..\\accounts\\b", "./b\\..\\..\\accounts\\b", "../paseo/..", "..", "."]);
+  assert.deepEqual((await findings("server/session/a.ts", refused)).map(message => /imports only from/.test(message)), refused.map(() => true));
+  assert.deepEqual((await findings("server/session/a.ts", lines(["./.b", "../paseo/.b", "../paseo/b.d.ts"]))).filter(Boolean), []);
+});
+
 test("a file in a folder without a place in the order is reported", async () => {
   for (const file of ["server/unlisted/a.ts", "client/unlisted/a.tsx", "client/a.ts", "shared/unlisted/a.ts", "server/accounts/unlisted/a.ts"])
     assert.match((await findings(file, ["export const a = 1;"]))[0]!, /no place in the import order/, file);
