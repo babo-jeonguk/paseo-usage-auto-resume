@@ -10,8 +10,8 @@ export function codexLbUsageUrl(baseUrl: string): string | null {
 }
 
 /**
- * The key's own limits are in `limits` and its account pool's in `upstream_limits`, which `limits` only mirrors for a
- * key without its own.
+ * codex-lb (seen at 8fed204) reports a key's own limits in `limits` and those of its account pool in `upstream_limits`.
+ * For a key without limits of its own, `limits` only repeats the pool's.
  */
 export function codexLbUsage(usage: Record<string, unknown>, identity: string, model: string): SubscriptionCheck {
   const entries = (value: unknown) => (Array.isArray(value) ? value.map(record) : []);

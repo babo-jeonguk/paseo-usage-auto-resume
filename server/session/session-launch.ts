@@ -17,7 +17,9 @@ const SAFE_ENV = [
 ];
 export const PLACEHOLDER = "<present>";
 
-/** Saved with a reservation, so never a credential value. */
+/**
+ * This is saved with a reservation, so it must never hold a credential's value, only presence flags and fingerprints.
+ */
 export const StoredLaunchSchema = z.object({
   env: z.record(z.string(), z.string()),
   authEnv: z.record(z.string(), z.boolean()),
@@ -32,7 +34,10 @@ const hash = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify
 
 export const fingerprint = (name: string, value: string): string => hash("usage-auto-resume/token", name, value);
 
-/** A URL that can never be trusted, such as one with credentials, leaves nothing of itself. */
+/**
+ * A URL that can never be trusted, such as one with credentials, must be left out of the hash completely, so that
+ * nothing of its credentials is saved.
+ */
 export const routeFingerprint = (url: string): string => fingerprint("ANTHROPIC_BASE_URL", normalizeGatewayUrl(url) ?? "");
 
 export function captureLaunch(request: Pick<PluginSessionOpenRequest, "env">): LaunchContext {

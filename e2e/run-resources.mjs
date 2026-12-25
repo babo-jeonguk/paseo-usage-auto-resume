@@ -32,7 +32,8 @@ export function runResources(host) {
       try { await host.requestStop(); } catch {}
       if (!await endedWithin(daemon, 1500)) {
         killTree(daemon, 'SIGTERM');
-        // The rest of the group gets the whole wait, also when the daemon itself ends sooner.
+        // The wait must not end early when the daemon itself has exited: other processes of its group may still need
+        // the time before SIGKILL.
         if (!isWin) { await sleep(2000); killTree(daemon, 'SIGKILL'); }
       }
     }

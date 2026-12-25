@@ -2058,7 +2058,8 @@ test("startup scan leaves closed agents without a saved limit error, and never r
   await store.update("k1", () => waiting);
   const { timelineReads } = await setup(
     {
-      // A closed agent that ended idle keeps no error; reading its timeline would reopen it on older Paseo.
+      // A closed agent that ended idle keeps no error. On Paseo 0.18 and earlier, reading its timeline would load the
+      // agent again, so the scan must skip it.
       m1: { provider: "claude", status: "closed", updatedAt: recent },
       e1: { provider: "codex", status: "closed", lastError: "Codex turn failed", updatedAt: recent },
       a1: { provider: "codex", status: "closed", lastError: CODEX_LIMIT, updatedAt: recent, archivedAt: recent },
@@ -2174,7 +2175,10 @@ test("startup scan does not hide unrelated discovery failures by retrying a narr
   assert.deepEqual(await store.list(), []);
 });
 
-/** The client's own class is not exported to plugins; the name is what a caller can see. */
+/**
+ * Paseo's client does not export its `DaemonConnectionError` class to plugins, so the plugin and this test can only use
+ * the error's name.
+ */
 const daemonClosed = (message: string) => Object.assign(new Error(message), { name: "DaemonConnectionError" });
 
 test("a scan cut off by the daemon closing is information, and the tick after it still runs", async () => {
@@ -5604,7 +5608,6 @@ async function codexRoutes(current: () => CodexConfigured, options: { provider?:
     readSettings: async () => (options.settings ? options.settings() : trustingBoth), readSubscription,
     readCodexConfig: async () => ({ config: config() }), readResumeSettings: options.readResumeSettings,
   });
-  // Empty, so a base URL in the shell running the tests does not decide the route.
   const open = (reason: "resume" | "refresh" = "resume") => world.resumer.rememberSession({ ...codexOpen, provider, reason, env: { OPENAI_BASE_URL: "" }, cwd: dir }, world.api);
   const stop = () => world.resumer.onTurnEnded(turnEnded("a1", provider, failed(CODEX_LIMIT)), world.api);
   return { ...world, open, stop };

@@ -8,7 +8,10 @@ import type { UsageSource } from "../../shared/settings";
 
 const ROUTE_WAIT_MS = 2_000;
 
-/** Synchronous, so that it can be read at the point of use, inside a serialized mutation. */
+/**
+ * Must stay synchronous: it is called inside a store change, where an `await` would let the session change between the
+ * check and the write.
+ */
 export type AtWrite = () => boolean;
 
 export interface RouteConflicts {
@@ -25,8 +28,8 @@ export interface SessionRoute {
   launch: LaunchContext | undefined;
   tokens: LaunchTokens | undefined;
   /**
-   * This check cannot know which route the session runs on. Not a part of `launch`, which is saved: the next check may
-   * know.
+   * Must not become part of `launch`, which is saved with the reservation: the route may be unknown only for this
+   * check, and a later check may know it.
    */
   uncertain?: true;
 }
@@ -62,6 +65,10 @@ export function eligibleFor(agent: PaseoAgent | null | undefined, provider: stri
   return !!agent && !agent.archivedAt && agent.provider === provider;
 }
 
+/**
+ * A real reopening must replace the whole `Session` object, never change it: a read or a check that began in the old
+ * session still holds the old object and must not change the new session's state.
+ */
 interface Session {
   state: SessionState;
   reading: Promise<unknown>;
@@ -84,7 +91,7 @@ const runtimeSessionId = (agent: PaseoAgent | null | undefined): string | null =
 };
 
 export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?: RouteOpened): SessionFreshness {
-  /** Launches hold automation token values, which stay in this map and are never saved or logged. */
+  /** This map holds the values of automation tokens (`tokens`), which must never be saved or logged. */
   const agents = new Map<string, Agent>();
   const newSession = (): Session => ({ state: { ...unknownSession, restored: !conflicts }, reading: Promise.resolve() });
   const agentOf = (agentId: string): Agent => {
@@ -186,7 +193,7 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
       savingAgain = true;
       for (const agentId of [...unsaved.keys()]) {
         const change = unsaved.get(agentId);
-        // They share one file, so the rest would fail too.
+        // All agents' conflicts are in one file, so when one save fails the others would fail too.
         if (change && !(await store(agentId, change))) break;
       }
       savingAgain = false;

@@ -110,10 +110,7 @@ export async function unfinishedGateway(page, provider, url) {
   const draft = 'https://draft.example/v1';
   const confirm = button('Confirm trust for ' + draft + ' for ' + provider);
   const expanded = item => item.getAttribute('aria-expanded');
-  /**
-   * The field once it has the focus by itself; keys go to the page. The result checks that it is still that element,
-   * and still focused unless told otherwise: the web field gives up the focus on Enter.
-   */
+  /** In the web app the field gives up the focus on Enter, so a check after Enter must pass `focus = false`. */
   const focused = async () => {
     await input.waitFor();
     const node = await input.elementHandle();

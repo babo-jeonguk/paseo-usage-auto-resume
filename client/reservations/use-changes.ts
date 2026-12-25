@@ -8,6 +8,5 @@ export function useScheduleChanges(cache: QueryClient, hostId: string, surface: 
   const state = useSubscription(changesSubscription, {}, () => refreshOpenSchedule(cache, hostId, surface, "push"));
   useEffect(() => {
     refreshOpenSchedule(cache, hostId, surface, { status: state.status });
-    // Only a state change matters; this surface's host and queries stay put.
   }, [state.status]);
 }

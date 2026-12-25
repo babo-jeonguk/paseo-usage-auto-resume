@@ -25,8 +25,8 @@ const GIT_SOURCE = args.source ?? 'git:babo-jeonguk/paseo-usage-auto-resume';
 const OLD_REF = args.from ?? 'v1.2.2', NEW_REF = args.to ?? 'main';
 let oldRevision = '';
 const PLUGIN = 'usage-auto-resume';
-// Must stay in sync with DEFAULT_CONTINUE_PROMPT in shared/prompt.ts. The check below fails the
-// run early instead of silently counting nothing.
+// Must be part of `DEFAULT_CONTINUE_PROMPT` in shared/prompt.ts. With another text the run would find no sent continue,
+// so a mismatch ends the run at once.
 const DEFAULT_MARK = 'Continue the unfinished work from where it stopped.';
 if (!readFileSync(join(here, '..', 'shared', 'prompt.ts'), 'utf8').includes(DEFAULT_MARK)) {
   throw new Error('e2e DEFAULT_MARK drifted from shared/prompt.ts');
@@ -103,8 +103,9 @@ const baseEnv = isWin ? {
 } : { HOME: join(root, 'home'), PATH: [dirname(nodeBin), ...extraPath, '/usr/local/bin', '/usr/bin', '/bin'].join(':') };
 if (!isWin) await mkdir(baseEnv.HOME, { recursive: true });
 let paseoBin = join(cliDir, 'bin', 'paseo');
-// Must not block: the client below only keeps its session by sending a heartbeat from this event loop, and the daemon
-// closes a socket that sends nothing for 45 s. A CLI call (start + plugin update) under load can take longer than that.
+// `execFile` must not be replaced by its synchronous form: the Paseo client keeps its session by sending a heartbeat
+// from this event loop, and the daemon closes a socket that sends nothing for 45 s. A CLI call under load can take
+// longer than that.
 const run = promisify(execFile);
 const paseo = async (...a) => (await run(nodeBin, [paseoBin, ...a, '--home', home], { encoding: 'utf8', env: { ...baseEnv, PASEO_HOME: home }, timeout: 240000, windowsHide: true })).stdout;
 
@@ -245,8 +246,8 @@ const agentStatus = async (id) => { try { const r = await resources.client.fetch
 const agentCount = async () => { try { const r = await resources.client.fetchAgents(); return (r.entries ?? r.agents ?? []).length; } catch { return -1; } };
 const outcomeCount = async (agentId) => (await pluginLogLines()).filter((l) => l.includes('e2e-outcome') && l.includes(agentId)).length;
 
-// The model stays in the requested mode until this turn has ended, so its own request gets the limit; only then does a
-// row that did not exist before the send count, so one an earlier rescan made cannot be mistaken for it.
+// The mode must stay until this turn has ended, so that the turn's own request gets the limit. Only a row that did not
+// exist before the send may count, because an earlier rescan may have made another one.
 const hit = async (a, suite, state = { mode: 'limit' }, timeout = 240000) => {
   await setModel(API[suite], state);
   const t0 = Date.now();
@@ -295,7 +296,8 @@ const checkStartupScan = (S, provider, title) => step(11, S, 'startup scan: agen
     await sleep(3000);
     assert.equal(await jobOf(h.id), undefined, 'reservation made while plugin disabled');
   } finally {
-    // A failure here must not leave the plugin off for the items after it.
+    // Must run even when a step in the `try` fails: the plugin would otherwise stay disabled for the items after this
+    // one.
     await setModel(API[S], { mode: 'text' });
     await resources.client.enablePlugin(PLUGIN);
   }
@@ -310,7 +312,8 @@ const checkClosedAgent = (S, provider, title) => step(16, S, 'a reservation whos
   // Stands in for Paseo 0.14's one-hour idle close, which a run cannot wait for.
   await resources.stop();
   await resources.start();
-  // Reading the timeline here would reopen the agent.
+  // On Paseo 0.18 and earlier, reading this agent's timeline would load the closed agent again, so only its status may
+  // be read.
   const status = await agentStatus(k.id);
   assert.equal(status, 'closed', 'agent status after the restart');
   const fresh = newContinues(S);
@@ -628,7 +631,8 @@ try {
       }
       return `Paseo ${from} -> ${paseoVersion}; ${limited.length * 2} reservations listed with the same IDs; conversations opened, saved -> runtime model: ${runtime.join(', ')}`;
     });
-    // Items 6 and 7 would otherwise run on whatever daemon is left and prove nothing about the upgrade.
+    // Items 6 and 7 must not run after a failed upgrade: they would test whatever daemon is left and prove nothing
+    // about the upgrade.
     if (!upgraded) {
       note('upgrade', 'plugin', 'items 6 and 7 not run', 'the upgrade step failed');
       limited.length = 0;
@@ -695,8 +699,8 @@ try {
 
       const idsBeforeOn = new Set((await readJobs()).map((job) => job.id));
       await setResumeBackground(true);
-      // The stop made while the switch was off must be reserved now. A naive wait would take this row for the next
-      // send's.
+      // Turning the switch on starts a rescan, which reserves the stop made while the switch was off. That row must be
+      // awaited here, or `hit` could take it for the row of the next send.
       const rescan = await waitForRescan(bgA.id, idsBeforeOn, 5400);
       const cancelsBefore = (await readHistory()).filter((h) => h.agentId === bgA.id && h.outcome === 'canceled' && h.reason === 'new_message').length;
       const job = await hit(bgA, 'claude', { mode: 'limit', resetInSec: 5400 });
@@ -713,8 +717,8 @@ try {
       assert.ok(bgA, '17a did not create the background agent');
       const idsBeforeOn = new Set((await readJobs()).map((job) => job.id));
       await setResumeBackground(true);
-      // 17a's final switch-off swept its row; its last stop is still inside the scan window, so
-      // the switch-on rescan must reserve it again. That row must not be taken for this send's.
+      // The last stop of 17a is still recent enough to be scanned, so turning the switch on reserves it again. That row
+      // must be awaited here, or `hit` could take it for the row of the next send.
       const rescan = await waitForRescan(bgA.id, idsBeforeOn, 5400);
       const cancelsBefore = (await readHistory()).filter((h) => h.agentId === bgA.id && h.outcome === 'canceled' && h.reason === 'new_message').length;
       const job = await hit(bgA, 'claude', { mode: 'limit', resetInSec: 5400 });
@@ -918,7 +922,8 @@ try {
   log('FATAL', e?.stack ?? e);
   results.push({ item: 'fatal', suite: '-', ok: false, name: 'harness', ev: String(e?.stack ?? e).slice(0, 800) });
 }
-// Still in the scope: a report that cannot be written must not leave the daemon and helpers running.
+// This must stay inside `resources.use`: a report that cannot be written must not leave the daemon and its helpers
+// running.
   const reqs = existsSync(modelLog) ? allRequests() : [];
   const summary = { label, paseoVersion, platform: process.platform, node: process.version, suites, eventLoopMaxMs: Math.round(loopDelay.max / 1e6), fakeRequestsTotal: reqs.length,
     fakeRequestsCounted: reqs.filter((r) => r.counted).length, byApi: Object.fromEntries(['claude', 'codex', 'agy', 'other'].map((k) => [k, reqs.filter((r) => r.api === k).length])),

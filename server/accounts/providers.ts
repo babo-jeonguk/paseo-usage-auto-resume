@@ -44,7 +44,7 @@ async function claudeEmail(configDir: string | null): Promise<string | null> {
   return text(field(field(await readJson(file), "oauthAccount"), "emailAddress"));
 }
 
-/** Reads only the email claims of the Codex login, in the order Paseo's Codex usage source labels it. */
+/** The claims must be tried in the order of Paseo's own Codex usage source, so that both show the same account. */
 async function codexEmail(codexHome: string): Promise<string | null> {
   const tokens = field(await readJson(join(codexHome, "auth.json")), "tokens");
   const access = jwtClaims(field(tokens, "access_token"));
@@ -88,7 +88,10 @@ export async function discoverProviders(paseo: ProvidersPaseo): Promise<Discover
   );
 }
 
-/** The base paths gateways are known to serve. Any other path may carry a key, so its URL is never suggested. */
+/**
+ * Only base paths that gateways are known to serve are suggested: another path may contain a key, which the settings
+ * screen would then show.
+ */
 const SUGGESTED_PATHS = ["/", "/v1", "/backend-api/codex"];
 
 export async function discoverGateway(
@@ -103,7 +106,8 @@ export async function discoverGateway(
     const env: NodeJS.ProcessEnv = { ...process.env, ...launch.env };
     const configured = cli === "codex" ? await codexBaseUrl(launch.command, env, readCodex)
       : await claudeBaseUrl(env);
-    // Even an empty query or fragment, which normalizing would drop, is not a base URL to suggest.
+    // An address with a query or fragment, even an empty one, is not a base URL. This must be checked before
+    // `normalizeGatewayUrl`, which drops an empty query or fragment.
     const url = configured && !/[?#]/.test(configured) ? normalizeGatewayUrl(configured) : null;
     return { url: url && url.length <= GATEWAY_URL_MAX_CHARS && SUGGESTED_PATHS.includes(new URL(url).pathname) ? url : null };
   } catch (error) {

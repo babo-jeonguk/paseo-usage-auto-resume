@@ -6,7 +6,7 @@ export type RawPaseo = Pick<PluginHandlerContext["paseo"], "agents" | "config" |
 
 const TAIL_TIMELINE_ITEMS = 20;
 
-/** Paseo hands plugins its API only in a hook or request, so each gets a `Paseo` bound to its own. */
+/** Paseo gives a plugin its API only inside a hook or a request, so each hook or request needs a `Paseo` of its own. */
 export function createPaseoBinder(): (raw: RawPaseo) => Paseo {
   const unreadableWorkspaces = new Set<string>();
   return (raw) => ({
@@ -70,7 +70,8 @@ export function createPaseoBinder(): (raw: RawPaseo) => Paseo {
     },
     async sendContinue(agentId, text) {
       try {
-        // A turn that starts after the last check is steered, not replaced, where the provider can.
+        // `steer` must stay: when a turn starts after the last check, the continue then steers that turn, where the
+        // provider can, instead of replacing it.
         await raw.agents.ref(agentId).send(text, { activeTurnBehavior: "steer" });
         return { sent: true };
       } catch (cause) {

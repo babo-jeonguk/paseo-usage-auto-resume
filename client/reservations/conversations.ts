@@ -4,7 +4,7 @@ import { changesSubscription, listScheduledRpc, type ScheduledJob } from "../../
 import { clockLabel, shortDay } from "./local-time";
 import { onScheduleChanged } from "./schedule-changes";
 
-/** Fits Paseo's narrow pill. */
+/** Paseo's composer pill is narrow, so these labels must stay short. */
 function composerLabel(job: ScheduledJob, now: number): string {
   if (job.sending) return "Resuming…";
   if (!job.enabled) return "Resume off";
@@ -33,7 +33,8 @@ export function installConversationControls(client: PluginClientContext, Content
     loading = true;
     try {
       const { jobs } = await client.rpc(listScheduledRpc, {});
-      // A local mutation during the read makes that response stale.
+      // `requested` means that the reservations changed while `client.rpc` ran. The answer may be older than that
+      // change and must not be shown; the list is read again right after.
       if (stopped || requested) return;
       const seen = new Set<string>();
       for (const job of jobs) {
@@ -64,7 +65,8 @@ export function installConversationControls(client: PluginClientContext, Content
         registrations.delete(id);
       }
     } catch {
-      // Keep controls reachable for retry, but never present a stale time as current.
+      // After a failed read the pills must stay, so that the user can open one and retry, but without their last times,
+      // which may be wrong by now.
       if (!stopped) for (const entry of registrations.values()) updateLabel(entry, "Unavailable");
     } finally {
       loading = false;
@@ -89,7 +91,8 @@ export function installConversationControls(client: PluginClientContext, Content
   function listen() {
     if (stopped) return;
     const next = client.subscribe(changesSubscription, {}, () => void refresh(true), {
-      // The daemon closed it: a handler error or a plugin stop.
+      // Paseo's daemon closes a subscription when its handler fails or the plugin stops, and does not open it again, so
+      // it must be opened again here.
       onClosed: () => { void refresh(true); resubscribe(); },
     });
     subscription = next;

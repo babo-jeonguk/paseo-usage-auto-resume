@@ -19,7 +19,8 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
     try {
       const launch = session?.launch;
       const { config } = await paseo.configuration();
-      // The caller's source came from an earlier config read; this one decides the launch and the probe.
+      // The CLI must be looked up again in this configuration: `source` came from an earlier read, and the provider may
+      // have been switched to another CLI since, whose login would then be checked instead.
       const cli = cliFor(config, agent.provider);
       if (cli !== source) return { ...unknownCheck(), cliChanged: { to: cli } };
       const runtime = providerLaunch(config, agent.provider);
@@ -28,8 +29,8 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
       for (const key of Object.keys(env)) if (key.startsWith("RUNTIME_PROXY_") || ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_AGENT_SDK_VERSION"].includes(key)) delete env[key];
       switch (source) {
         case "opencode":
-          // OpenCode routes by its selected model and reads its own SQLite data; the API-key checks
-          // below describe the other CLIs' environments, not this one.
+          // No API-key check may run for OpenCode: it takes the route from the selected model and the credential from
+          // its own data, so keys in the environment say nothing about its billing.
           return await readOpenCodeUsage(
             { env },
             { id: agent.id, model: subscriptionModel(agent), sessionId: agent.runtimeInfo?.sessionId ?? null },
@@ -43,7 +44,8 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
           const model = subscriptionModel(agent);
           const options = { cwd: agent.cwd, env };
           const command = runtime.command ?? [source];
-          // A launcher with arguments of its own is ambiguous.
+          // With a command of several words, such as a wrapper with its own arguments, it is unknown which CLI and
+          // login the agent runs on.
           if (command.length !== 1) return unknownCheck();
           const binary = command[0]!;
           const request: NativeRequest = { binary, options, model, at, mode,
@@ -53,7 +55,7 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
         }
       }
     } catch (error) {
-      // stderr and API bodies can contain credentials. Log neither.
+      // `error` must not be logged: it can hold a CLI's stderr or an API answer, and both can contain credentials.
       throwIfConnectionClosed(error);
       return unknownCheck();
     }

@@ -6,7 +6,10 @@ import { promptToSave } from "./settings-values";
 
 export const OVERLOAD_RETRY_LABEL = "Retry after a provider overload";
 
-/** Paseo provider IDs cannot contain a colon. */
+/**
+ * Paseo provider IDs cannot contain a colon, so this key never equals a provider's own ID, which is the key of the
+ * provider's switch.
+ */
 export const gatewaysKey = (providerId: string, cli: TrustedGatewayCli): string => `gateways:${cli}:${providerId}`;
 
 type Providers = SettingsState<typeof ProviderSettingsSchema>;
@@ -72,7 +75,8 @@ function createState() {
     },
     snapshot: () => tick,
     async run(key: string, target: SaveTarget, write: () => Promise<boolean>): Promise<boolean> {
-      // The previous failure must not pick up this save's error text under the wrong control.
+      // `failed` must be cleared before `write`: the settings hook may publish this save's error before `write`
+      // resolves, and that error would show under the control of the previous failure.
       update(null);
       const ok = await write();
       update(ok ? null : { target, key, attempt: ++attempts });
@@ -83,8 +87,8 @@ function createState() {
       update(null);
     },
     /**
-     * One render's failure, read together with that render's error text: a render whose effects run
-     * after another save has failed must not tell its error as the newer save's.
+     * `failed` and `saveError` must come from the same render: the effects of an older render can run after a newer
+     * save has failed, and would then report the older error as the newer save's.
      */
     shownWith(saveError: string | null) {
       const shown = failed;
@@ -92,7 +96,8 @@ function createState() {
       return {
         failureFor: (key: string): SaveFailure | null => (shown?.key === key ? failure : null),
         announce(effects: Effects): void {
-          // The settings hook can publish saveError a render after the save resolves.
+          // The settings hook can publish `saveError` one render after the save resolves. `announced` may only be set
+          // once there is a `failure` to tell, or that failure would never be announced.
           if (!shown || !failure || announced === shown.attempt) return;
           announced = shown.attempt;
           effects.warn(`[usage-auto-resume] settings save failed: ${saveError}`);

@@ -2,13 +2,16 @@ import type { TrustedGatewayCli } from "../../shared/settings";
 import { identityOf, type NativeRequest } from "./native-check";
 import { unknownCheck, type SubscriptionCheck } from "./quota";
 
-/** Two model providers of Codex can share a base URL, so `provider` counts too. */
+/**
+ * `provider` must be part of the identity: two model providers of Codex can share a base URL, and a reservation made on
+ * one would otherwise be sent on the other.
+ */
 export const trustedGatewayIdentity = (cli: TrustedGatewayCli, url: string | null, model: string, provider?: string) =>
   identityOf("trusted-gateway", cli, url, model, provider ?? null);
 
 /**
- * A stop not observed in its session cannot tell which gateway it happened on, so it verifies none. `readsUsage` holds
- * only until the caller next awaits anything.
+ * While planning, a gateway may only be verified when `context.observed` is true: for a stop that was not seen in its
+ * own session, nothing shows which gateway the stop happened on.
  */
 export function gatewayCheck(
   identity: string, agrees: boolean, { mode, uncertain, gatewayContext: context }: Pick<NativeRequest, "mode" | "uncertain" | "gatewayContext">,

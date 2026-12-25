@@ -23,7 +23,7 @@ interface Refreshed { readonly launch: LaunchContext; readonly read: RouteReadin
 export type SessionEvent =
   | ({ kind: "opened"; reading: boolean } & Launched)
   | { kind: "openingRead"; read: RouteReading | null }
-  /** A refresh can fail and leave the session it was for running. */
+  /** A refresh must not count as a new opening: Paseo can fail to refresh and leave the old session running. */
   | ({ kind: "refreshed"; reading: boolean } & Launched)
   | { kind: "refreshRead"; provider: string; launch: LaunchContext; read: RouteReading | null }
   | { kind: "stopped"; provider: string; cli: UsageSource | null }
@@ -75,7 +75,8 @@ function next(state: SessionState, event: SessionEvent): SessionState {
     }
     case "refreshed": {
       const { provider, launch, tokens, reading } = event;
-      // A session of another provider may still be the one running.
+      // A refresh onto another provider may have failed and left the old provider's session running, so the two must
+      // count as a conflict.
       const others = [state.latest?.provider, state.opening?.provider, ...state.observed.keys()];
       return {
         ...state, latest: { provider, launch, tokens }, opening: state.opening ?? { provider, launch, seen: false, reading: false },
@@ -90,7 +91,8 @@ function next(state: SessionState, event: SessionEvent): SessionState {
       return { ...noted, waiting: [...noted.waiting, { launch, read }] };
     }
     case "stopped":
-      // One on a provider the session did not open on means an opening was missed, not a conflict.
+      // A stop on a provider the session did not open on must not count as a conflict: it only shows that an opening
+      // was missed.
       return observe(state, event.provider, event.cli);
     case "recalled": {
       const { provider, launch, cli } = event;

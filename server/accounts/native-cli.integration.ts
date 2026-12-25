@@ -1,5 +1,3 @@
-// Runs the account check against a real installed CLI (`npm run test:native`). NATIVE_CLI selects claude or codex;
-// NATIVE_CLI_HANDSHAKE_ONLY, for a Codex that does not answer a fixture login, checks instead that it is given up on.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
@@ -17,7 +15,8 @@ const onWindows = process.platform === "win32";
 const skip = tool ? false : "set NATIVE_CLI to claude or codex";
 const FAR_FUTURE_SECONDS = 4_102_444_800;
 
-// Only the fixture homes below may decide which login the CLI and the plugin see.
+// These variables must be removed, so that only the fixture homes of these tests decide which login the CLI and the
+// plugin see.
 for (const key of Object.keys(process.env)) {
   if (/^(CLAUDE_CONFIG_DIR|CLAUDE_SECURESTORAGE_CONFIG_DIR|CODEX_HOME|XDG_CONFIG_HOME|XDG_DATA_HOME|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CLAUDE_CODE_SSE_PORT|CLAUDE_AGENT_SDK_VERSION|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_.*|ANTHROPIC_.*|OPENAI_.*|CODEX_API_KEY|CODEX_ACCESS_TOKEN|RUNTIME_PROXY_.*)$/.test(key)) delete process.env[key];
 }
@@ -86,7 +85,7 @@ function codexProcessList(): string[] {
   return out.split(/\r?\n/).filter(Boolean);
 }
 
-/** A terminated process can linger in the list. */
+/** Windows can still list a process for a moment after the process has ended. */
 async function assertNoNewCodex(before: number): Promise<void> {
   for (let tries = 0; tries < 10 && codexProcessList().length > before; tries++) await new Promise((resolve) => setTimeout(resolve, 500));
   const left = codexProcessList();

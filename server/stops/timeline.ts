@@ -12,7 +12,10 @@ export function isNotificationOnlyTurn(timeline: readonly AgentTimelineEntry[], 
 
 export interface TurnEvidence {
   readonly outcome: PluginTurnOutcome;
-  /** Provider rows carry turn IDs, so only rows of the exact turn can be its evidence. */
+  /**
+   * True when provider rows carry turn IDs. Only rows with the ended turn's ID may then be evidence, or a notice from
+   * another turn would be taken for this stop.
+   */
   readonly identified: boolean;
   readonly notices: readonly string[];
   readonly closing: string;

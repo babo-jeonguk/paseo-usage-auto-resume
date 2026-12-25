@@ -19,7 +19,8 @@ function createQueue(limit: number) {
   let running = 0;
   const waiting: Array<() => void> = [];
   return async <T>(signal: AbortSignal, task: () => Promise<T>): Promise<T> => {
-    // A finished task hands its place straight to the next one, so the count only drops with none waiting.
+    // A finished task passes its place on without lowering `running`, so a task that waited must not raise `running`:
+    // the count would never fall back, and later lookups would wait forever.
     if (running >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
     else running += 1;
     try {
@@ -39,7 +40,8 @@ export function useGatewayDiscovery(hostId: string, providers: readonly GatewayP
   const results = useQueries({
     queries: providers.map(({ id, cli }) => ({
       queryKey: ["usage-auto-resume", "gateway", hostId, id, cli],
-      // Taking the signal also lets the library drop a lookup nobody waits for any more.
+      // `signal` must be read here: React Query cancels a query that no component uses any more only if its `queryFn`
+      // has read `signal`, and a waiting Codex lookup would otherwise still start its process.
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
         const lookup = async () => (await discover({ id, cli })).url;
         return cli === "codex" ? codexQueue(signal, lookup) : lookup();

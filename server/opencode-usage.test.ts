@@ -43,7 +43,7 @@ const goWindow = (status: "ok" | "rate-limited", percent: number, resetsAt: stri
 const goBody = (rolling = goWindow("ok", 10, "2026-11-06T05:00:00.000Z"), weekly = goWindow("ok", 20, "2026-11-09T00:00:00.000Z"),
   monthly = goWindow("ok", 30, "2026-12-01T00:00:00.000Z")) => ({ usage: { rolling, weekly, monthly } });
 
-/** An OpenCode data directory with the two tables the reader uses, shaped like opencode v2.2.5's. */
+/** The tables are shaped like those of opencode v2.2.5. */
 async function openCodeData(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "opencode-usage-"));
   const dir = join(root, "opencode");
@@ -51,7 +51,7 @@ async function openCodeData(t: TestContext) {
   const db = new DatabaseSync(join(dir, "opencode.db"));
   // Close before removing: Windows cannot delete a database file that is still open.
   t.after(async () => {
-    try { db.close(); } catch { /* closed */ }
+    try { db.close(); } catch { }
     await rm(root, { recursive: true, force: true });
   });
   db.exec("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY");
@@ -718,8 +718,8 @@ test("reader: other providers are an API route before any probe", async () => {
 });
 
 test("reader: records are judged by their own content, never by a recorded or local version, and nothing is spawned", async (t) => {
-  // A session's recorded version is its creator's (or a fork's parent's), not the server writing it now, and the local
-  // CLI may be another program. Neither is evidence; the record is.
+  // The version stored with a session is that of the opencode which created the session (or its fork's parent), and the
+  // local CLI may be another program, so neither may decide: only the idle record does.
   for (const version of ["1.18.23", "2.1.4", "2.2.5", "0.0.0-dev-202611051200", "local", ""]) {
     const data = await openCodeData(t);
     data.session(SESSION, version);

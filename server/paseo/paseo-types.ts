@@ -1,11 +1,11 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 
-// Paseo provides only @getpaseo/plugin to installed plugins, so derive the rest from it.
+// Paseo provides only `@getpaseo/plugin` to installed plugins, so every other Paseo type must be derived from that
+// package.
 type PaseoApi = PluginHandlerContext["paseo"];
 export type PaseoAgent = NonNullable<
   Awaited<ReturnType<ReturnType<PaseoApi["agents"]["ref"]>["refresh"]>>
 >["agent"];
-// A turn's end carries no timeline, so the item type comes from the timeline read.
 type TimelineRead = Awaited<ReturnType<ReturnType<PaseoApi["agents"]["ref"]>["timeline"]["refetch"]>>;
 export type AgentTimelineEntry = TimelineRead["entries"][number];
 export type AgentTimelineItem = AgentTimelineEntry["item"];

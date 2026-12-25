@@ -50,7 +50,6 @@ async function claudeGateway(request: NativeRequest): Promise<SubscriptionCheck 
   const { options, model, trusted, openedRoute: opened, ownUrl } = request;
   const { env, cwd } = options;
   const url = await claudeBaseUrl(env, cwd);
-  // A cloud provider is switched on over the base URL.
   if (!url && env.ANTHROPIC_BASE_URL) return null;
   const openedRoute = gatewayRoute(opened);
   if (!trusted.length) return url || openedRoute ? apiCheck() : null;
@@ -76,21 +75,25 @@ export function createClaudeCheck(deps: ClaudeDeps): NativeCheck {
     });
     const readUsage = (token: string, identity: string, selectedModel: string) => afterBinding(identity, mode, async () =>
       claudeUsage(await json("https://api.anthropic.com/api/oauth/usage", headersFor(token)), identity, selectedModel));
-    // auth status cannot tell a gateway token from a setup token, and omits the base URL.
+    // The gateway must be checked before `claude auth status`, which reports a gateway token like a setup token and
+    // leaves out the base URL.
     const gateway = await claudeGateway(request);
     if (gateway) return gateway;
     if (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL) return apiCheck();
-    // The login configured now may not be what the session runs on.
+    // `uncertain` means that the session may run on another login than the one configured now, so the configured login
+    // must not decide the session's reservation.
     if (request.uncertain) return unknownCheck();
     const status = record(JSON.parse(await run(binary, ["auth", "status", "--json"], { ...options, timeoutMs: READ_TIMEOUT_MS, maxBytes: 2_000_000 })));
     if (status.apiProvider === "firstParty" && status.authMethod === "oauth_token") {
-      // A setup token outranks a saved login, so only its own value is ever checked.
+      // Claude Code uses a setup token before a saved login, so only the value in `CLAUDE_CODE_OAUTH_TOKEN` may be
+      // checked here, never the saved login.
       const token = env.CLAUDE_CODE_OAUTH_TOKEN;
       if (!token || token === PLACEHOLDER || !model) return unknownCheck();
       const headers = headersFor(token);
       const profile = await answer("https://api.anthropic.com/api/oauth/profile", headers);
       if (profile.status === 403 && record(record(record(profile.body).error).details).error_code === "oauth_scope_insufficient") {
-        // Valid, but scoped to model requests: follow the notice like Antigravity, bound to this token.
+        // Claude's API answers `oauth_scope_insufficient` to a valid setup token that may only make model requests. Its
+        // usage cannot be read, so the check has to be `ready` and the limit notice alone decides when to continue.
         return { auth: "subscription", status: "ready", identity: identityOf("claude", fingerprint("CLAUDE_CODE_OAUTH_TOKEN", token), model) };
       }
       if (profile.status !== 200) return unknownCheck();

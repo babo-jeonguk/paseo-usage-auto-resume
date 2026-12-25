@@ -18,14 +18,17 @@ const JobSchema = z.object({
   state: z.enum(["pending", "sending", "sent"]),
   enabled: z.boolean().default(true),
   retries: z.number().int().nonnegative().default(0),
-  // Earlier versions waited for "credits" recovery; those jobs now wait on their usage windows.
+  // Earlier plugin versions saved `waiting: "credits"`, which now has to be read as waiting for the usage windows.
   waiting: z.enum(["auth", "usage"]).optional().catch((context) => context.value === "credits" ? "usage" : undefined),
   cli: z.enum(USAGE_SOURCES).optional().catch(undefined),
   identity: z.string().optional(),
   gatewayUrl: z.string().optional().catch(undefined),
   model: z.string().optional(),
   launch: StoredLaunchSchema.optional(),
-  /** A damaged note is dropped alone, so it never costs the file its reservations. */
+  /**
+   * A damaged note must be dropped alone. Without this `catch` the whole row fails to decode and the reservation is
+   * lost.
+   */
   note: z.string().max(NOTE_MAX_CHARS).optional().catch(undefined),
   userChosenTime: z.literal(true).optional().catch(undefined),
   background: z.boolean().optional(),
@@ -37,7 +40,8 @@ export type ResumeJob = StoredJob & { id: string };
 
 export function decodeResumeJob(raw: unknown): ResumeJob | null {
   const checked = JobSchema.safeParse(raw);
-  // Stable until the first write stores it: only a write can change `dueAt`.
+  // A row saved without an ID must get the same one at every read, or no change and no claim would match it. `dueAt`
+  // can be part of that ID, because only a write changes `dueAt` and the first write stores the ID.
   return checked.success
     ? { ...checked.data, id: checked.data.id ?? `${checked.data.agentId}@${checked.data.dueAt}` }
     : null;

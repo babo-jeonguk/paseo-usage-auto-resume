@@ -52,7 +52,8 @@ export const providerSettings = defineSettings({
   scope: "host",
   version: 2,
   schema: ProviderSettingsSchema,
-  // A damaged version 1 file has to throw, so that resumes wait instead of taking the defaults.
+  // A damaged version 1 file must throw here: automatic resumes then wait, while the defaults would turn every provider
+  // on.
   migrate: (values, fromVersion) => {
     if (fromVersion !== 1) throw new Error(`Unknown provider settings version ${fromVersion}`);
     ProviderSettingsV1Schema.parse(values);

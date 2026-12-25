@@ -8,7 +8,10 @@ export function createReservationLists(deps: {
   rows: Pick<StoredReservations, "list">;
   history: Pick<HistoryStore, "list">;
 }): { listScheduled(paseo: Paseo): Promise<ScheduledJob[]>; listHistory(paseo: Paseo): Promise<HistoryRow[]> } {
-  /** A closed connection would make every row look gone, so there the read rejects and the request fails. */
+  /**
+   * `paseo.agent` rejects on a closed connection instead of answering `missing`. That error must not be caught here, or
+   * every row would look as if its agent were gone.
+   */
   const shown = (read: AgentRead) => (read.kind === "found" ? read : null);
 
   async function listScheduled(paseo: Paseo): Promise<ScheduledJob[]> {
@@ -39,8 +42,8 @@ export function createReservationLists(deps: {
           };
         }),
       ),
-      // Joined even when no row above needs a name, so a closed connection fails this request
-      // instead of rejecting with nobody listening.
+      // `labels` must be awaited even when no row needs a name: a closed connection would otherwise reject it with
+      // nobody listening, instead of failing this request.
       labels,
     ]);
     return scheduled.sort((left, right) => left.dueAt.localeCompare(right.dueAt));

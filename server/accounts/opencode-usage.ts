@@ -20,7 +20,7 @@ const nonEmpty = (value: unknown): value is string =>
 const bearerKey = (value: unknown): value is string =>
   typeof value === "string" && /^[\x21-\x7e]+$/.test(value);
 
-/** A number is milliseconds since the epoch. */
+/** A reset time that OpenCode Go gives as a number is in milliseconds since the epoch, not in seconds. */
 function goResetIso(value: unknown): string | null {
   const time = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN;
   return Number.isFinite(time) ? new Date(time).toISOString() : null;
@@ -85,7 +85,7 @@ async function readDatabase<T>(env: NodeJS.ProcessEnv, query: (db: DatabaseSync)
   } catch {
     return null;
   } finally {
-    try { db?.close(); } catch { /* already closed */ }
+    try { db?.close(); } catch { /* The rows are already read, so a failed close must not fail the read. */ }
   }
 }
 
@@ -97,7 +97,8 @@ type GoCandidate = { key: string; identity: string };
 const hostsSession = (db: DatabaseSync, sessionId: string): boolean =>
   db.prepare(SESSION_HOST).get(sessionId) !== undefined;
 
-// Any returned row is present, even with a NULL or non-string value: auth.json must not replace it.
+// A row with a NULL or non-string value must still count as present. If that row counted as missing, `auth.json` would
+// replace the credential from the database.
 const rowOf = (value: unknown): CredentialRow | undefined => {
   if (!value || typeof value !== "object") return undefined;
   const row = record(value);
@@ -190,7 +191,8 @@ export function createOpenCodeUsageReader(deps: {
         try {
           return { ok: true, status: response.status, body: await response.json() };
         } catch {
-          // A successful response whose body is not JSON still confirms the credential; it just has no windows.
+          // A successful answer whose body is not JSON must stay `ok`: OpenCode accepted the credential, and only the
+          // usage is unknown.
           return { ok: true, status: response.status };
         }
       });

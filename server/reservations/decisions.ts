@@ -29,8 +29,8 @@ const RESUMABLE = new Set<PaseoAgent["status"]>(["idle", "error", "closed"]);
 export const inTurn = (agent: PaseoAgent) => !!agent.activeTurn || agent.status === "running";
 
 /**
- * Only a later message counts: a snapshot read before a message was recorded must not cancel the reservation that
- * message's stop made.
+ * Only a later message may cancel, not any different one: an agent read before a message was recorded still shows the
+ * older message time and must not cancel the reservation made when that message's turn stopped.
  */
 export const hasNewMessage = (agent: PaseoAgent, job: ResumeJob) => isLater(agent.lastUserMessageAt, job.baseline);
 
@@ -46,8 +46,8 @@ export interface TurnAction {
 }
 
 /**
- * A message or a finished turn concerns the conversation, whichever provider runs it: Paseo 0.19 switches a
- * conversation's provider under the same agent.
+ * A new message or a finished turn must cancel whichever provider ran it: Paseo 0.19 can switch a conversation's
+ * provider under the same agent ID, and the reservation is for the conversation, which has moved on.
  */
 export function turnAction(row: ResumeJob | null, agent: PaseoAgent | null, event: TurnEvent, provider: string): TurnAction {
   const schedules = event === "limit" || event === "overload";
@@ -56,39 +56,44 @@ export function turnAction(row: ResumeJob | null, agent: PaseoAgent | null, even
     if (event === "finished") return { cancel: TURN_FINISHED };
     return { schedules: event === "overload" && row.provider === provider ? false : schedules };
   }
-  // A continue still being sent keeps its claim, which guards against sending it twice.
+  // A finished turn must not clear a `sending` row: that row is the claim that keeps a second continue from being sent.
   if (row?.state === "sent" && event === "finished") return { clearSent: true };
   return { schedules };
 }
 
-/** Thinking levels Paseo 0.17's Antigravity provider moves out of a 0.16 model ID's suffix. */
+/**
+ * Paseo 0.16 saved an Antigravity model as `<model>-<thinking level>`. Paseo 0.17 reports the model and one of these
+ * thinking levels apart.
+ */
 const ANTIGRAVITY_THINKING_SUFFIXES = new Set(["xhigh", "high", "medium", "low", "minimal"]);
 
 function runsModel(agent: PaseoAgent, model: string, source: UsageSource): boolean {
   if (subscriptionModel(agent) === model) return true;
   if (source !== "antigravity") return false;
-  // Both parts must come from the runtime, not a configured model paired with a runtime thinking level.
+  // Model and thinking level must both come from `runtimeInfo`: a configured model joined with the running thinking
+  // level could match the reservation although the agent runs another model.
   const { model: running, thinkingOptionId: thinking } = agent.runtimeInfo ?? {};
   return !!running && !!thinking && ANTIGRAVITY_THINKING_SUFFIXES.has(thinking) && `${running}-${thinking}` === model;
 }
 
 export type Gate = Cancellation | "wait" | "skip" | null;
 
-/** Due-time checks 3 to 8 of docs/behavior.md, in that order. */
 export function agentGate(job: ResumeJob, agent: PaseoAgent | null, mode: "auto" | "manual", source: UsageSource): Gate {
   if (!agent) return canceled("agent_missing", "agent no longer exists");
   if (agent.archivedAt) return canceled("archived", "agent is archived");
   if (agent.provider !== job.provider) return canceled("provider_changed", `provider changed to ${agent.provider}`);
   if (job.model !== undefined && !runsModel(agent, job.model, source)) return canceled("model_changed", "model changed");
   if (hasNewMessage(agent, job)) return NEW_MESSAGE;
-  // Closed only means the runtime was released, after an idle hour or a daemon shutdown: the
-  // send reopens the saved session. Archiving, checked above, is how the user ends an agent.
+  // Paseo sets an agent to `closed` only to release its runtime, after an idle hour or at a daemon shutdown, and a send
+  // reopens the saved session, so `closed` must not cancel. The user ends an agent by archiving it.
   if (!inTurn(agent) && !RESUMABLE.has(agent.status)) {
     return canceled("agent_busy", `agent is ${agent.status}`);
   }
   if (agent.pendingPermissions.length > 0 || agent.attentionReason === "permission") {
     return canceled("permission", "agent is waiting for permission or input");
   }
+  // `wait` must be checked before `skip`: `skip` deletes the reservation, and a reservation that is turned off during a
+  // running turn is only decided once that turn ends.
   if (inTurn(agent)) return "wait";
   if (!job.enabled && mode === "auto") return "skip";
   return null;

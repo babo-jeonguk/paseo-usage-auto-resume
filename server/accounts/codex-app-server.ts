@@ -31,7 +31,8 @@ export interface CodexSnapshot {
 
 export function codexSnapshot(command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }): Promise<CodexSnapshot> {
   const responses = new Map<number, unknown>();
-  // Requests a Codex may refuse: their answer is read as missing, never as a failed probe.
+  // Codex may refuse requests 4 (`getAuthStatus`) and 5 (`account/rateLimits/read`). A refusal must only leave out that
+  // one answer, not fail the whole status read.
   const optional = new Set([4, 5]);
   let wanted = [2, 3, 4];
   return talkToCli<CodexSnapshot>(command, [...args, "app-server", "--stdio"],

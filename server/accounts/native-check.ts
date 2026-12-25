@@ -18,7 +18,7 @@ export type NativeCheck = (request: NativeRequest) => Promise<SubscriptionCheck>
 
 export const string = (value: unknown): string | undefined => typeof value === "string" && value ? value : undefined;
 export const identityOf = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
-/** A number is seconds since the epoch. */
+/** A reset time given as a number is in seconds since the epoch, not in milliseconds. */
 export const resetIso = (value: unknown): string | null => {
   const time = typeof value === "number" ? value * 1000 : typeof value === "string" ? Date.parse(value) : NaN;
   return Number.isFinite(time) ? new Date(time).toISOString() : null;

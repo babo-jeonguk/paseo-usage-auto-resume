@@ -8,7 +8,10 @@ type ProviderEntry = {
 };
 type PathItem = { id: string; entry: ProviderEntry | undefined } | null;
 
-/** Provider plugins that run a supported CLI under their own ID, with no `extends` to follow. */
+/**
+ * The Paseo plugin provider `better-paseo-antigravity` runs the Antigravity CLI but has no `extends` that says so,
+ * which is why its CLI is named here.
+ */
 const PLUGIN_PROVIDERS: ReadonlyMap<string, UsageSource> = new Map([["better-paseo-antigravity", "antigravity"]]);
 
 function* lineage(config: DaemonConfig, first: string): Generator<PathItem> {
@@ -45,7 +48,10 @@ function rawEnvironment(config: DaemonConfig, provider: string): Record<string, 
   return env;
 }
 
-/** As the daemon inherits them: the command is replaced, the environment merged. */
+/**
+ * This must match how Paseo's daemon resolves `extends`: the environments of the chain are merged, while the nearest
+ * command replaces the others.
+ */
 export function providerLaunch(config: DaemonConfig, provider: string): { env: Record<string, string>; command?: string[] } {
   const env = Object.fromEntries(
     Object.entries(rawEnvironment(config, provider)).filter((entry): entry is [string, string] => typeof entry[1] === "string"),

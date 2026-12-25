@@ -178,7 +178,7 @@ async function stopProcessTree(child: ChildProcess, graceMs: number): Promise<vo
       child.once("exit", () => { clearTimeout(timer); resolve(); });
     });
   }
-  // An exited process's ID may already belong to something else.
+  // The ID of an exited process may already belong to another process, which `taskkill` would then end.
   if (exited(child)) return;
   if (!windows || child.pid === undefined) {
     child.kill();

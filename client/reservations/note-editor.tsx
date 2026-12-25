@@ -35,6 +35,8 @@ export function NoteEditor(props: {
   const { draft: text, problem } = session;
   const busy = session.saving;
   const blocked = busy || !!props.locked;
+  // This must compare with `job.note`, not with the note as it was when the editor opened: another screen may have
+  // changed the saved note since, and Save would stay disabled although the two differ.
   const unchanged = text.trim() === (job.note ?? "");
   const left = charactersLeft(text.length, NOTE_MAX_CHARS);
   const button = (label: string, onPress: () => void, unavailable: boolean) => (

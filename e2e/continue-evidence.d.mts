@@ -10,7 +10,10 @@ interface NewContinues {
   count(): number;
   none(): void;
   one(options?: {
-    /** The daemon was restarted: until a client asks the plugin for something, it has no Paseo API to send with. */
+    /**
+     * Set this after a daemon restart: the plugin then has no Paseo API to send with until a hook or a request brings
+     * one, so `handOver` must be called while waiting.
+     */
     afterRestart?: boolean;
   }): Promise<ModelRequest>;
 }

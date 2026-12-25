@@ -33,9 +33,9 @@ export function createSettingsRetirement(deps: {
   }
 
   /**
-   * The provider switch needs no agent, so a disconnect or a failed read cannot keep a disabled provider's rows alive.
-   * The background switch does: a live subagent, an agent that cannot be read, or an unattached API is left for
-   * delivery to cancel with the right reason.
+   * Reservations of a provider that is turned off must go without reading the agent, so that a closed connection or a
+   * failed read cannot keep them. For background agents the agent has to be read: a subagent or an unreadable agent is
+   * left to the due-time check, which gives the right reason.
    */
   async function reconcileProviders(): Promise<void> {
     const settings = await readSettings();
@@ -54,14 +54,14 @@ export function createSettingsRetirement(deps: {
       try {
         read = await paseo.agent(job.agentId);
       } catch (error) {
-        // The rest of this pass can read nothing either; leaving the row is safer than guessing.
+        // A closed connection says nothing about the agent, so its reservation must stay. The agents after it could not
+        // be read either.
         if (isConnectionClosed(error)) return log("provider reconciliation stopped: the daemon connection closed");
         throw error;
       }
-      // A live subagent is delivery's to cancel, and an unreadable one says nothing about it.
       if (read.kind === "unreadable" || (read.agent && isSubagent(read.agent))) continue;
-      // The switch may have been turned back on while the agent was read, and a row may have been
-      // replaced meanwhile: only the reservation checked above is retired.
+      // The settings must be read again, because the user may have turned background resumption back on while the agent
+      // was read. Only the reservation that was checked may be removed, since another one may have replaced it.
       const latest = await readSettings();
       if (!latest || latest.resumeBackground) return;
       await retireBackground(job, latest);
@@ -77,9 +77,8 @@ export function createSettingsRetirement(deps: {
   }
 
   /**
-   * The switches were read before the write, and turning one off sweeps only the reservations stored when it runs.
-   * Reading them again after the write closes that gap: a sweep that ran first is seen here as the switch being off,
-   * and one that runs later finds the row.
+   * The switches must be read again after the write. The plan read them before it, and turning a switch off only
+   * removes the reservations stored at that moment, so a reservation written just afterwards would stay.
    */
   async function afterPlan(written: ResumeJob): Promise<void> {
     const settings = await readSettings();

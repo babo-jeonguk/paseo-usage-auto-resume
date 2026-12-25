@@ -100,7 +100,8 @@ export function createStoredReservations(deps: {
       log(`scheduled ${stop.agentId} (${stop.provider}) for ${job.dueAt}; ${job.kind === "overload" ? `overload retry ${job.overloadStep} of 3` : stop.plan.kind === "retry" ? `retry ${job.retries} of ${RETRY_DELAYS_MS.length}` : `reset ${job.resetAt ?? "unknown"}`}`);
       return { next: job, result: { ended, written: job } };
     });
-    // Recorded outside the update so the job file is never held waiting on the history file.
+    // The history must be written after `transact`, not inside it: every other change of a reservation would otherwise
+    // wait for the history file.
     if (outcome.ended) await record(outcome.ended.row, { ...outcome.ended.outcome, title });
     return outcome.written;
   }
@@ -149,7 +150,8 @@ export function createStoredReservations(deps: {
     try {
       for (const [agentId, route] of [...unsavedRoutes]) await saveRoute(agentId, route);
     } catch {
-      // They share one file, so the rest would fail too; the next call tries them all.
+      // All reservations are in one file, so when one save fails the others would fail too. The next call tries all of
+      // them again.
     } finally { reroutingAgain = false; }
   }
 
@@ -178,8 +180,8 @@ export function createStoredReservations(deps: {
   }
 
   /**
-   * The note comes from the claimed row rather than the checked one: a note saved while the agent was being checked
-   * must go with it.
+   * The note must come from the stored row, not from `checked`: a note saved while the agent was being checked would
+   * otherwise not be sent.
    */
   async function claim(
     checked: ResumeJob,

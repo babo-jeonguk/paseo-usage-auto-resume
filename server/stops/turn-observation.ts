@@ -34,6 +34,10 @@ export interface LiveStopOpportunity {
   readonly agent: PaseoAgent;
   readonly stop: StopSeen;
   readonly session: Observation;
+  /**
+   * `admit` must be called once, right before the reservation is written or removed: it reads the timeline and the
+   * agent again and can itself cancel or clear the reservation.
+   */
   admit(source: UsageSource): Promise<LivePermit | null>;
 }
 
@@ -96,8 +100,8 @@ interface TurnContext {
 }
 
 /**
- * Called before anything else is awaited: it can contradict a send in progress even when nothing is planned for the
- * stop.
+ * Must be called before anything more is awaited: a continue being sent at this moment must see that the stop
+ * contradicts its route, even when the stop itself gets no reservation.
  */
 type NoteStop = (source: UsageSource | null) => void;
 
@@ -180,6 +184,8 @@ function tailEvidence(
       if (outcome.kind === "completed" && isNotificationOnlyTurn(entries, turnId)) return { kind: "notification-only" };
       const limit = detectLimitStop(view, observedAt);
       if (limit) return { kind: "limit", resetAt: limit.resetAt };
+      // The overload verdict must stay a function of the CLI: the first and the final judgment each read the Labs
+      // switch and the CLI themselves, at different times.
       return (source: UsageSource | null): EndVerdict => {
         if (source && detectOverloadStop(view, source)) return { kind: "overload", source };
         if (outcome.kind === "completed") return { kind: "finished" };
@@ -204,6 +210,9 @@ async function overloadCheck(
     if (verdict.kind === "overload") noteStop(verdict.source);
     return verdict;
   } catch (error) {
+    // When the Labs switch or the CLI cannot be read, the turn must be judged as with Labs off, so that a finished turn
+    // still cancels its reservation. A closed connection must be rethrown instead, because nothing about the turn is
+    // known.
     throwIfConnectionClosed(error);
     console.error(`[usage-auto-resume] could not check ${event.agent.id} for an overload`, String(error));
     return judge(null);
@@ -249,8 +258,8 @@ function finalDecision(
 }
 
 /**
- * Any Labs and CLI facts the late judgment needs are read before the last agent read, and nothing external is read
- * between that and the settlement.
+ * The Labs switch and the configuration must be read before the last `paseo.agent`: any later read would let the agent
+ * change between that check and the write that follows.
  */
 async function finalEvidence(context: TurnContext, baseSource: UsageSource | null): Promise<FinalEvidence> {
   const entries = await context.paseo.tail(context.agentId);
@@ -317,8 +326,8 @@ export function createLiveTurns(deps: {
     if (final.decision) {
       if (final.decision.kind === "block") return null;
       if (final.decision.kind === "finished") {
-        // An independently proven ordinary finish settles even when the session changed; stale
-        // evidence can still never authorize a plan or API cleanup.
+        // A turn proven to have finished must cancel its reservation even when the session changed meanwhile, so
+        // `observation.admit` must not be asked first.
         await settleFinalFinished(context, final);
         return null;
       }
@@ -338,8 +347,8 @@ export function createLiveTurns(deps: {
   async function firstPass(event: TurnEnded, paseo: Paseo, observation: Observation): Promise<void> {
     const agentId = event.agent.id;
     const subagentHook = isSubagent(event.agent);
-    // Capture the reservation and agent marker before any async timeline read, so a later
-    // prompt cannot become this stop's baseline or replace the reservation read here.
+    // The reservation and the agent's message time must be read before the timeline. A prompt sent during the timeline
+    // read would otherwise become this stop's baseline and never be recognized as a new message.
     const seenRow = (await rows.list()).find((job) => job.agentId === agentId) ?? null;
     if (subagentHook && (!seenRow || seenRow.state === "sending")) return;
     const observedAt = now();
@@ -350,8 +359,6 @@ export function createLiveTurns(deps: {
     let initialMarker: string | null | undefined = null;
     let latestMarker: string | null | undefined = undefined;
     if (needsInitialAgent) {
-      // An ordinary failed read is retried once; an absent agent, a null marker or a closed
-      // connection is already an observation and is not retried.
       let observed = await paseo.agent(agentId);
       if (observed.kind === "unreadable") observed = await paseo.agent(agentId);
       if (observed.kind === "unreadable") {
@@ -366,7 +373,8 @@ export function createLiveTurns(deps: {
     }
     const { provider } = event.agent;
     let agent = initialAgent;
-    // Only a parent's own turn on the provider it still runs says anything about its session.
+    // A stop may only be noted when the agent is no subagent, still runs the provider the turn ended on and has no
+    // other turn running: any other stop says nothing about this session and could put it in conflict.
     const noteStop: NoteStop = (source) => {
       if (subagentHook || activeTurnConflicts(agent, turnId)) return;
       if (agent && (agent.provider !== provider || isSubagent(agent))) return;
@@ -377,7 +385,7 @@ export function createLiveTurns(deps: {
     if (outcome.kind === "canceled") {
       verdict = { kind: "stopped" };
     } else {
-      // The event carries an empty timeline, so the agent's own tail is read instead.
+      // Paseo's turn-end event carries an empty timeline, so the rows must be read from the agent.
       const entries = await paseo.tail(agentId);
       evidence = tailEvidence(outcome, entries, turnId, observedAt);
       const judged = evidence.judge();
@@ -401,8 +409,8 @@ export function createLiveTurns(deps: {
       paseo, agentId, provider, turnId, outcome, observedAt, seenRow,
       identified: evidence?.identified ?? false, provisional, markers, overloadRetry, observation, noteStop,
     };
-    // The timeline read is async; a canceled turn has no tail to read. Read the agent again after
-    // a tail read to see a marker or active turn that changed meanwhile.
+    // The agent must be read again after the timeline: a new message or another running turn that appeared meanwhile
+    // makes this turn end outdated.
     if (evidence) {
       const refreshed = await paseo.agent(agentId);
       agent = refreshed.agent;
@@ -423,8 +431,8 @@ export function createLiveTurns(deps: {
       if (newer) return;
       await settleAttributionOnly(context);
     };
-    // A subagent is planned by its parent: a legacy row above is settled, but nothing new is made.
-    // The hook knows this even when the refreshed snapshot omits the labels.
+    // A subagent must never get a reservation, because its parent agent decides about it. `subagentHook` is needed as
+    // well: the agent read again may lack the labels that mark a subagent.
     if (subagentHook || (agent && isSubagent(agent))) {
       await settleFallback();
       return;
@@ -448,12 +456,14 @@ export function createLiveTurns(deps: {
   }
 
   async function ended(event: TurnEnded, paseo: Paseo): Promise<void> {
-    // Begun with the hook, before any read, so everything read of the stop is about its session.
+    // `sessions.begin` must run before any read, so that everything read about the stop is tied to the session the stop
+    // happened in.
     const observation = sessions.begin(event.agent.id);
     try {
       await firstPass(event, paseo, observation);
     } catch (error) {
-      // A daemon stopping mid-turn decides nothing here; the same turn may be seen after a restart.
+      // A closed connection decides nothing about the turn, so its reservation must stay as it is. A scan after the
+      // restart can still find the stop.
       if (isConnectionClosed(error)) return log("turn end stopped: the daemon connection closed");
       throw error;
     } finally {

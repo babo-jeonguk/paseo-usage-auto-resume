@@ -1,7 +1,7 @@
 /**
- * A closed connection says nothing about what was read or sent, so a catch with a fallback has to rethrow it to the
- * edge of the operation. The client throws `DaemonConnectionError` for a lost transport and a plain error once its own
- * runtime is closed.
+ * A `catch` with a fallback must rethrow a closed connection: a send may already have gone, and a failed read must not
+ * count as a missing agent. Paseo's client throws `DaemonConnectionError` for a lost transport and a plain error once
+ * its own runtime is closed.
  */
 export function isConnectionClosed(error: unknown): boolean {
   if (!(error instanceof Error)) return false;

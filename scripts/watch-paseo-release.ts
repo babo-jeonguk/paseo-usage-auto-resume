@@ -1,4 +1,3 @@
-/** `--dry-run` reads npm and the issues but only prints what it would post. */
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import {

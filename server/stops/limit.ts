@@ -31,7 +31,10 @@ const CREDIT_NOTICE = /your workspace is out of credits|you(?:'|’)?re out of u
 /** Provider notices are short. Longer text that merely mentions a limit is ordinary output. */
 const NOTICE_MAX_CHARS = 800;
 
-/** Explicit renewable-limit codes; a generic HTTP 429 can also mean a billing stop. */
+/**
+ * Only codes that always mean a limit that renews. A generic HTTP 429 must stay out, because it can also mean a billing
+ * stop.
+ */
 const LIMIT_CODES = new Set([
   "rate_limit", "rate_limit_exceeded", "rate_limit_error", "usage_limit_reached", "usage_limit_exceeded", "usagelimitexceeded",
 ]);
@@ -61,8 +64,8 @@ export function detectLimitStop(turn: TurnEvidence, observedAt: Date): LimitStop
     return { resetAt: creditNotices.map((text) => parseResetAt(text, observedAt)).find((resetAt) => resetAt !== null) ?? null };
   }
   if (outcome.kind === "failed" && LIMIT_CODES.has(outcome.error.code?.toLowerCase() ?? "")) {
-    // Provider codes are more authoritative than wording or notice length. Billing and
-    // context errors still take precedence over generic provider rate-limit classification.
+    // The billing and context patterns must be checked even when the provider's code means a limit: a provider can send
+    // such a code for a stop that never renews.
     if (NOT_A_LIMIT.some((pattern) => pattern.test(outcome.error.message))) return null;
     const resetAt = statedRenewal([outcome.error.message], observedAt);
     if (resetAt === undefined && turn.identified) {
@@ -117,9 +120,9 @@ const RENEWAL_ALTERNATIVE = /^[ \t]+or[ \t]+/i;
 const RENEWAL_END = /^[ \t]*(?:$|\r?\n|[!?;·"]|\.(?!\d))/;
 
 /**
- * A structured provider error is long and diagnostic, so its stated renewal must be unambiguous:
- * every marked time has to agree. Missing is undefined so a conflicting final error (null) cannot
- * fall back to a timeline notice.
+ * A provider's error is long and can mention several times, so a reset may only be used when all marked times agree. No
+ * time (`undefined`) and a contradiction (`null`) must stay apart: only the first may fall back to a notice in the
+ * timeline.
  */
 function statedRenewal(texts: readonly string[], observedAt: Date): Date | null | undefined {
   let reset: Date | undefined;
@@ -138,7 +141,8 @@ function* renewalTimes(text: string, observedAt: Date): Generator<Date | null> {
     yield epochInstant(Number(value));
   }
   for (const marker of text.matchAll(RENEWAL_CUE)) {
-    // "Retry in 2 hours" is an instruction. "Last retry at …" can describe diagnostics.
+    // "Retry in 2 hours" states the renewal, but "Last retry at …" can describe a past attempt, so only a duration may
+    // follow "retry".
     let allowAbsolute = marker[1]!.toLowerCase() !== "retry";
     const following = text.slice(marker.index + marker[0].length);
     let time = renewalValue(following, observedAt, allowAbsolute, false);
@@ -182,8 +186,8 @@ function renewalValue(text: string, observedAt: Date, allowAbsolute: boolean, in
 }
 
 /**
- * A notice is short, so one time is taken by a fixed order of forms without asking others to agree; that is why it
- * stays apart from `statedRenewal`.
+ * Unlike `statedRenewal`, this must not ask all times to agree: a notice is short, so the first form that matches is
+ * the reset.
  */
 export function parseResetAt(text: string, observedAt: Date): Date | null {
   return epochResetAt(text) ?? relativeResetAt(text, observedAt) ?? absoluteResetAt(text, observedAt);
@@ -205,8 +209,8 @@ function relativeResetAt(text: string, observedAt: Date): Date | null {
   return duration ? duration.instant : null;
 }
 
-// Only the duration right after the marker ("2 hours 13 minutes", "6h53m44s"); later digits,
-// such as a request ID, are not part of it.
+// Only the duration right after the marker may be read ("2 hours 13 minutes", "6h53m44s"): later digits can be
+// something else, such as a request ID.
 function durationPrefix(text: string, observedAt: Date): { instant: Date | null; rest: string } | null {
   const duration = DURATION.exec(text);
   return duration ? { instant: durationInstant(duration[0], observedAt), rest: text.slice(duration[0].length) } : null;

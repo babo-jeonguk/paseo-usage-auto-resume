@@ -1,6 +1,9 @@
 import { DEFAULT_CONTINUE_PROMPT } from "../../shared/prompt";
 
-/** Neutral wording cannot echo a provider stop notice. */
+/**
+ * This text must not sound like a provider's stop notice: the agent may repeat it, and the repeated text could be taken
+ * for another stop.
+ */
 const OVERLOAD_CONTINUE_PROMPT =
   "The previous turn ended early because of a temporary service interruption. " +
   "Review existing edits, tool results, and subagent progress before continuing. " +

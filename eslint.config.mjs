@@ -33,7 +33,7 @@ const importDirection = sides.flatMap(side => side.flatMap((line, index) => line
     files: [`${folder}/*`],
     rules: {
       "no-restricted-imports": ["error", { patterns: [{ regex: closed, message }] }],
-      // The forms no-restricted-imports does not read.
+      // `no-restricted-imports` does not read these forms of import.
       "no-restricted-syntax": ["error", {
         selector: `:matches(ImportExpression, TSImportType)[source.value=/${closed}/], CallExpression[callee.name='require'][arguments.0.value=/${closed}/]`,
         message,

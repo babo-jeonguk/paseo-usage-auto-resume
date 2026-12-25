@@ -17,8 +17,9 @@ export function pinned(current: ResumeJob | null, pin: Pin): "pending" | "sendin
 }
 
 /**
- * A claim or a cancel made after the checks must not act on a reservation moved, planned again or replaced meanwhile.
- * The switch and the note are left out, so turning one or saving the other never fails a claim.
+ * A claim or a cancellation decided for `right` must fail when the stored reservation was moved, planned again or
+ * replaced since. `enabled` and `note` are left out on purpose: they do not outdate the checks, and `claimEligible` and
+ * `checkedSkip` look at `enabled` themselves.
  */
 export const isSameJob = (left: ResumeJob | null, right: ResumeJob) =>
   left !== null && left.id === right.id && left.state === right.state && left.dueAt === right.dueAt &&
@@ -72,8 +73,8 @@ export type PlannedStop = Omit<Stop, "plan"> & { plan: Plan | (() => Plan | null
 export type Replan = { write?: ResumeJob; end?: Outcome } | null;
 
 /**
- * A pending reservation planned again counts nothing, since no continue was sent, and one whose own stop verified no
- * route never takes a gateway's from a later stop.
+ * While a reservation is pending no continue was sent, so planning it again must not raise `attempts`. If its own stop
+ * verified no identity, it must not take a gateway's from a later stop, which may have run on another route.
  */
 export function replan(current: ResumeJob | null, stop: Stop): Replan {
   const { plan, at } = stop;
@@ -94,7 +95,8 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
   const planned = retry ? new Date(at.getTime() + RETRY_DELAYS_MS[retries - 1]!).toISOString()
     : dueFor(plan.kind === "reset" ? plan.resetAt : null, at);
   const identity = kept ? kept.identity ?? (stop.gateway ? undefined : stop.identity) : stop.identity;
-  // It belongs to the identity, so it is taken only with the stop's own.
+  // `gatewayUrl` may be taken from the stop only together with the stop's identity: removing the trust in a gateway the
+  // reservation does not use would otherwise cancel it.
   const gatewayUrl = kept?.gatewayUrl ?? (identity === stop.identity ? stop.gatewayUrl : undefined);
   const keepTime = !!kept?.userChosenTime && Date.parse(kept.dueAt) > Date.parse(planned);
   const job: ResumeJob = {
@@ -124,8 +126,8 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
 }
 
 /**
- * The turn event already cancels for a new message; the check here covers a row another stop wrote after that event
- * read the agent.
+ * The new message must be checked here as well as at the turn event: another stop may have stored this reservation
+ * after that event read the agent.
  */
 function priorOf(current: ResumeJob | null, stop: Pick<Stop, "provider" | "cli" | "baseline">): { kept: ResumeJob | null; previous: ResumeJob | null; end?: Outcome } {
   if (current && current.provider !== stop.provider) {
@@ -164,8 +166,8 @@ export function verified(current: ResumeJob, update: { identity?: string; launch
 }
 
 /**
- * Once the agent's session was really opened again, the new one's route replaces what the row saved of the old one's,
- * so a restart never judges the new session by it.
+ * When the agent's session was really opened again, the saved route must be replaced: after a restart the new session
+ * would otherwise be judged by the old session's route.
  */
 export const rerouted = (current: ResumeJob, provider: string, opening: LaunchContext): ResumeJob | undefined =>
   current.provider !== provider || sameRoute(current.launch, opening) ? undefined
@@ -177,7 +179,10 @@ export const switched = (current: ResumeJob, enabled: boolean): ResumeJob => ({ 
 
 export const noted = (current: ResumeJob, note: string): ResumeJob => ({ ...current, note: note || undefined });
 
-/** A crash from here on drops the reservation rather than sending twice. */
+/**
+ * A row saved as `sending` is dropped at the next start, not sent: after a crash nothing shows whether the continue
+ * went out, and a second one must not be sent.
+ */
 export const claimed = (current: ResumeJob, identity?: string, launch?: ResumeJob["launch"], claimId?: string): ResumeJob =>
   ({ ...current, ...(claimId ? { claimId } : {}), identity, launch: launch ?? current.launch, waiting: undefined, state: "sending" });
 
@@ -284,8 +289,8 @@ export interface ClaimTicket {
 }
 
 /**
- * A route that is no longer the one the claim wrote is from a session really opened since, which undoing the claim does
- * not undo, so the restored row keeps it.
+ * When `launch` is no longer the one the claim wrote, the session was really opened again during the claim. Restoring
+ * `prior` alone would lose the new route, so the restored reservation must take that route.
  */
 export function finishClaim(current: ResumeJob | null, ticket: Pick<ClaimTicket, "prior" | "claimId" | "launch">, action: "restore" | "failed" | "sent"): ResumeJob | null | undefined {
   if (!current || current.state !== "sending" || current.id !== ticket.prior.id || current.claimId !== ticket.claimId) return undefined;

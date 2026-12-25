@@ -9,16 +9,17 @@ const codexRouteFingerprint = (provider: string, url: string | undefined) =>
   `${routeFingerprint(url ?? "")}:${fingerprint("CODEX_PROVIDER", provider)}`;
 
 /**
- * `opening` names the route in what a session's opening saves; two custom providers can share a base URL, so it names
- * the provider too. Reservations hold it, so its text must not change.
+ * The text of `opening` must not change: saved reservations hold it, and those waiting on a gateway would no longer
+ * match their gateway and never be sent. The text names the provider as well as the URL, because two custom providers
+ * can share a base URL.
  */
 type CodexRoute =
   | { kind: "builtin"; baseUrl: string | undefined; opening: string; excludesLogin: boolean }
   | { kind: "custom"; name: string; baseUrl: string | undefined; envKey: string | undefined; opening: string };
 
 /**
- * Codex sends its built-in provider's requests to `openai_base_url` and ignores a `base_url` configured for it, but
- * either one counts as a base URL here.
+ * Codex 0.179.0 sends the requests of its built-in `openai` provider to `openai_base_url` and ignores
+ * `model_providers.openai.base_url`; either one counts as a base URL here.
  */
 export function codexRoute(config: Record<string, unknown>): CodexRoute {
   const name = string(config.model_provider) ?? "openai";
@@ -32,7 +33,10 @@ export function codexRoute(config: Record<string, unknown>): CodexRoute {
   return { kind: "builtin", baseUrl, opening, excludesLogin };
 }
 
-/** What the Codex launcher needs to start and find its configuration; credentials and overrides stay out. */
+/**
+ * Only what the Codex launcher needs to start and to find its configuration. Credentials and override variables must
+ * stay out of this list: the process only reads the configuration and must not get them.
+ */
 const CODEX_CONFIG_ENV = new Set([
   "PATH", "HOME", "CODEX_HOME", "CODEX_SQLITE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "USER", "LOGNAME", "TMPDIR",
   "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "TEMP", "TMP",
@@ -58,7 +62,8 @@ export async function codexBaseUrl(launchCommand: string[] | undefined, env: Nod
 
 export async function openedCodexRoute(launchCommand: string[] | undefined, options: CliOptions, trustsGateway: boolean, read: CodexConfigReader): Promise<string> {
   const ownUrl = options.env.OPENAI_BASE_URL;
-  // Codex does not report this one, which outranks its configuration.
+  // Codex uses `OPENAI_BASE_URL` before its configured base URLs but does not report the variable, so the variable must
+  // be checked before the configuration is read.
   if (ownUrl) return codexRouteFingerprint("OPENAI_BASE_URL", ownUrl);
   if (!trustsGateway) return UNCHECKED_ROUTE;
   const config = await codexConfig(launchCommand, options, read);

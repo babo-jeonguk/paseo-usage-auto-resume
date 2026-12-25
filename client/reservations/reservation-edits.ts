@@ -40,8 +40,8 @@ function pin(job: ScheduledJob, agentId = job.agentId): Pin {
 }
 
 /**
- * Time alone is not enough, because a new message at the limit replaces a reservation with another for the same reset,
- * so at the same time.
+ * The time alone is not enough: a new message at the limit replaces a reservation with another that can have the same
+ * reset and so the same time, and a confirmation given for the first must not send the second.
  */
 export function resumeConfirmKey(job: ScheduledJob): string {
   return JSON.stringify(pin(job));
@@ -77,7 +77,10 @@ function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: 
   });
 }
 
-/** A row is matched by its time too, because a refresh may have moved the reservation since it was shown. */
+/**
+ * A row must match by time as well as by ID: a refresh may have moved the reservation since it was shown, and an edit
+ * made for the old time must not change the newer row.
+ */
 function applyEdit(queryClient: QueryClient, queryKey: readonly unknown[], edit: Edit, touched?: Touched[]) {
   const shown = edit.kind === "bulk" ? edit.jobs : [edit.job];
   const shownAt = new Map(shown.map((job) => [job.id, job.dueAt]));
@@ -197,7 +200,8 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
         jobs?.filter((entry) => entry.id !== shown.id));
       close();
     },
-    // A timeout, a lost connection or a server error: the daemon may still have finished, and sent.
+    // The message must not say that nothing was sent: after a timeout, a lost connection or a server error the daemon
+    // may still have sent the continue.
     onError: () => toast.error(RESUME_NOW_UNFINISHED),
     onSettled: () => {
       notifyScheduleChanged();
@@ -214,7 +218,8 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
 export function noteEdit(d: Common & NoteRpc & { agentId: string }): Mutation<Note, SetNoteResult> {
   const { hostId, queryClient, toast, dispatch, agentId, setNote } = d;
   const queryKey = jobsQueryKey(hostId);
-  // The results are handled here, not per call, so they still arrive if the row is drawn again.
+  // These callbacks must stay in the mutation's options, not in a call of `mutate`: React Query drops the callbacks of
+  // `mutate` when the component unmounts, and the editor would then stay in its saving state.
   return {
     mutationFn: async ({ note, reservation }) => {
       await queryClient.cancelQueries({ queryKey });

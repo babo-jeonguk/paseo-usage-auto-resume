@@ -36,7 +36,6 @@ async function savedCodexCheck(t: TestContext, usage: Record<string, unknown>) {
     codex: async () => ({ account: { account: { type: "chatgpt" } }, config: { config: { model_provider: "openai" } }, authStatus: { authMethod: "chatgpt" } }),
     fetch: () => response({ account_id: "business-workspace", ...usage }),
   });
-  // Empty, so a base URL in the shell running the tests does not decide the route.
   return read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: opened({ env: { CODEX_HOME: home, OPENAI_BASE_URL: "" } }) });
 }
 
@@ -506,7 +505,7 @@ test("a running Codex is asked for its login in one session, and for rate limits
   assert.ok(login.result.identity);
   assert.deepEqual(login.sent, CODEX_REQUESTS);
 
-  // An older Codex refuses the auth status, which leaves the login unknown; a refused account fails the check.
+  // An older Codex refuses `getAuthStatus` (request 4).
   for (const refusal of [{ 4: refused }, { 2: refused, 4: { result: { authMethod: "chatgpt" } } }]) {
     const { result, sent } = await check({ ...answers, ...refusal }, access);
     assert.deepEqual(result, UNBOUND);

@@ -134,6 +134,10 @@ type EntryCheck =
   | { kind: "move"; dueAt: string }
   | { kind: "problem"; message: string };
 
+/**
+ * An entry the user did not change must return `job.dueAt`: the field has no seconds, so a time computed from the entry
+ * would move the reservation up to a minute earlier.
+ */
 function checkTime(time: TimeDraft, job: ScheduledJob, now: number): EntryCheck {
   const typed = parseTime(time.entry.text);
   if (!typed) return { kind: "problem", message: "Enter a time like 07:30." };
@@ -146,7 +150,6 @@ function checkTime(time: TimeDraft, job: ScheduledJob, now: number): EntryCheck 
   return problem ? { kind: "problem", message: problem } : { kind: "move", dueAt };
 }
 
-/** Save checks the entry again, since the field may have been drawn seconds ago. */
 export function readTimeField(time: TimeDraft, job: ScheduledJob, locked: boolean): TimeField {
   const check = checkTime(time, job, Date.now());
   const feedback: TimeField["feedback"] = check.kind === "problem"
@@ -159,6 +162,8 @@ export function readTimeField(time: TimeDraft, job: ScheduledJob, locked: boolea
     disabled,
     save() {
       if (disabled) return { kind: "stay" };
+      // `check` must not be reused here: an entry that was valid when the field was drawn may have become too early
+      // since.
       const fresh = checkTime(time, job, Date.now());
       if (fresh.kind === "problem") return { kind: "stay" };
       return fresh.kind === "unchanged" ? { kind: "close" } : { kind: "move", dueAt: fresh.dueAt };

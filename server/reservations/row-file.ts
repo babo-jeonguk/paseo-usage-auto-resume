@@ -10,8 +10,8 @@ export function createRowFile<T>(options: {
   field: "jobs" | "entries" | "conflicts";
   decode: (raw: unknown) => T | null;
   /**
-   * Fail instead of reading damaged content, or a row this version cannot read, as empty. A change fails too, so what
-   * is there is never written over.
+   * With `strict`, damaged content or a row this version cannot read must fail every read and change: taken as empty,
+   * the file would be written over at the next change.
    */
   strict?: boolean;
   onChange?: () => void;
@@ -20,7 +20,8 @@ export function createRowFile<T>(options: {
   edit<R>(change: (rows: T[]) => { rows?: readonly T[]; result: R }): Promise<R>;
 } {
   const { path, noun, field, decode, strict, onChange } = options;
-  // Hooks and the tick share one process; a promise chain serializes read-modify-write.
+  // Hooks and the tick change the same file in one process, so every read and change must go through this queue: of two
+  // changes that overlap, one would be lost.
   let tail: Promise<unknown> = Promise.resolve();
   const serialize = <R>(work: () => Promise<R>): Promise<R> => {
     const next = tail.then(work, work);
@@ -40,7 +41,9 @@ export function createRowFile<T>(options: {
     return Array.isArray(rows) ? rows : null;
   };
 
-  // A refused read is not an empty file; the waits stay in the queue so nothing is decided before the last try.
+  // Only ENOENT may count as an empty file: a read refused for a moment would otherwise look like a file without rows,
+  // and the next change would write over them. The waits stay inside the queue, so that no change runs between the
+  // tries.
   async function readText(): Promise<string | null> {
     for (let attempt = 0; ; attempt += 1) {
       try {
@@ -57,7 +60,8 @@ export function createRowFile<T>(options: {
   async function read(): Promise<T[]> {
     const text = await readText();
     if (text === null) return [];
-    // The content is left out of the error, which is logged.
+    // The parse error must not be added to this error: it can quote the file's content, and callers log the error
+    // thrown here.
     const damaged = () => new Error(`The ${noun} file ${path} is damaged`);
     let raw: unknown;
     try {

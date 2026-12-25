@@ -34,8 +34,7 @@ const SETUP_TOKEN = "sk-ant-oat01-fixture-setup-token";
 const ACCESS_TOKEN = "at-fixture-access-token";
 const switchedOn = (value: string | undefined) => !!value && value !== "0" && value !== "false";
 
-// Synthetic contract fixtures: plan labels exercise the absence of plan-name gating.
-// They are NOT captures from paid accounts and do not prove live plan compatibility.
+// These fixtures are not captures from paid accounts and do not prove that a plan works live.
 async function harness(t: TestContext, source: UsageSource, plan: string) {
   const dir = await mkdtemp(join(tmpdir(), "subscription-matrix-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

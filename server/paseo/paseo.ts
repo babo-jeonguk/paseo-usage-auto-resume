@@ -14,15 +14,19 @@ export type SendResult = { sent: true } | { sent: false; cause: unknown };
 export interface Paseo {
   agent(agentId: string): Promise<AgentRead>;
   tail(agentId: string): Promise<AgentTimelineEntry[]>;
-  /** Hook payloads lack the workspace's flag, so callers pass the agent they read. */
+  /**
+   * The agent in a Paseo hook lacks the workspace's background flag, so callers must pass an agent they have read, not
+   * the one from the hook.
+   */
   isBackground(agent: Pick<PaseoAgent, "background" | "workspaceId">): Promise<boolean>;
   configuration(): Promise<{ readonly config: DaemonConfig }>;
   scanCandidates(): Promise<{ readonly entries: ReadonlyArray<{ readonly agent: PaseoAgent }> }>;
   providers(): Promise<{ readonly entries: ReadonlyArray<{ provider: string; label?: string | null; enabled?: boolean }> }>;
   labels(): Promise<Map<string, string>>;
   /**
-   * Paseo is asked before the method returns, so nothing can come between the caller's last check and the send.
-   * A send cut by a closed connection may already have gone: it rejects, and is never answered as not sent.
+   * Paseo's `send` must be called before the first `await`, so that nothing can change between the caller's last check
+   * and the send. A send cut off by a closed connection must reject, not answer `sent: false`: the continue may already
+   * have been delivered.
    */
   sendContinue(agentId: string, text: string): Promise<SendResult>;
 }

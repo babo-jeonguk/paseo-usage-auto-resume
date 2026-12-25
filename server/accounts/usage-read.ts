@@ -5,7 +5,10 @@ export const record = (value: unknown): Record<string, unknown> =>
 export const finiteNumber = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined;
 
-/** The time limit covers `read` too, so a body that stalls also ends. */
+/**
+ * `read` must be awaited inside the `try`: the timer then also ends an answer whose body stalls, which would otherwise
+ * hold up the check without end.
+ */
 export async function timedRead<T>(
   fetchApi: typeof fetch,
   url: string,

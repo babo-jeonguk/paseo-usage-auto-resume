@@ -73,7 +73,10 @@ function PromptEditor({ settings, edits, theme }: { settings: ReadyResumeSetting
   );
 }
 
-/** SettingsCard clips its children, so this draws the same surface without clipping the tooltip above the row. */
+/**
+ * Paseo's `SettingsCard` clips its children, which would cut off the tooltip above the row, so this component draws the
+ * surface of the card itself.
+ */
 function OverloadRetrySetting({ value, disabled, onValueChange, theme }: {
   value: boolean;
   disabled: boolean;

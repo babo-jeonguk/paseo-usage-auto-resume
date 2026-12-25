@@ -1,6 +1,6 @@
-// usage: node fake-models.mjs <port> <controlFile> <logFile>. Control file, read per request: { "claude":
-// {"mode":"limit","resetInSec":5400}, "codex": …, "agy": … }. Modes: text (default: c.text or "Done."), limit,
-// overload, hang (answers after c.delayMs); claude only: notice, overload-stream (overloaded_error after HTTP 200).
+// usage: node fake-models.mjs <port> <controlFile> <logFile>. Control file, read per request, with claude, codex, agy
+// and opencode as keys: {"claude": {"mode":"limit","resetInSec":5400}}. Modes: text (default: c.text or "Done."),
+// limit, hang (answers after c.delayMs), overload (not opencode); claude only: notice, overload-stream.
 import { createServer } from 'node:http';
 import { readFileSync, appendFileSync } from 'node:fs';
 const [port, controlFile, logFile] = process.argv.slice(2);

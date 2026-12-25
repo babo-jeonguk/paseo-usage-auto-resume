@@ -50,7 +50,7 @@ export function createClaudeCredentialReader(deps: {
         try {
           const found = credentials(await runSecurity(["find-generic-password", ...selector, "-w", "-s", service], env));
           if (found) return found;
-        } catch { /* Locked, denied or missing: try the same service's legacy lookup, then its file. */ }
+        } catch { /* A locked keychain, a refused access or a missing entry must not end the lookup: the login may still be in the entry without an account name or in `.credentials.json`. */ }
       }
     }
     const reported = override === undefined ? configDirectory?.normalize("NFC") : undefined;

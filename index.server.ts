@@ -43,6 +43,8 @@ export default function contribute(server: PluginServerContext) {
   const report = (error: unknown) => console.error("[usage-auto-resume] hook failed", String(error));
   void resumer.recover();
 
+  // Turning background resumption on must start a scan: stops of background agents were skipped while it was off, and
+  // they would otherwise get no reservation before the next plugin start.
   let resumeBackground = false;
   const onProviderSettings = (current: Awaited<ReturnType<typeof settings.read>>) => {
     resumer.providerSettingsChanged(current.status === "ready" ? current.values : null);
@@ -53,7 +55,8 @@ export default function contribute(server: PluginServerContext) {
     void resumer.reconcileProviders().catch(report);
   };
 
-  // Hooks return at once: detection reads the agent and usage, which must not hold up the daemon.
+  // Hook callbacks must not await the resumer: reading an agent and its usage can take seconds, and a hook that waits
+  // holds up the daemon.
   const stops = [
     server.addHook("agent.open.before", async ({ request }, { paseo }) => void resumer.rememberSession(request, bind(paseo))),
     settings.subscribe(onProviderSettings),
@@ -85,7 +88,8 @@ export default function contribute(server: PluginServerContext) {
       void push({ revision }).catch((error) => console.error("[usage-auto-resume] could not push a change", String(error)));
     }, signal);
   });
-  // Opening the screen also hands over the API, so a restart never waits on agent activity alone.
+  // Opening the screen must also call `resumer.attach`: after a restart the plugin has no Paseo API until a hook or a
+  // request brings one, and without agent activity no due reservation would be sent.
   server.handle(listScheduledRpc, async (_input, { paseo }) => {
     const host = bind(paseo);
     void resumer.attach(host);

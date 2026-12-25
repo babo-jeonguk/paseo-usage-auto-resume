@@ -5,7 +5,7 @@ import { ProviderSettingsScreen } from "./client/settings/settings";
 import { installConversationControls } from "./client/reservations/conversations";
 import { ConversationControls } from "./client/reservations/conversation";
 
-// A stable ID, so saved `/plugin/usage-auto-resume/scheduled` links keep opening it.
+// This ID must not change: it is part of the link `/plugin/usage-auto-resume/scheduled`, which users may have saved.
 const SCREEN_ID = "scheduled";
 
 function AutoResumeItem({ currentScreen, openScreen }: PluginSidebarItemProps) {

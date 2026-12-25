@@ -74,6 +74,11 @@ function gatewayDraft(
   return url === suggested && !replacing ? { url: null, problem: "This gateway is already listed above." } : { url, problem: null };
 }
 
+/**
+ * Each press must use the `urls`, the text and the `onSave` of the render it was drawn in, so that the user trusts
+ * exactly the address on the screen. A `reconcile` result must be applied before anything is shown, or a confirmation
+ * that has ended could come back.
+ */
 export function gatewayEdit(local: Local, inputs: Inputs): { kind: "reconcile"; next: Local } | { kind: "show"; panel: Panel } {
   const { label, configured, urls, saving, draft, setLocal, onDraft, onSave } = inputs;
   const full = urls.length >= MAX_TRUSTED_GATEWAYS;
@@ -81,6 +86,8 @@ export function gatewayEdit(local: Local, inputs: Inputs): { kind: "reconcile"; 
   const typing = local?.kind === "add" || local?.kind === "edit" ? local : null;
   const replaces = editing?.replaces ? editing.from : null;
   const draftState = gatewayDraft(editing ? editing.text : draft, urls, configured, editing?.from);
+  // The limit applies only to a new address: a replacement does not make the list longer and must stay possible when
+  // the list is full.
   const typed = typing && (replaces !== null || !full) ? draftState.url : null;
   const configuredOffered = configured !== null && !urls.includes(configured) && !full;
 

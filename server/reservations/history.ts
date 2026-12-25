@@ -14,7 +14,7 @@ export function defaultHistoryPath(): string {
   return join(home, "plugin-data", "usage-auto-resume", "history.json");
 }
 
-/** Kept apart from jobs.json so that a failed write here never affects a resume. */
+/** The history must stay out of `jobs.json`, so that a failed write of the history never affects a reservation. */
 export function createHistoryStore(options: { path?: string; now?: () => Date; onChange?: () => void } = {}): {
   list(): Promise<HistoryEntry[]>;
   append(record: HistoryRecord): Promise<void>;
