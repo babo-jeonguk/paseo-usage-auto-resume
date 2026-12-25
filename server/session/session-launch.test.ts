@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applyLaunch, captureLaunch, captureTokens, PLACEHOLDER, routed, routeFingerprint, StoredLaunchSchema } from "./session-launch";
 
-// What a reservation keeps of the session it was made in, and the environment a check gets back from it.
-
 test("persisted launch context contains only paths and presence flags, never keys or tokens", () => {
   const context = captureLaunch({ env: { CODEX_HOME: "/tmp/sub", OPENAI_API_KEY: "private-api-key", ANTHROPIC_AUTH_TOKEN: "private-token", OTHER_SECRET: "private-secret" } });
   assert.deepEqual(context.env, { CODEX_HOME: "/tmp/sub" });

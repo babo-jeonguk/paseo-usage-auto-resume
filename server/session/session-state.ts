@@ -1,11 +1,10 @@
 import type { UsageSource } from "../../shared/settings";
 import { agrees, gatewayRoute, routed, type LaunchContext, type LaunchTokens, type RouteReading } from "./session-launch";
 
-// What is known of one session of an agent, from a real opening or a forget until the next, and how
-// each event changes it. Pure: `session-freshness` keeps one state per session, feeds it the events
-// and runs the effects. An event that completes late still goes to the session it began in.
+// What is known of one session, from a real opening or a forget until the next. Pure: `session-freshness` keeps the
+// states, feeds them the events and runs the effects.
+// An event that completes late still goes to the session it began in.
 
-/** The launch of an open or a refresh, or the one a reservation saved. */
 interface Launched {
   readonly provider: string;
   readonly launch: LaunchContext;
@@ -19,20 +18,18 @@ export interface SessionState {
   readonly restored: boolean;
   readonly latest: Launched | null;
   /**
-   * The only proof of the route: what the session opened on. `seen` is false when only a refresh or
-   * a reservation told of it, and such an opening never makes a gateway eligible.
+   * The only proof of the route: what the session opened on. `seen` is false when only a refresh or a reservation told
+   * of it, which never makes a gateway eligible.
    */
   readonly opening: { readonly provider: string; readonly launch: LaunchContext; readonly seen: boolean; readonly reading: boolean } | null;
   /**
-   * The CLI refreshes and stops found each provider running, null when a stop found no supported
-   * one. It reveals conflicts and proves nothing.
+   * What refreshes and stops found each provider running, null for no supported CLI. It reveals conflicts and proves
+   * nothing.
    */
   readonly observed: ReadonlyMap<string, UsageSource | null>;
   /** Refreshes read before the opening was, still to be compared with it. */
   readonly waiting: readonly Refreshed[];
-  /** Readings not in yet. */
   readonly pending: number;
-  /** Two pieces of evidence disagreed, so which route the session runs on stays unknown until the next one. */
   readonly conflict: boolean;
 }
 
@@ -45,11 +42,9 @@ export type SessionEvent =
   /** A refresh can fail and leave the session it was for running. */
   | ({ kind: "refreshed"; reading: boolean } & Launched)
   | { kind: "refreshRead"; provider: string; launch: LaunchContext; read: RouteReading | null }
-  /** The provider's CLI as read for a live stop, or a missed one; null when it no longer names one. */
+  /** `cli` is null when the provider no longer names one. */
   | { kind: "stopped"; provider: string; cli: UsageSource | null }
-  /** What a reservation saved before this start. */
   | { kind: "recalled"; provider: string; launch: LaunchContext | undefined; cli: UsageSource | undefined }
-  /** Whether a conflict was saved before this start. */
   | { kind: "restored"; conflict: boolean }
   | { kind: "forgotten" };
 
@@ -63,7 +58,6 @@ export const unknownSession: SessionState = {
   started: false, restored: false, latest: null, opening: null, observed: new Map(), waiting: [], pending: 0, conflict: false,
 };
 
-/** Notes a provider's CLI, or that it names none; one that differs from what was known is a conflict. */
 function observe(state: SessionState, provider: string, cli: UsageSource | null): SessionState {
   const noted = state.observed.get(provider);
   const known = noted === undefined && state.opening?.provider === provider ? state.opening.launch.cli : noted;
@@ -136,7 +130,6 @@ function next(state: SessionState, event: SessionEvent): SessionState {
   }
 }
 
-/** The one place a session's state changes: the state after an event, and what must be saved for it. */
 export function transition(before: SessionState, event: SessionEvent): { state: SessionState; effects: SessionEffect[] } {
   const state = compared(next(before, event));
   const effects: SessionEffect[] = [];
