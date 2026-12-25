@@ -20,7 +20,6 @@ const row = (agentId: string, extra: Partial<ResumeJob> = {}): ResumeJob => ({
 });
 const settings = (extra: Partial<ProviderSettings> = {}): ProviderSettings => ({ ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: true, ...extra });
 
-/** Real stores under a fake daemon, with every settings and agent read logged in order. */
 async function fixture(t: TestContext, jobs: ResumeJob[], given: {
   settings?: () => ProviderSettings | null;
   labs?: boolean | null;

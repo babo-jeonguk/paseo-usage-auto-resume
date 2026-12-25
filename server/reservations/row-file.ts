@@ -4,17 +4,16 @@ import { dirname } from "node:path";
 
 const READ_RETRY_MS = [50, 200, 1000];
 
-/** A JSON file of rows, `{ version: 1, [field]: rows }`, changed by one owner at a time. */
+/** The file is `{ version: 1, [field]: rows }`, changed by one owner at a time. */
 export function createRowFile<T>(options: {
   path: string;
-  /** Names the file in log lines. */
   noun: "job" | "history" | "route conflict";
   field: "jobs" | "entries" | "conflicts";
-  /** The row, or null when this version cannot read it; the other rows are kept. */
+  /** Null when this version cannot read the row; the other rows are kept. */
   decode: (raw: unknown) => T | null;
   /**
-   * Fail instead of reading damaged content, or a row this version cannot read, as empty. A change
-   * fails too, so what is there is never written over. Only a missing file is empty.
+   * Fail instead of reading damaged content, or a row this version cannot read, as empty. A change fails too, so what
+   * is there is never written over. Only a missing file is empty.
    */
   strict?: boolean;
   onChange?: () => void;
@@ -78,7 +77,6 @@ export function createRowFile<T>(options: {
       report(`${noun} file failed validation; starting empty`);
       return [];
     }
-    // Rows are checked one by one, so a row this version cannot read costs only itself.
     const rows = storedRows.flatMap((row) => {
       const decoded = decode(row);
       return decoded === null ? [] : [decoded];
@@ -110,7 +108,6 @@ export function createRowFile<T>(options: {
         const changed = change(rows);
         if (changed.rows !== undefined) {
           await write(changed.rows);
-          // Only a completed write is announced; a change without rows is not.
           onChange?.();
         }
         return changed.result;

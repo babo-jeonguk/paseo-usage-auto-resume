@@ -35,24 +35,19 @@ export function createSettingsRetirement(deps: {
   }
 
   /**
-   * Turning a provider off also retires the reservations it already has: it concerns the agent,
-   * so whatever pending reservation is stored when the write happens goes, moved or not. That
-   * pass reads no agent, so a disconnect or refresh failure cannot keep a disabled provider's
-   * rows alive. The background switch retires a row only after the live agent confirms it is not
-   * a subagent, and re-reads the switch before the write: a live subagent, an agent that cannot
-   * be read, or an unattached API is left for delivery to cancel with the right reason.
+   * The provider switch needs no agent, so a disconnect or a failed read cannot keep a disabled provider's rows alive.
+   * The background switch does: a live subagent, an agent that cannot be read, or an unattached API is left for
+   * delivery to cancel with the right reason.
    */
   async function reconcileProviders(): Promise<void> {
     const settings = await readSettings();
     if (!settings) return;
     const jobs = await rows.list();
-    // Pass 1: disabled providers, with no agent lookups, so nothing about an agent can block it.
     for (const job of jobs) {
       if (job.state !== "pending" || isProviderOn(job.provider, settings)) continue;
       // The row stored when the write happens decides, so a reservation turned on again meanwhile stays.
       await retireProvider(job, settings);
     }
-    // Pass 2: the background switch, only once an agent can be read and it is off.
     if (settings.resumeBackground || !currentPaseo()) return;
     for (const job of jobs) {
       if (job.state !== "pending" || !isProviderOn(job.provider, settings) || job.background !== true) continue;
@@ -76,7 +71,6 @@ export function createSettingsRetirement(deps: {
     }
   }
 
-  /** Labs off retires pending capacity retries; enabling never restores them, and unreadable settings keep them. */
   async function reconcileOverload(): Promise<void> {
     if ((await overloadRetry()) !== false) return;
     for (const job of await rows.list()) {
@@ -86,11 +80,9 @@ export function createSettingsRetirement(deps: {
   }
 
   /**
-   * The switches were read before the write, and turning one off sweeps only the reservations
-   * stored when it runs. Reading them again after the write closes that gap for both switches: a
-   * sweep that ran first is seen here as the switch being off, and one that runs later finds the
-   * row. The row stored now decides, as in the sweeps, so one planned again or a switch turned
-   * back on meanwhile is left alone. Unreadable settings retire nothing.
+   * The switches were read before the write, and turning one off sweeps only the reservations stored when it runs.
+   * Reading them again after the write closes that gap: a sweep that ran first is seen here as the switch being off,
+   * and one that runs later finds the row.
    */
   async function afterPlan(written: ResumeJob): Promise<void> {
     const settings = await readSettings();

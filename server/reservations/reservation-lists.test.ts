@@ -8,9 +8,6 @@ import type { PaseoAgent } from "../paseo/paseo-types";
 import type { ResumeJob } from "./reservation-row";
 import { rawPaseo, scriptedPaseo, unreadable } from "../paseo/test-paseo";
 
-// The two lists as a screen asks for them: which source names each field, what a missing agent
-// costs, and what fails the whole request.
-
 const DUE = "2026-10-06T05:02:00.000Z", LATER = "2026-10-06T09:00:00.000Z";
 const CLOSED = new Error("Daemon client closed");
 
@@ -25,7 +22,6 @@ const entry = (agentId: string, fields: Partial<HistoryEntry> = {}): HistoryEntr
 type Live = { title?: string | null; workspaceId?: string; archivedAt?: string; background?: boolean; project?: { projectName: string; workspaceName: string } };
 type Step<T> = () => T | Promise<T>;
 
-/** Stored rows and a daemon stand-in, with every read traced in the order it starts. */
 function world(options: {
   jobs?: ResumeJob[]; entries?: HistoryEntry[];
   /** An agent not named here is gone. */

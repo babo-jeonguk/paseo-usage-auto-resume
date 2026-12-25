@@ -64,6 +64,7 @@ export default defineConfig([
       "server/paseo/*",
       "server/session/*",
       "server/accounts/*",
+      "server/reservations/*",
     ],
     plugins: { comments: commentRules },
     rules: {

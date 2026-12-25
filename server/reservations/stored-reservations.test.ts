@@ -26,7 +26,6 @@ const stop = (fields: Partial<Stop> = {}): Stop => ({
 });
 const fullPin = ({ id, dueAt }: ResumeJob) => ({ id, dueAt });
 
-/** Real files, with every write and history entry logged in the order they were made. */
 async function fixture(t: TestContext, seed?: ResumeJob, options: { append?: (record: HistoryRecord) => Promise<void> } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "usage-auto-resume-rows-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

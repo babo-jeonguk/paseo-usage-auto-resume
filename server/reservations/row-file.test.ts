@@ -6,8 +6,6 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { createRowFile } from "./row-file";
 
-// One file of rows on a real disk: what is read back, what a change writes, and what a failure leaves.
-
 type Row = { name: string };
 const row = (name: string): Row => ({ name });
 const stored = (...rows: unknown[]) => JSON.stringify({ version: 1, jobs: rows }, null, 2);

@@ -4,10 +4,6 @@ import { claimEligible, finishClaim, retirement, scanWaits, turnOwns, type Retir
 import type { ResumeJob } from "./reservation-row";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings } from "../../shared/settings";
 
-// Which stored reservation a change may act on. Each kind of change has its own rule: a turn event
-// acts on the row it saw, a due-time attempt on the row it checked, a sweep on whatever matches,
-// a send on its own claim.
-
 const T1 = "2026-10-06T01:00:00.000Z";
 const T1_TEXT = "2026-10-06T01:00:00Z"; // the same instant, written differently
 const T2 = "2026-10-06T02:00:00.000Z";

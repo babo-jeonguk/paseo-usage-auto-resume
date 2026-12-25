@@ -31,10 +31,8 @@ test("a write announces a change and a no-op update does not", async () => {
   let changes = 0;
   const store = createJobStore(join(dir, "jobs.json"), () => { changes += 1; });
 
-  // Removing a row that is not there writes nothing.
   await store.update("a1", () => null);
   assert.equal(changes, 0);
-  // Keeping the row as it is writes nothing either.
   await store.update("a1", () => undefined);
   assert.equal(changes, 0);
 

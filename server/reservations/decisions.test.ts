@@ -18,7 +18,6 @@ const agent = (fields: Partial<PaseoAgent> = {}) => ({
   attentionReason: null, archivedAt: null, activeTurn: null, ...fields,
 }) as PaseoAgent;
 const reason = (action: { cancel?: { reason: string } }) => action.cancel?.reason ?? null;
-/** The gate's cancel reason, or its wait/skip/go-on result. */
 const gate = (row: ResumeJob, snapshot: PaseoAgent | null, mode: "auto" | "manual" = "auto") => {
   const result = agentGate(row, snapshot, mode, "codex");
   return result && typeof result === "object" ? result.reason : result;

@@ -5,9 +5,8 @@ import type { AtWrite, RouteConflicts } from "../session/session-freshness";
 const ConflictSchema = z.object({ agentId: z.string(), provider: z.string() });
 
 /**
- * Agents whose session had a route conflict, kept beside the jobs so a restart before any stop
- * still knows. Only the agent and its provider are saved, never a route. A file that cannot be
- * read fails every call: it may name any agent.
+ * Kept beside the jobs, so that a restart before any stop still knows. Only the agent and its provider are saved, never
+ * a route. A file that cannot be read fails every call: it may name any agent.
  */
 export function createConflictStore(path: string): RouteConflicts {
   const file = createRowFile({

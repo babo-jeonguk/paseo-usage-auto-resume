@@ -19,9 +19,6 @@ import { routeFingerprint } from "../session/session-launch";
 import { createStoredReservations } from "./stored-reservations";
 import { scriptedPaseo, unreadable, type PaseoScript } from "../paseo/test-paseo";
 
-// One delivery attempt, for the tick and Resume now: what it reads and in which order, where it
-// stops, and what it leaves behind.
-
 const AT = new Date("2026-10-06T03:00:00.000Z");
 const BASE = "2026-10-06T01:00:00.000Z", STOPPED = "2026-10-06T01:30:00.000Z", NEWER = "2026-10-06T02:00:00.000Z";
 const SOON = "2026-10-06T04:00:00.000Z", LATER = "2026-10-06T05:00:00.000Z";

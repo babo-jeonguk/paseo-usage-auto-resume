@@ -4,19 +4,16 @@ import type { AgentRead, Paseo } from "../paseo/paseo";
 import { titleOf } from "../paseo/paseo-types";
 import type { StoredReservations } from "./stored-reservations";
 
-/** The two display lists: scheduled rows still ahead, and recorded results. */
 export function createReservationLists(deps: {
   rows: Pick<StoredReservations, "list">;
   history: Pick<HistoryStore, "list">;
 }): { listScheduled(paseo: Paseo): Promise<ScheduledJob[]>; listHistory(paseo: Paseo): Promise<HistoryRow[]> } {
   /**
-   * One agent read for display: the agent and its project, or null when it is gone or cannot be
-   * read. A disappeared agent only loses its details; a closed connection would make every row look
-   * gone, so the read itself rejects and the request fails instead.
+   * An agent that is gone or cannot be read only loses its details. A closed connection would make every row look gone,
+   * so there the read rejects and the request fails.
    */
   const shown = (read: AgentRead) => (read.kind === "found" ? read : null);
 
-  /** Jobs still ahead, with the agent's title and project for display. */
   async function listScheduled(paseo: Paseo): Promise<ScheduledJob[]> {
     const jobs = (await deps.rows.list()).filter((job) => job.state === "pending" || job.state === "sending");
     const labels = paseo.labels();
@@ -53,7 +50,6 @@ export function createReservationLists(deps: {
     return scheduled.sort((left, right) => left.dueAt.localeCompare(right.dueAt));
   }
 
-  /** Recent results, newest first, named and placed by the live agent when it still exists. */
   async function listHistory(paseo: Paseo): Promise<HistoryRow[]> {
     const entries = await deps.history.list();
     const labels = paseo.labels();
