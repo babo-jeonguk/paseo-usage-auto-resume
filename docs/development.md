@@ -30,27 +30,27 @@ Plugin logs use the `[usage-auto-resume]` prefix in the daemon log. Paseo compil
 
 ## How the plugin works
 
-`server/` runs in the Paseo daemon, `client/` in the app, and `shared/` holds what both have to agree on: requests, settings, the built-in prompt and the rules for a reservation's time. `index.server.ts` and `index.client.tsx` connect them to Paseo.
+`server/` runs in the Paseo daemon, `client/` in the app, and `shared/` holds what both have to agree on: requests, settings, the built-in prompt and the rules for a reservation's time. The entry files register the plugin with Paseo: `index.server.ts` its hooks, requests and settings, `index.client.tsx` its screens.
 
-A turn ends. The plugin decides whether a limit or an overload stopped it, checks the agent's account where the provider lets it, and saves a reservation. At the due time it checks the agent, the account and the settings again and sends the continue. [Behavior](behavior.md) is the exact contract for each step; this page says where each part lives.
+A turn ends. The plugin decides whether a limit or an overload stopped it, checks the agent's account where the provider lets it, and saves a reservation. At the due time it checks the agent, the account and the settings again and sends the continue if they still allow it. [Behavior](behavior.md) is the exact contract for each step; this page says where each part lives.
 
 | Folder | What it is about | Change it when |
 |---|---|---|
 | `server/` | The resumer, which connects the parts below and decides when a stop gets a reservation, and the feed that tells clients that something changed | The parts have to work together in another way |
-| `server/stops/` | What an ended turn proves: a limit, an overload, or neither | A provider words a notice differently, or a turn end is judged wrongly |
+| `server/stops/` | What an ended turn proves: a stop at a limit, a stop at an overload, or an ordinary end | A provider words a notice differently, or a turn end is judged wrongly |
 | `server/reservations/` | What a reservation holds, how it may change, how it is stored and sent, and the record of how it ended | A rule for keeping, moving, canceling or sending a reservation changes |
-| `server/accounts/` | Which CLI, login and route a provider means, and what its account has left | A CLI changes its login, configuration or usage answer |
+| `server/accounts/` | Which CLI, login and route a provider means, and what its account has left | A CLI changes its login, configuration or usage answer, or a rule for trusted gateways changes |
 | `server/session/` | What an agent's session was opened with, and whether that still holds | What has to be remembered of a session changes |
-| `server/paseo/` | Everything the plugin asks of Paseo | Paseo's plugin API changes, or the plugin needs something new from it |
+| `server/paseo/` | What the plugin asks of Paseo about agents, timelines and providers, and how it sends a continue | Paseo answers one of these differently, or the plugin has to ask something new |
 
 A file imports only from its own folder, from folders below it in this table, and from `shared/`. A test sits beside what it tests. Tests of whole flows sit in `server/`, and so do the OpenCode reader's, which share their fixtures with OpenCode's flows.
 
 These principles explain most of the code:
 
 - **What was read may be out of date.** Reads take seconds, and meanwhile the user, another hook or the tick can change the same reservation. A change is therefore decided inside the write that stores it, against the reservation stored then, and it applies only to the one it was meant for.
-- **The plugin keeps its own queue.** Paseo gives a plugin access to agents only inside hooks and requests and has no scheduling API ([plugin reference](https://paseo.sh/docs/plugins/reference)), so reservations are saved and a timer looks for due ones. A hook or a request uses the connection it came with. A tick uses the one received last, for all its reservations; only the sweep after background agents are turned off asks for the latest again before each agent.
-- **Paseo stands behind one interface.** `server/paseo/paseo.ts` names what the plugin asks, with one adapter for Paseo's API and one scripted by tests. Test a part through its own interface with the scripted one, and a whole flow through the resumer with the real adapter.
-- **One interpretation, separate readings.** Suggesting a gateway, opening a session and checking an account interpret a provider's configuration with the same code, but each reads it at its own time, place and environment, so no reading stands in for another. Only `server/accounts/provider-config.ts` follows a provider's `extends` chain. A check looks at the account through the environment that the agent's own session was launched with, when the plugin saw it open.
+- **The plugin keeps its own queue.** Paseo gives a plugin access to agents only inside hooks and requests and has no scheduling API ([plugin reference](https://paseo.sh/docs/plugins/reference)), so reservations are saved and a timer looks for due ones. A hook or a request uses the connection it came with, and most of them also hand it over for the timer. A tick takes the one handed over last when it starts and uses it for all its reservations; only the sweep for the background switch takes the latest again before each agent.
+- **Paseo stands behind one interface.** `server/paseo/paseo.ts` names what the plugin asks about agents and providers, with one adapter for Paseo's API and one scripted by tests. Test a part through its own interface with the scripted one, and a whole flow through the resumer with the real adapter.
+- **One interpretation, separate readings.** Suggesting a gateway, opening a session and checking an account interpret a provider's configuration with the same code, but each reads it at its own time, place and environment, so no reading stands in for another. Only `server/accounts/provider-config.ts` follows a provider's `extends` chain. A check combines the provider's configuration as it is now with what the plugin remembers of the agent's own session.
 
 In the app, the Auto Resume screen and the conversation's popover show the same reservations and share the code that changes them and that keeps an open editor. The editor belongs to the surface rather than to the row, so a row that is drawn again loses nothing. The change feed says only that something changed; each surface then reads its lists again. An agent's project and workspace come from the live agent and are never saved with a reservation. What the interface calls **extra instructions** is `note` in the code, the requests and the stored file.
 
@@ -96,6 +96,6 @@ See [third-party notices](../THIRD_PARTY_NOTICES.md) for attribution and license
 
 ## Overload retry development
 
-Only a final capacity failure counts as an overload. `server/stops/fixtures/overload-*.json` keep real CLI output collected against fake APIs, with the CLI version in each file. An overload and a limit change a waiting reservation by separate rules, because an overload leaves it as it is while a limit works out its time again.
+Only a final capacity failure counts as an overload. `server/stops/fixtures/overload-*.json` keep real CLI output collected against fake APIs, with the CLI version in each file. An overload and a limit change a waiting reservation by separate rules, because an overload leaves one that still applies as it is, while a limit works out its time again. [Behavior](behavior.md#labs-retry-after-a-provider-overload) says which ones still apply.
 
 `e2e/fake-models.mjs` supports `mode: "overload"`, and for Claude `mode: "overload-stream"`. `node e2e/claude-overload-capture.mjs --out <dir>` runs Claude Code alone against it through each of its overload end paths (no retries, default retries, an overload inside a stream, repeated 529s) and records the final message of each; rerun it on a new Claude Code version before relying on the detection rule. `node e2e/e2e.mjs --overload 1` with the usual CLI/root/suite flags copies this checkout into the run directory before installation, patches only that copy's account reader and outcome logging, and collects fixtures into `--out`. It skips the release upgrade/rollback suite. The overload suite checks Labs off, scheduling, Resume now with the fixed prompt and note, completion cleanup, and immediate Labs-off cancellation through the real settings RPC. It exits nonzero on any failed check, including upstream F1 replay; it does not pretend replay is a successful completion. Model traffic remains local and credentials remain synthetic. CLI retry environment overrides belong only to this harness.
