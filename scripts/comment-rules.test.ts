@@ -30,18 +30,8 @@ const idsOf = async (code: string, file: string) => (await reported(code, file))
 const places = ["shared/lint-sample.test.ts", "shared/lint-sample.tsx", "shared/lint-sample.mjs"];
 
 const folders = [
-  "shared/",
-  "server/paseo/",
-  "server/session/",
-  "server/accounts/",
-  "server/reservations/",
-  "server/stops/",
-  "server/",
-  "client/common/",
-  "client/reservations/",
-  "client/settings/",
-  "scripts/",
-  "e2e/",
+  "", "shared/", "server/", "server/accounts/", "server/paseo/", "server/reservations/", "server/session/", "server/stops/",
+  "client/common/", "client/reservations/", "client/settings/", "scripts/", "e2e/", "a-folder-added-later/src/",
 ];
 
 test("the rules hold in every folder and for every kind of file", async () => {

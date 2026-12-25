@@ -29,7 +29,6 @@ export default function contribute(server: PluginServerContext) {
       console.error("[usage-auto-resume] settings unreadable; automatic resumes are waiting", current.error);
       return null;
     },
-    // Unreadable values still send the built-in prompt; overload retries wait for them.
     readResumeSettings: async () => {
       const current = await promptSettings.read().catch((error: unknown) => ({ status: "invalid" as const, error: String(error) }));
       if (current.status === "ready") {
@@ -83,7 +82,6 @@ export default function contribute(server: PluginServerContext) {
       void resumer.attach(bind(paseo));
     }),
   ];
-  // Live updates: a subscription is told the revision as it opens and after a store write, then refetches.
   server.handle(changesSubscription, (_input, { paseo, push, signal }) => {
     void resumer.attach(bind(paseo));
     changeSubscriptions.listen((revision) => {
@@ -137,7 +135,6 @@ export default function contribute(server: PluginServerContext) {
   return () => {
     clearInterval(timer);
     for (const stop of stops) stop();
-    // Subscriptions still open at a plugin stop release their listeners here.
     changeSubscriptions.clear();
   };
 }

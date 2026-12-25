@@ -59,20 +59,7 @@ export default defineConfig([
   },
   ...importDirection,
   {
-    files: [
-      "shared/*",
-      "server/paseo/*",
-      "server/session/*",
-      "server/accounts/*",
-      "server/reservations/*",
-      "server/stops/*",
-      "server/*",
-      "client/common/*",
-      "client/reservations/*",
-      "client/settings/*",
-      "scripts/*",
-      "e2e/*",
-    ],
+    files: ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
     plugins: { comments: commentRules },
     rules: {
       "comments/no-history-comment": ["error", { repository: ownRepository }],
