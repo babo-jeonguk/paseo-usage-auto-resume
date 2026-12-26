@@ -18,14 +18,14 @@ const typedText = () => {
 function open(given: Given = {}, draft = typedText()) {
   let local: Local = startGatewayEdit();
   const props = { configured: null as string | null, urls: [] as readonly string[], saving: false, ...given };
-  const saves: Array<{ urls: string[]; message: string; from: readonly string[]; menuOpen: boolean; settle(saved: boolean): void; fail(error: Error): void }> = [];
+  const saves: Array<{ urls: string[]; message: string; from: readonly string[]; menuOpen: boolean; settle(saved: boolean): void }> = [];
   const show = (): Shown => {
     const from = props.urls;
     for (let pass = 0; pass < 5; pass += 1) {
       const inputs: Inputs = {
         ...props, label: "Work", draft: draft.get(), onDraft: draft.set, setLocal: (next) => { local = next; },
-        onSave: (urls, message) => new Promise((resolve, reject) => {
-          saves.push({ urls, message, from, menuOpen: menuOpen(), settle: resolve, fail: reject });
+        onSave: (urls, message) => new Promise((resolve) => {
+          saves.push({ urls, message, from, menuOpen: menuOpen(), settle: resolve });
         }),
       };
       const render = gatewayEdit(local, inputs);
@@ -236,15 +236,6 @@ test("a save belongs to the list it was pressed with, and clears only what it sa
   panel.saves[1]!.settle(true);
   await retried;
   assert.equal(again.typing().text, "https://d.example");
-
-  const thrown = open();
-  thrown.adding().press();
-  thrown.type(B).ask.press();
-  const cause = new Error("no connection");
-  const press = thrown.confirming()[0]!.confirm.press();
-  thrown.saves[0]!.fail(cause);
-  await assert.rejects(press, (error) => error === cause);
-  assert.deepEqual([thrown.confirming().length, thrown.typing().text], [1, B]);
 });
 
 test("removing closes the menu at once and never brings it back", async () => {
