@@ -122,12 +122,14 @@ const maxCommentLinesRule = {
 };
 
 const testFunctions = new Set(["test", "it", "describe", "suite"]);
+const titleModifiers = new Set(["only", "skip", "todo", "each", "step"]);
 
-/** The name a call starts from: `test` for `test(…)`, `test.skip(…)` and `test.each(…)(…)`. */
-function rootName(node) {
-  let at = node;
-  while (at && at.type !== "Identifier") at = at.object ?? at.callee ?? at.tag;
-  return at?.name;
+/** Whether a call takes a title: `test(…)`, `test.skip(…)` or `test.each(…)(…)`, but not `test.name.includes(…)`. */
+function takesTitle(callee) {
+  let at = callee.type === "CallExpression" ? callee.callee : callee;
+  while (at.type === "MemberExpression" && titleModifiers.has(at.property.name))
+    at = at.object;
+  return at.type === "Identifier" && testFunctions.has(at.name);
 }
 
 // An interpolation reads as a space: a number it makes (`#${n}`) is not seen, and a number after an interpolated repository counts as history.
@@ -160,7 +162,7 @@ const noHistoryTitle = {
     return {
       CallExpression(node) {
         const title = titleText(node.arguments[0]);
-        if (title !== undefined && isHistory(title) && testFunctions.has(rootName(node.callee)))
+        if (title !== undefined && isHistory(title) && takesTitle(node.callee))
           context.report({ node: node.arguments[0], messageId: "history" });
       },
     };

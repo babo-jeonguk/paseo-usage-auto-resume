@@ -1,4 +1,4 @@
-// Judges comments: work history, separator lines, length. Ported from babo-jeonguk/BaboJUBot with a simpler separator check.
+// Judges comments: work history, separator lines, length. Ported from babo-jeonguk/BaboJUBot.
 import type { Rule } from "eslint";
 
 /** One comment: its text lines, its marks (`close` is empty for a line comment), and the text `before` it on its line. `at` comes back as the place of a problem. */
@@ -101,9 +101,9 @@ export function historyComments<T>(
   );
 }
 
-// The same symbol four times in a row or each one space apart, or three rule marks at the start or end of a line.
+// At the start or end of a line: the same symbol four times, also with a space between, or a rule mark three times.
 const separator =
-  /([^\p{L}\p{N}\s])(?: ?\1){3,}|^\s*([-=*#~_])\2{2,}|([-=*#~_])\3{2,}\s*$/u;
+  /^\s*(?:([^\p{L}\p{N}\s])(?: ?\1){3}|([-=*#~_])\2{2})|(?:([^\p{L}\p{N}\s])(?: ?\3){3}|([-=*#~_])\4{2})\s*$/u;
 
 export function separatorComments<T>(
   comments: CommentLines<T>[]
