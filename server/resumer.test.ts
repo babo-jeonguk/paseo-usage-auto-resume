@@ -5832,6 +5832,21 @@ test("an agent reloaded after a failed switch to another provider still continue
   assert.equal(world.sent.length, 1);
 });
 
+test("a gateway read only at the reload after a failed provider switch keeps a later login from continuing the agent", async () => {
+  let current: CodexConfigured = onA;
+  const trusted = { cli: "codex" as const, urls: [GATEWAY_A] };
+  const world = await codexRoutes(() => current, { settings: () => ({ ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { codex: trusted, team: trusted } }) });
+  Object.assign(world.raw, { config: { get: async () => ({ config: { providers: { team: { extends: "codex" } } } }) } });
+  await world.open();
+  await world.resumer.rememberSession({ ...codexOpen, provider: "team", reason: "create", env: { OPENAI_BASE_URL: "" }, cwd: dir }, world.api);
+  await world.open("refresh");
+  current = "native";
+  await world.stop();
+  await deliver(world, "auto");
+  assert.deepEqual(world.sent, []);
+  assert.equal((await store.list())[0]?.state, "pending");
+});
+
 test("a live Claude stop waits for the opening route still being read", async () => {
   const world = await claudeRoutes();
   const get = world.config.get;
