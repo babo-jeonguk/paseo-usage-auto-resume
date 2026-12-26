@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSessionFreshness, eligibleFor } from "./session-freshness";
-import { captureLaunch, captureTokens, routed, type LaunchContext } from "./session-launch";
+import { captureLaunch, captureTokens, NATIVE_ROUTE, routed, type LaunchContext } from "./session-launch";
 import type { AgentRead } from "../paseo/paseo";
 import type { PaseoAgent } from "../paseo/paseo-types";
 
@@ -63,18 +63,36 @@ test("a close keeps the captured route for a reopen; a forget drops it", () => {
   assert.deepEqual(fresh.begin("a1").route("codex", null), { launch: undefined, tokens: undefined });
 });
 
-test("a session's gateway route joins the launch it was opened with, and one that cannot be read adds nothing", async () => {
+test("a session's gateway route joins the launch it was opened with, and a read that finds none adds nothing", async () => {
   const fresh = createSessionFreshness();
   const first = open(), second = open({ env: { CODEX_HOME: "/second" } });
   let settle!: (route: string | undefined) => void;
   fresh.opened(first, new Promise((resolve) => { settle = resolve; }));
   const op = fresh.begin("a1");
-  fresh.opened(second, Promise.reject(new Error("no config")));
+  fresh.opened(second, Promise.resolve(undefined));
   assert.deepEqual(op.route("codex", null).launch, captureLaunch(first));
   settle("route-a");
   await new Promise((done) => setImmediate(done));
   assert.deepEqual(op.route("codex", null).launch, routed(captureLaunch(first), "route-a"));
   assert.deepEqual(fresh.begin("a1").route("codex", null).launch, captureLaunch(second), "a late answer never reaches the next session");
+});
+
+test("a session's login proves nothing while a refresh is still reading its route", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const fresh = createSessionFreshness();
+  await fresh.opened(open(), Promise.resolve(NATIVE_ROUTE), Promise.resolve("codex"));
+  let settle!: (route: string) => void;
+  const refresh = fresh.opened({ ...open(), reason: "refresh" }, new Promise((resolve) => { settle = resolve; }), Promise.resolve("codex"));
+  const assessed = async () => {
+    const route = fresh.begin("a1").settledRoute("codex", null, "codex");
+    t.mock.timers.tick(2_000);
+    const { uncertain, holds } = await route;
+    return [uncertain, holds()];
+  };
+  assert.deepEqual(await assessed(), [true, false]);
+  settle(NATIVE_ROUTE);
+  await refresh;
+  assert.deepEqual(await assessed(), [undefined, true]);
 });
 
 test("only a session this plugin saw open counts as seen, not one a reservation saved", () => {

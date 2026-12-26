@@ -5822,6 +5822,16 @@ for (const mode of ["auto", "manual"] as const) {
   });
 }
 
+test("an agent reloaded after a failed switch to another provider still continues on its own login", async () => {
+  const world = await codexRoutes(() => "native");
+  await world.open();
+  await world.resumer.rememberSession({ ...codexOpen, provider: "claude", reason: "create", cwd: dir }, world.api);
+  await world.open("refresh");
+  await world.stop();
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 1);
+});
+
 test("a live Claude stop waits for the opening route still being read", async () => {
   const world = await claudeRoutes();
   const get = world.config.get;
