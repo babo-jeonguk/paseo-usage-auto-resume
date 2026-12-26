@@ -84,7 +84,9 @@ function next(state: SessionState, event: SessionEvent): SessionState {
       const { provider, launch, read } = event;
       const settled = { ...state, pending: state.pending - 1 };
       const noted = read.cli ? observe(settled, provider, read.cli) : settled;
-      return { ...noted, waiting: [...noted.waiting, { launch, read }] };
+      // The opening on another provider keeps no record of this gateway, so a login configured later would pass for it.
+      const unrecorded = state.opening?.provider !== provider && gatewayRoute(read.route) !== undefined;
+      return { ...noted, waiting: [...noted.waiting, { launch, read }], conflict: noted.conflict || unrecorded };
     }
     case "stopped":
       // A stop on a provider the session did not open on must not count as a conflict by itself: it only shows that an
