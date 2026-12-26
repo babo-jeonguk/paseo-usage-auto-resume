@@ -22,10 +22,10 @@ interface Refreshed { readonly launch: LaunchContext; readonly read: RouteReadin
 
 export type SessionEvent =
   | ({ kind: "opened"; reading: boolean } & Launched)
-  | { kind: "openingRead"; read: RouteReading | null }
+  | { kind: "openingRead"; read: RouteReading }
   /** A refresh must not count as a new opening: Paseo can fail to refresh and leave the old session running. */
   | ({ kind: "refreshed"; reading: boolean } & Launched)
-  | { kind: "refreshRead"; provider: string; launch: LaunchContext; read: RouteReading | null }
+  | { kind: "refreshRead"; provider: string; launch: LaunchContext; read: RouteReading }
   | { kind: "stopped"; provider: string; cli: UsageSource | null }
   | { kind: "recalled"; provider: string; launch: LaunchContext | undefined; cli: UsageSource | undefined }
   | { kind: "restored"; conflict: boolean }
@@ -69,26 +69,24 @@ function next(state: SessionState, event: SessionEvent): SessionState {
     case "openingRead": {
       const { opening } = state;
       if (!opening) return state;
-      const { route, cli } = event.read ?? {};
+      const { route, cli } = event.read;
       const launch = { ...(route ? routed(opening.launch, route) : opening.launch), ...(cli ? { cli } : {}) };
       return { ...state, pending: state.pending - 1, opening: { ...opening, launch, reading: false } };
     }
     case "refreshed": {
       const { provider, launch, tokens, reading } = event;
-      // A refresh onto another provider may have failed and left the old provider's session running, so the two must
-      // count as a conflict.
-      const others = [state.latest?.provider, state.opening?.provider, ...state.observed.keys()];
       return {
         ...state, latest: { provider, launch, tokens }, opening: state.opening ?? { provider, launch, seen: false, reading: false },
-        pending: state.pending + (reading ? 1 : 0), conflict: state.conflict || others.some((other) => other !== undefined && other !== provider),
+        pending: state.pending + (reading ? 1 : 0),
       };
     }
     case "refreshRead": {
       const { provider, launch, read } = event;
       const settled = { ...state, pending: state.pending - 1 };
-      if (!read) return { ...settled, conflict: true };
       const noted = read.cli ? observe(settled, provider, read.cli) : settled;
-      return { ...noted, waiting: [...noted.waiting, { launch, read }] };
+      // The opening on another provider keeps no record of this gateway, so a login configured later would pass for it.
+      const unrecorded = state.opening?.provider !== provider && gatewayRoute(read.route) !== undefined;
+      return { ...noted, waiting: [...noted.waiting, { launch, read }], conflict: noted.conflict || unrecorded };
     }
     case "stopped":
       // A stop on a provider the session did not open on must not count as a conflict by itself: it only shows that an
@@ -98,10 +96,9 @@ function next(state: SessionState, event: SessionEvent): SessionState {
       const { provider, launch, cli } = event;
       const proof = launch && (gatewayRoute(launch.route) || launch.cli) ? launch : undefined;
       if (state.started || !(proof || cli)) return state;
-      const refreshedElsewhere = state.latest !== null && state.latest.provider !== provider;
       const noted = cli && !launch?.cli ? observe(state, provider, cli) : state;
       return {
-        ...noted, conflict: noted.conflict || refreshedElsewhere,
+        ...noted,
         ...(proof ? {
           latest: state.latest ?? { provider, launch: proof, tokens: undefined },
           opening: { provider, launch: proof, seen: false, reading: false },
