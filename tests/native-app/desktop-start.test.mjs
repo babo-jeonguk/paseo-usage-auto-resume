@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AppNotReady, awaitDesktopReady } from './desktop-start.mjs';
+import { AppNotReady, awaitDesktopReady, desktopScreen } from './desktop-start.mjs';
 import { WaitTimedOut, poll } from './poll.mjs';
 
 const READY = { ready: true }, SPLASH = {};
@@ -48,4 +48,17 @@ test('an error that stays after its retry is one error, and one that left and ca
 test('an error gone before the click is not clicked', async () => {
   const f = await start([error('a'), READY]);
   assert.deepEqual([f.failure, f.clicks], [null, []]);
+});
+
+test('an app that opens its last conversation is ready, and a startup error is not', async (t) => {
+  let content;
+  const node = { checkVisibility: () => true };
+  globalThis.window = { XPathResult: {}, document: { evaluate: (path) => ({ snapshotLength: path.includes(content) ? 1 : 0, snapshotItem: () => node }) } };
+  t.after(() => { delete globalThis.window; });
+  const screen = desktopScreen({ evaluate: async (look, input) => look(input) });
+  for (content of ['"New workspace"', '"message-input-root"']) assert.deepEqual(await screen.look(), READY, content);
+  content = '"Retry"';
+  assert.match((await screen.look()).error, /./);
+  content = 'nothing known';
+  assert.deepEqual(await screen.look(), SPLASH);
 });

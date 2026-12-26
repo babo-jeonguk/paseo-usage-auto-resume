@@ -40,7 +40,8 @@ function lookAt({ click, fresh }) {
     for (let i = 0; i < found.snapshotLength; i++) if (found.snapshotItem(i).checkVisibility({ visibilityProperty: true })) return found.snapshotItem(i);
     return null;
   };
-  if (shown('//body//*[text()[normalize-space()="New workspace"]]')) return { ready: true };
+  // An app that was used before opens its last conversation instead of a new workspace.
+  if (shown('//body//*[text()[normalize-space()="New workspace"]]') || shown('//body//*[@data-testid="message-input-root"]')) return { ready: true };
   const button = shown('//body//*[@role="button" or self::button][normalize-space()="Retry"]');
   if (!button) return {};
   const names = window[Symbol.for('startup errors seen')] ??= new WeakMap();
