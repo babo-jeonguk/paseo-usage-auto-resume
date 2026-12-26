@@ -914,10 +914,10 @@ test("an observed null message time still detects a first prompt arriving during
   assert.deepEqual(await store.list(), []);
 });
 
-async function seedTurnRow(state: "pending" | "sending" | "sent") {
+async function seedTurnRow() {
   const row = {
     id: "original", agentId: "a1", provider: "claude", resetAt: null, dueAt: "2026-10-06T04:00:00.000Z",
-    baseline: "2026-10-06T02:00:00.000Z", attempts: 0, retries: 0, state, enabled: true,
+    baseline: "2026-10-06T02:00:00.000Z", attempts: 0, retries: 0, state: "pending" as const, enabled: true,
   };
   await store.update("a1", () => row);
   return row;
@@ -936,7 +936,7 @@ for (const scenario of ["successor", "replacement", "new message", "active turn"
         return { auth: "api", status: "unknown" };
       },
     });
-    const job = await seedTurnRow("pending");
+    const job = await seedTurnRow();
     await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, rows), api);
     const expected = scenario === "replacement" ? { ...job, id: "new" }
       : scenario === "new baseline" ? { ...job, baseline: START.toISOString() } : job;
@@ -953,7 +953,7 @@ for (const meanwhile of ["nothing", "replacement", "sending"] as const) {
         if (meanwhile === "sending") await store.update("a1", (job) => job && { ...job, state: "sending" });
       },
     });
-    const job = await seedTurnRow("pending");
+    const job = await seedTurnRow();
     agents.set("a1", { provider: "claude", lastUserMessageAt: "2026-10-06T02:59:00.000Z" });
     await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, [{ type: "assistant_message", text: "Done" }]), api);
     const kept = meanwhile === "replacement" ? { ...job, id: "replacement" } : meanwhile === "sending" ? { ...job, state: "sending" } : null;
@@ -967,7 +967,7 @@ test("a newer prompt no turn-end read could show still cancels the reservation a
   const { api, agents, resumer, sent } = await setup({ a1: { provider: "claude" } }, {
     duringAgentRefresh: async () => { if (unreadable) throw new Error("snapshot unavailable"); },
   });
-  const job = await seedTurnRow("pending");
+  const job = await seedTurnRow();
   agents.set("a1", { provider: "claude", lastUserMessageAt: "2026-10-06T02:59:00.000Z" });
   unreadable = true;
   await resumer.onTurnEnded(turnEnded("a1", "claude", { kind: "completed" }, [{ type: "assistant_message", text: CLAUDE_LIMIT }]), api);
@@ -987,7 +987,7 @@ test("an older second snapshot cannot restore pending priority over a newer prom
       if (armed) agents.set("a1", { provider: "claude" });
     },
   });
-  const original = await seedTurnRow("pending");
+  const original = await seedTurnRow();
   agents.set("a1", { provider: "claude", lastUserMessageAt: marker });
   armed = true;
   await resumer.onTurnEnded(turnEnded("a1", "claude", failed("API Error: 529 Overloaded"), [

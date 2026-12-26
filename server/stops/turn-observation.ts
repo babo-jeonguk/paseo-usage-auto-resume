@@ -35,7 +35,7 @@ export interface LiveStopOpportunity {
   readonly session: Observation;
   /**
    * `admit` may be called once at most, right before the reservation is written or removed: it reads the timeline and
-   * the agent again and can itself cancel or clear the reservation.
+   * the agent again and can itself cancel a pending reservation for a newer message.
    */
   admit(): Promise<LivePermit | null>;
 }
