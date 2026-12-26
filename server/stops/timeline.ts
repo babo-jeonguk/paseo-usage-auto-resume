@@ -23,8 +23,6 @@ export interface TurnEvidence {
 
 export interface LiveTurnView extends TurnEvidence {
   readonly stale: boolean;
-  readonly present: boolean;
-  readonly preceded: boolean;
 }
 
 const nonblank = (value: string | null | undefined): value is string => !!value && value.trim() !== "";
@@ -64,14 +62,12 @@ export function liveTurnView(
     return {
       ...latestPromptEvidence(outcome, providerRows.map(({ item }) => item)),
       stale: false,
-      present: false,
-      preceded: false,
     };
   }
   if (hookTurnId === null) {
     const stale = providerRows.some(({ item, turnId: rowId }) =>
       item.type === "user_message" && nonblank(rowId));
-    return { outcome, identified: true, stale, present: false, preceded: false, notices: [], closing: "" };
+    return { outcome, identified: true, stale, notices: [], closing: "" };
   }
   const anchor = providerRows.findIndex((entry) => rowTurn(entry) === hookTurnId);
   let stale = false;
@@ -98,8 +94,6 @@ export function liveTurnView(
     outcome,
     identified: true,
     stale,
-    present: anchor !== -1,
-    preceded: anchor > 0,
     notices: noticesOf(items),
     closing,
   };
