@@ -1,4 +1,4 @@
-// Judges comments: work history, separator lines, length. Ported from babo-jeonguk/BaboJUBot, as are the rules that use it.
+// Judges comments: work history, separator lines, length. Ported from babo-jeonguk/BaboJUBot with a simpler separator check.
 import type { Rule } from "eslint";
 
 /** One comment: its text lines, its marks (`close` is empty for a line comment), and the text `before` it on its line. `at` comes back as the place of a problem. */
@@ -101,83 +101,16 @@ export function historyComments<T>(
   );
 }
 
-// A run is three or more punctuation or symbol characters, side by side or each one space apart (`* * *`).
-const run =
-  /[\p{P}\p{S}]{3,}|(?<![\p{P}\p{S}])[\p{P}\p{S}](?![\p{P}\p{S}])(?: [\p{P}\p{S}](?![\p{P}\p{S}])){2,}/gu;
-/** A line with at least this share of its characters in runs is a separator. */
-export const separatorShare = 0.65;
-// The same symbol repeated at the start or end of a line. Dots count from four on: three are an ellipsis.
-const headRun = /([\p{P}\p{S}])\1*/uy;
-const tailRun = /([\p{P}\p{S}])\1*$/u;
-const longEnough = (found: string) =>
-  [...found].length >= (/^[.…]/u.test(found) ? 4 : 3);
-
-/** Whether a run reaches into the text: one made of the comment's marks alone does not count. */
-const inText = (start: number, end: number, open: number, textEnd: number) =>
-  Math.max(start, open) < Math.min(end, textEnd);
-
-const glyphs = (text: string) => [...text.replace(/\s/gu, "")].length;
-
-function edgeRun(line: string, open: number, textEnd: number): boolean {
-  const reaches = (start: number, found: string) =>
-    inText(start, start + found.length, open, textEnd) && longEnough(found);
-  const textHead = line.slice(open).search(/\S/u);
-  const heads = [line.search(/\S/u), textHead === -1 ? -1 : open + textHead];
-  const tails = [line.trimEnd(), line.slice(0, textEnd).trimEnd()];
-  return (
-    heads.some((at) => {
-      if (at === -1) return false;
-      headRun.lastIndex = at;
-      const found = headRun.exec(line);
-      return found !== null && reaches(at, found[0]);
-    }) ||
-    tails.some((before) => {
-      const found = tailRun.exec(before);
-      return found !== null && reaches(found.index, found[0]);
-    })
-  );
-}
-
-/** The share of run characters among the text and the marks glued to a run, spaces left out. */
-function runShare(line: string, open: number, textEnd: number): number {
-  let inRuns = 0;
-  let marks = 0;
-  for (const found of line.matchAll(run)) {
-    const end = found.index + found[0].length;
-    if (!inText(found.index, end, open, textEnd)) continue;
-    inRuns += glyphs(found[0]);
-    marks +=
-      glyphs(line.slice(found.index, open)) + glyphs(line.slice(textEnd, end));
-  }
-  const total = glyphs(line.slice(open, textEnd)) + marks;
-  return total === 0 ? 0 : inRuns / total;
-}
-
-function separatorLine(open: string, text: string, close: string): boolean {
-  const line = `${open}${text}${close}`;
-  const textEnd = line.length - close.length;
-  return (
-    edgeRun(line, open.length, textEnd) ||
-    runShare(line, open.length, textEnd) >= separatorShare
-  );
-}
+// The same symbol four times in a row or each one space apart, or three rule marks at the start or end of a line.
+const separator =
+  /([^\p{L}\p{N}\s])(?: ?\1){3,}|^\s*([-=*#~_])\2{2,}|([-=*#~_])\3{2,}\s*$/u;
 
 export function separatorComments<T>(
   comments: CommentLines<T>[]
 ): Separator<T>[] {
-  return oncePerPlace(
-    comments
-      .filter(({ open, close, lines }) =>
-        lines.some((line, index) =>
-          separatorLine(
-            index === 0 ? open : "",
-            line,
-            index === lines.length - 1 ? close : ""
-          )
-        )
-      )
-      .map((comment): Separator<T> => ({ kind: "separator", at: comment.at }))
-  );
+  return comments
+    .filter(({ lines }) => lines.some((line) => separator.test(line)))
+    .map((comment) => ({ kind: "separator", at: comment.at }));
 }
 
 export const maxCommentLines = 3;
