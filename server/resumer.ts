@@ -36,7 +36,7 @@ type StopOrigin =
   | { kind: "live"; offer: LiveStopOpportunity }
   | { kind: "scan"; session: Observation; baseline: string | null };
 
-type Admitted = LivePermit | (Pick<LivePermit, "guard" | "baseline" | "confirmed"> & { readonly seen: null });
+type Admitted = LivePermit | (Pick<LivePermit, "guard" | "baseline"> & { readonly seen: null });
 
 const itemsOf = (entries: readonly AgentTimelineEntry[]): AgentTimelineItem[] => entries.map((entry) => entry.item);
 
@@ -164,7 +164,7 @@ export function createResumer(options: {
     const { resetAt: stated, at: observedAt, overload } = seen;
     const observation = origin.kind === "live" ? origin.offer.session : origin.session;
     const admitStop = async (): Promise<Admitted | null> => {
-      if (origin.kind === "live") return origin.offer.admit(source);
+      if (origin.kind === "live") return origin.offer.admit();
       const latest = await paseo.agent(agent.id);
       const guard = observation.admit(seen.provider, latest, "allow");
       return guard && { guard, seen: null, baseline: origin.baseline };
@@ -223,8 +223,6 @@ export function createResumer(options: {
     if (overload && !(await overloadRetry())) return;
     const admitted = await admitStop();
     if (!admitted) return;
-    const resetAt = admitted.confirmed ? admitted.confirmed.resetAt : stated;
-    if (stated && !resetAt) return;
     const bound = !onGateway(check) || observed;
     // The route must be taken again, not from `session`: the opening may have been read since the check, and after a
     // restart the reservation is the only record of that route.
@@ -238,7 +236,7 @@ export function createResumer(options: {
     const plan = (): Plan | null => {
       const allowed = read.useForRow(check, { cli: source, gatewayUrl });
       if (allowed === "none") return null;
-      return resetAt ? { kind: "reset", resetAt } : planFor(allowed === "current" ? check : { auth: check.auth, status: "unknown" }, at);
+      return stated ? { kind: "reset", resetAt: stated } : planFor(allowed === "current" ? check : { auth: check.auth, status: "unknown" }, at);
     };
     const stop = {
       id: randomUUID(),
