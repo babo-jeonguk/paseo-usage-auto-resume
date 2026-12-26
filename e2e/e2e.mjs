@@ -10,6 +10,7 @@ import { API, limitWith, providerConfig } from './support/providers.mjs';
 import { makeSandbox, pathEntries } from './support/sandbox.mjs';
 import { scenarios } from './support/scenarios.mjs';
 import { PLUGIN, pluginSession } from './support/session.mjs';
+import { refuseShallowSource } from './support/source.mjs';
 import { iso, sleep, waitFor } from './support/waits.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -31,6 +32,7 @@ if (!readFileSync(join(here, '..', 'shared', 'prompt.ts'), 'utf8').includes(DEFA
 }
 const RECOVERY_MARK = 'UAR-RECOVERY-MARK go on.';
 
+refuseShallowSource(GIT_SOURCE);
 const sandbox = await makeSandbox(args.root, pathEntries(args.path));
 const { root, home, env: baseEnv, files: { daemonLog, modelLog, proxyLog } } = sandbox;
 const out = args.out ?? join(here, 'out-' + label);

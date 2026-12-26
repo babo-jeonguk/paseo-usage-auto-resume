@@ -71,11 +71,19 @@ const everyVersion = [
   lane('linux', 'ubuntu-24.04', '0.10.1'), lane('win32', 'windows-latest', '0.10.1'),
 ];
 
-test('the lanes run every version on Linux and Windows, and the weekly profile adds the newest on macOS', () => {
-  const files = ['0.9.0.patch', '0.10.1.patch'];
-  assert.deepEqual(lanes(pins, files, 'pr'), everyVersion);
-  assert.deepEqual(lanes(pins, files, 'weekly'), [...everyVersion, lane('darwin', 'macos-latest', '0.16.2', false)]);
-  assert.throws(() => lanes(pins, files, 'nightly'), TypeError);
+const newestOnMacos = lane('darwin', 'macos-latest', '0.16.2', false);
+
+test('a pull request runs the oldest and newest version on Linux and Windows, and the newest on macOS', () => {
+  assert.deepEqual(lanes(pins, ['0.9.0.patch', '0.10.1.patch'], 'pr'),
+    [...everyVersion.filter(item => item['paseo-sdk'] !== '0.10.1'), newestOnMacos]);
+});
+
+test('the weekly run adds every version between them on Linux and Windows', () => {
+  assert.deepEqual(lanes(pins, ['0.9.0.patch', '0.10.1.patch'], 'weekly'), [...everyVersion, newestOnMacos]);
+});
+
+test('an unknown profile is refused', () => {
+  assert.throws(() => lanes(pins, ['0.9.0.patch', '0.10.1.patch'], 'nightly'), TypeError);
 });
 
 const naming = (type, field, items) => error => {

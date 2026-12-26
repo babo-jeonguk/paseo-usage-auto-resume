@@ -4,7 +4,6 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
 import { observeResumeNow, resumeAnswers } from './resume-wire.mjs';
-import { pluginErrors } from './fixture.mjs';
 
 const frame = (message) => JSON.stringify({ type: 'session', message });
 const ask = (requestId, id, change = {}) => frame({ type: 'plugin.rpc.invoke.request', requestId, pluginId: 'usage-auto-resume', method: 'auto-resume.resume-now', input: { id }, ...change });
@@ -39,13 +38,4 @@ test('the observer passes frames on unchanged in both directions', async (t) => 
   assert.deepEqual([[...data], binary], [[1, 0, 255], true]);
   assert.deepEqual(observer.answers, [{ id: 'a', result: 'sent' }]);
   phone.terminate();
-});
-
-test('only the plugin\'s own failures count as plugin errors in a daemon log', () => {
-  const line = (entry) => JSON.stringify({ level: 30, pluginId: 'usage-auto-resume', msg: 'Plugin output', stream: 'stdout', ...entry });
-  assert.deepEqual(pluginErrors([
-    line({ message: '[usage-auto-resume] e2e-outcome {"kind":"error"}' }), line({ message: '[usage-auto-resume] ready' }),
-    line({ pluginId: 'other', stream: 'stderr', message: 'other failed' }), 'text usage-auto-resume failed', '',
-    line({ stream: 'stderr', message: 'broken' }), line({ message: '[usage-auto-resume] could not save' }),
-  ].join('\r\n')), ['broken', '[usage-auto-resume] could not save']);
 });

@@ -28,7 +28,7 @@ on:
 permissions:
   contents: read
 
-# Two runs never push the same update branch or file the same issue.
+# Two runs never propose the same release or file the same issue at once.
 concurrency:
   group: provider-update
 
@@ -87,9 +87,11 @@ jobs:
       run:
         shell: bash
     steps:
+      # Paseo installs the plugin from this checkout with a partial clone, which a shallow one cannot serve.
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -128,7 +130,17 @@ jobs:
           PASEO: ${{ matrix.paseo }}
           PROVIDER: ${{ matrix.provider }}
           CLI_PATH: ${{ steps.cli.outputs.cli-path }}
-        run: node tests/simulation/run.mjs --paseo "$PASEO" --provider "$PROVIDER" --cli-path "$CLI_PATH"
+          CLI_VERSION: ${{ steps.cli.outputs.version }}
+        # On Linux as in check.yml: no network but loopback, and no sudo, group or capability that could reach out of it.
+        run: |
+          args=(--paseo "$PASEO" --provider "$PROVIDER" --cli-path "$CLI_PATH" --expect-cli "$CLI_VERSION")
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo -E env "PATH=$PATH" "HOME=$HOME" unshare --net bash -c 'ip link set lo up && exec setpriv --reuid="$1" --regid="$2" \
+              --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs "${@:3}"' bash "$(id -u)" "$(id -g)" \
+              node tests/simulation/run.mjs --require-isolated-network "${args[@]}"
+          else
+            node tests/simulation/run.mjs "${args[@]}"
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -150,10 +162,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      # The branch rather than the run's commit, so a pin that moved meanwhile is seen.
+      # The commit the lanes ran on. The script publishes nothing if the branch has moved since.
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.ref }}
       - uses: actions/setup-node@v7
         with:
           node-version: '24'

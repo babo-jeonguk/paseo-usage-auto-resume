@@ -29,6 +29,12 @@ process.exit(ready && await readFile('value', 'utf8') === 'before' ? 7 : 2);
 const VERSIONS = ['0.16.0', '0.22.1'];
 const PASEO_VERSIONS = `export * from './every-paseo-version.mjs';
 export const paseoPackages = new Map(${JSON.stringify(VERSIONS.map((version) => [version, version]))});`;
+// The weekly plan has no lane for some hosts these tests run on, so the fixture says where its lanes run.
+const HERE = { linux: process.platform, win32: 'elsewhere' };
+const ELSEWHERE = { linux: 'elsewhere', win32: 'elsewhere' };
+const placed = (lanes, places) => lanes.map((lane) => ({ ...lane, platform: places[lane.platform] }));
+const planned = (places) => `import { lanes as weekly } from './every-lane.mjs';
+export const lanes = (profile) => (${placed})(weekly(profile), ${JSON.stringify(places)});`;
 const PASSING = `console.log('${STARTED}');`;
 const INSTALL = `
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -57,7 +63,7 @@ for (const id of expectedChecks(lane).slice(process.env.SNAPSHOT_TEST_INCOMPLETE
 await writeResult(values['report-dir'], recorder.finish({}));
 `;
 
-async function repository(t, check = PASSING) {
+async function repository(t, { check = PASSING, places = HERE } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'uar snapshot test '));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 400 }));
   const repo = join(root, 'repo'), temp = join(root, 'temp');
@@ -66,12 +72,12 @@ async function repository(t, check = PASSING) {
   const env = { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp, GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', SNAPSHOT_CANARY: 'canary-secret' };
   const put = async (path, text) => { await mkdir(dirname(join(repo, path)), { recursive: true }); await writeFile(join(repo, path), text); };
   for (const path of ['tests/snapshot.mjs', 'tests/native-app/signoff.mjs', 'e2e/support/providers.mjs',
-    ...['lanes', 'options', 'results', 'suites'].map((name) => `tests/simulation/${name}.mjs`)]) await cp(join(project, path), join(repo, path));
-  await cp(join(project, 'tests/simulation/paseo-versions.mjs'), join(repo, 'tests/simulation/every-paseo-version.mjs'));
+    ...['options', 'results', 'suites'].map((name) => `tests/simulation/${name}.mjs`)]) await cp(join(project, path), join(repo, path));
+  for (const [name, copy] of [['paseo-versions', 'every-paseo-version'], ['lanes', 'every-lane']]) await cp(join(project, `tests/simulation/${name}.mjs`), join(repo, `tests/simulation/${copy}.mjs`));
   const files = {
     '.gitignore': 'node_modules/\ntest-results/\n', 'package.json': JSON.stringify({ type: 'module', scripts: { check: 'node check.mjs' } }),
     'check.mjs': check, value: 'before', 'tests/simulation/run.mjs': RUN, 'tests/providers/install.mjs': INSTALL, 'tests/providers/catalog.mjs': CATALOG,
-    'tests/simulation/paseo-versions.mjs': PASEO_VERSIONS,
+    'tests/simulation/paseo-versions.mjs': PASEO_VERSIONS, 'tests/simulation/lanes.mjs': planned(places),
     'tests/simulation/bundle.mjs': "import { readFileSync } from 'node:fs'; readFileSync('tests/simulation/node_modules/keep');",
     'node_modules/keep': 'shared', 'tests/simulation/node_modules/keep': 'shared', ...Object.fromEntries(LOCKS.map((path) => [path, '{}\n'])),
   };
@@ -101,7 +107,7 @@ async function repository(t, check = PASSING) {
 const results = ({ steps }) => steps.map(({ name, result }) => [name, result]);
 
 test('a snapshot keeps testing its commit while the source moves on, and fails with its check', { timeout: 180_000 }, async (t) => {
-  const { repo, env, put, commit, revision, report, leavesNothing } = await repository(t, CHECK);
+  const { repo, env, put, commit, revision, report, leavesNothing } = await repository(t, { check: CHECK });
   const child = spawn(process.execPath, ['tests/snapshot.mjs'], { cwd: repo, env });
   t.after(() => child.kill());
   const ended = once(child, 'exit');
@@ -119,7 +125,7 @@ test('a snapshot keeps testing its commit while the source moves on, and fails w
   assert.equal(written.result, 'failed');
   assert.deepEqual(results(written), [['check', 'failed'], ['bundle', 'not-run']]);
   assert.equal(written.steps[0].exit, 7, output);
-  for (const lane of profileLanes('weekly', VERSIONS)) assert.ok(written.outstanding.some((item) => item.includes(resultName(lane))), resultName(lane));
+  for (const lane of placed(profileLanes('weekly', VERSIONS), HERE)) assert.ok(written.outstanding.some((item) => item.includes(resultName(lane))), resultName(lane));
   await leavesNothing();
 });
 
@@ -127,7 +133,7 @@ test('a release snapshot runs each lane of this system and names what it leaves 
   const { snapshot, revision, report, repo, leavesNothing } = await repository(t);
   const { code, output } = await snapshot(['--suite', 'release']);
   assert.equal(code, 0, output);
-  const written = await report(), lanes = profileLanes('weekly', VERSIONS);
+  const written = await report(), lanes = placed(profileLanes('weekly', VERSIONS), HERE);
   const here = lanes.filter(({ platform }) => platform === process.platform), elsewhere = lanes.filter(({ platform }) => platform !== process.platform);
   assert.equal(written.result, 'passed');
   assert.deepEqual(results(written), [['check', 'passed'], ['bundle', 'passed'], ...here.map((lane) => [resultName(lane), 'passed'])]);
@@ -148,6 +154,17 @@ test('a lane that ends well without its complete evidence fails the release', { 
   const written = await report();
   assert.equal(written.result, 'failed');
   assert.deepEqual(written.steps.map(({ result }) => result).slice(0, 4), ['passed', 'passed', 'failed', 'not-run']);
+  await leavesNothing();
+});
+
+test('a release is refused on a system that has no lane, before any step runs', { timeout: 180_000 }, async (t) => {
+  const { snapshot, report, leavesNothing } = await repository(t, { places: ELSEWHERE });
+  const { code, output } = await snapshot(['--suite', 'release']);
+  assert.equal(code, 1);
+  assert.ok(output.includes(`no simulation lane for ${process.platform}`), output);
+  assert.ok(!output.includes(STARTED));
+  const written = await report();
+  assert.deepEqual([written.result, written.steps], ['failed', []]);
   await leavesNothing();
 });
 

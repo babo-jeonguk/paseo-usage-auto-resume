@@ -37,9 +37,12 @@ The [catalog](../tests/providers/catalog.mjs) lists the installs. `--root` must 
 
 | Outcome | Result |
 | --- | --- |
-| Every lane passed | One pull request per provider, on `chore/provider-update-<provider>`. It contains the exact pins the lanes installed. |
+| Every lane passed | One pull request for that release, on a new branch from the commit the lanes ran on. It contains the exact pins they installed. An older proposal stays open for a maintainer to close. |
 | Installation, account check or simulation failed | One issue per provider, naming the lanes and the stage. Later failures are added as comments. |
-| A lane was cancelled, missing or failed elsewhere | The run fails. Nothing is proposed or reported. |
+| Any lane was cancelled, missing or failed elsewhere, even if another failed because of the release | The run fails. Nothing is proposed or reported for that provider, and the next run checks it again. |
+| `main` moved during the checks | The run fails and publishes nothing. Start it again. |
+
+The update never force-pushes and never writes to a branch that exists.
 
 A release already proposed or reported is not checked again until a manual run. `dry_run` checks the releases and writes nothing. To see what the next run would pick, with `gh` signed in, run
 
@@ -49,7 +52,11 @@ GITHUB_REF=refs/heads/main node tests/providers/update-cli.mjs select --out /tmp
 
 The jobs that start a new release have a read-only token and no secret. The job that can write starts no provider CLI and refuses pins that differ from the selected ones.
 
-Pull requests need **Allow GitHub Actions to create and approve pull requests** in the repository's Actions settings. Without it the branch is pushed and the run fails. Checks on such a pull request wait for a maintainer to select **Approve workflows to run**.
+Pull requests need **Allow GitHub Actions to create and approve pull requests** in the repository's Actions settings. Without it, a release that passed is pushed to its branch and the run fails. The run summary links to a prepared pull request for a maintainer to open.
+
+While such a branch waits, its own release is not checked again. Newer releases still are, and a failure still opens an issue. One that passes is named in the run summary with the link to the waiting branch, but it is not pushed and the run fails. Open the waiting pull request or delete its branch to have the newest release proposed. A branch that already had a pull request, open or closed, is not proposed again for the same release until a manual run.
+
+Checks on a pull request that GitHub Actions opened wait for a maintainer to select **Approve workflows to run**.
 
 ## Change a pin by hand
 

@@ -18,12 +18,12 @@ node tests/simulation/run.mjs --paseo 0.16.0 --provider claude --cli-path "$(com
 | `--cli-path` | The provider's native executable. On Windows, the `.exe` and not the npm `.cmd` launcher |
 | `--suite` | `smoke` (default) or `full`; see [Suites](#suites) |
 | `--upgrade-from` | Makes the reservations on this Paseo version, then continues them on `--paseo` |
-| `--expect-cli` | Fails unless the CLI reports this version |
+| `--expect-cli` | Fails unless the CLI reports exactly this version, with or without a leading `v` |
 | `--require-isolated-network` | Fails when the host has a network interface other than loopback |
 | `--tools` | Folder holding the pinned Paseo versions (default: this one) |
 | `--report-dir` | Folder for the result (default `test-results/simulation/`) |
 
-The run tests the commit at `HEAD` and refuses to start while a file the plugin ships has an uncommitted change.
+The run tests the commit at `HEAD` and fails before its first check while a file the plugin ships has an uncommitted change. It needs the complete history, because Paseo cannot install from a shallow clone: run `git fetch --unshallow`, or check out with `fetch-depth: 0` in GitHub Actions.
 
 CLIs get a proxy that refuses every connection, but a program can ignore a proxy. To enforce it on Linux, run in a network namespace that has only loopback:
 
@@ -56,6 +56,6 @@ A combination that cannot work still has a run and fails; take it out only toget
 
 ## Results
 
-Each run writes one JSON file, also when it fails. It holds the lane, the commit, the CLI's version and digest, each check with its time, and counts of requests, refused connections and refused Windows renames. A failure is told by its kind alone, so the file can be published. The message goes to the output, and a failed run keeps its directory, with the daemon log, on the machine.
+Each run writes one JSON file, also when it fails. It holds the lane, the commit, the CLI's version and digest, each check with its time, and counts of requests, refused connections and refused Windows renames. A run that stops before its first check, for example because the CLI does not start or is another version, lists every check as `not-run`. Only options that name no planned run, such as a Paseo version that is not pinned, leave no file. A failure is told by its kind alone, so the file can be published. The message goes to the output, and a failed run keeps its directory, with the daemon log, on the machine.
 
 `node tests/simulation/verify.mjs <pr|weekly> <results folder> <commit>` fails unless each run in the profile has exactly one complete, passing result for that commit. It prints a `NOTE` when agy replayed an earlier limit and the plugin reserved it again.

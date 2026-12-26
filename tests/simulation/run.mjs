@@ -16,16 +16,17 @@ import { providerConfig } from '../../e2e/support/providers.mjs';
 import { makeSandbox } from '../../e2e/support/sandbox.mjs';
 import { scenarios } from '../../e2e/support/scenarios.mjs';
 import { pluginSession } from '../../e2e/support/session.mjs';
+import { refuseShallowSource } from '../../e2e/support/source.mjs';
 import { DEFAULT_CONTINUE_PROMPT } from '../../shared/prompt.ts';
 import { PROVIDERS } from './lanes.mjs';
 import { readOptions } from './options.mjs';
 import { paseoPackages } from './paseo-versions.mjs';
-import { createResult, writeResult } from './results.mjs';
+import { createResult, SetupFailure, writeResult } from './results.mjs';
 import { suiteChecks, suiteNames } from './suites.mjs';
 
 const MINUTE = 60_000;
 const DEADLINE_MS = { smoke: 15 * MINUTE, full: 35 * MINUTE, upgrade: 25 * MINUTE };
-const here = dirname(fileURLToPath(import.meta.url)), checkout = resolve(here, '../..');
+const here = dirname(fileURLToPath(import.meta.url)), checkout = resolve(here, '../..'), source = pathToFileURL(checkout).href;
 
 const value = readOptions(process.argv.slice(2), {
   values: ['--paseo', '--provider', '--cli-path', '--suite', '--upgrade-from', '--expect-cli', '--tools', '--report-dir'],
@@ -38,41 +39,64 @@ const paseoVersion = required('--paseo'), upgradeFrom = value('--upgrade-from');
 const provider = oneOf('--provider', required('--provider'), PROVIDERS);
 const suite = oneOf('--suite', value('--suite', upgradeFrom ? 'upgrade' : 'smoke'), suiteNames);
 if ((suite === 'upgrade') !== Boolean(upgradeFrom)) throw new Error('--suite upgrade and --upgrade-from go together');
-const binary = realpathSync(required('--cli-path'));
+for (const version of [paseoVersion, upgradeFrom]) if (version && !paseoPackages.has(version)) throw new Error(`Paseo ${version} is not pinned in paseo-versions.mjs`);
+const cliPath = required('--cli-path');
 const reportDir = resolve(value('--report-dir', join(checkout, 'test-results', 'simulation')));
+
+const recorder = createResult({ paseo: paseoVersion, provider, suite, upgradeFrom });
+const setupStep = async (kind, run) => { try { return await run(); } catch (error) { throw new SetupFailure(kind, error.message, { cause: error }); } };
+const git = (...args) => execFileSync('git', ['-C', checkout, ...args], { encoding: 'utf8' }).trim();
 
 function paseoCli(version) {
   const alias = paseoPackages.get(version);
-  if (!alias) throw new Error(`Paseo ${version} is not pinned in paseo-versions.mjs`);
   const manifest = createRequire(join(resolve(value('--tools', here)), 'package.json')).resolve(`${alias}/package.json`);
   const installed = JSON.parse(readFileSync(manifest, 'utf8')).version;
   if (installed !== version) throw new Error(`${alias} holds Paseo ${installed}, not ${version}`);
   return dirname(manifest);
 }
 
-const git = (...args) => execFileSync('git', ['-C', checkout, ...args], { encoding: 'utf8' }).trim();
-const sha = git('rev-parse', 'HEAD');
-// Paseo installs the commit, so an edit that is not in it would go untested behind a passing result.
-const { files: shipped } = JSON.parse(readFileSync(join(checkout, 'package.json'), 'utf8'));
-if (git('status', '--porcelain', '--', ...shipped)) throw new Error('The plugin has uncommitted changes, and the simulation installs the commit; commit them first');
-
-const isolated = Object.values(networkInterfaces()).flat().every((address) => address.internal);
-if (value('--require-isolated-network') && !isolated) throw new Error('This host has a network interface other than loopback; run in a network namespace (see README.md)');
-
-const cliDir = paseoCli(upgradeFrom ?? paseoVersion), upgradeCli = upgradeFrom && paseoCli(paseoVersion);
-const digest = createHash('sha256');
-await pipeline(createReadStream(binary), digest);
+async function prepare(root) {
+  const sha = git('rev-parse', 'HEAD');
+  recorder.learned({ sha });
+  const sandbox = await makeSandbox(root, process.platform === 'win32' ? [dirname(execFileSync('where', ['git'], { encoding: 'utf8' }).split(/\r?\n/)[0])] : []);
+  const { binary, providerVersion } = await setupStep('cli-not-started', async () => {
+    const found = realpathSync(cliPath), digest = createHash('sha256');
+    await pipeline(createReadStream(found), digest);
+    recorder.learned({ providerDigest: digest.digest('hex') });
+    return { binary: found, providerVersion: execFileSync(found, ['--version'], { encoding: 'utf8', env: sandbox.env, timeout: 2 * MINUTE }).trim() };
+  });
+  recorder.learned({ providerVersion });
+  const expected = value('--expect-cli');
+  if (expected && !providerVersion.split(/\s+/).some((word) => word === expected || word === `v${expected}`)) throw new SetupFailure('cli-version', `${provider} CLI is ${providerVersion}, expected ${expected}`);
+  const [cliDir, upgradeCli] = await setupStep('paseo-not-installed', () => [paseoCli(upgradeFrom ?? paseoVersion), upgradeFrom && paseoCli(paseoVersion)]);
+  const isolated = Object.values(networkInterfaces()).flat().every((address) => address.internal);
+  recorder.learned({ network: isolated ? 'loopback-only' : 'open' });
+  if (value('--require-isolated-network') && !isolated) throw new SetupFailure('network-open', 'This host has a network interface other than loopback; run in a network namespace (see README.md)');
+  await setupStep('checkout-shallow', () => refuseShallowSource(source));
+  // Paseo installs the commit, so an edit that is not in it would go untested behind a passing result.
+  const { files: shipped } = JSON.parse(readFileSync(join(checkout, 'package.json'), 'utf8'));
+  if (git('status', '--porcelain', '--', ...shipped)) throw new SetupFailure('checkout-modified', 'The plugin has uncommitted changes, and the simulation installs the commit; commit them first');
+  console.log(`${process.platform}/${process.arch}, Node ${process.version}, Paseo ${paseoVersion}, ${provider} ${providerVersion}, commit ${sha}`);
+  return { sha, sandbox, binary, upgradeCli, host: await paseoHost({ cliDir, sandbox, clientId: 'uar-simulation' }) };
+}
 
 const root = await mkdtemp(join(realpathSync(tmpdir()), 'uar-sim-'));
-const sandbox = await makeSandbox(root, process.platform === 'win32' ? [dirname(execFileSync('where', ['git'], { encoding: 'utf8' }).split(/\r?\n/)[0])] : []);
-const providerVersion = execFileSync(binary, ['--version'], { encoding: 'utf8', env: sandbox.env, timeout: 2 * MINUTE }).trim();
-if (value('--expect-cli') && !providerVersion.split(/\s+/).includes(value('--expect-cli'))) throw new Error(`${provider} CLI is ${providerVersion}, expected ${value('--expect-cli')}`);
+// A scenario cut short may still be waiting, and would hold the process open.
+const end = async (result) => {
+  console.log(`${result.result.toUpperCase()} ${await writeResult(reportDir, result)}`);
+  for (const stream of [process.stdout, process.stderr]) await new Promise((done) => stream.write('', done));
+  process.exit(result.result === 'passed' ? 0 : 1);
+};
+const removeRoot = () => rm(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 400 });
+const { sha, sandbox, binary, upgradeCli, host } = await prepare(root).catch(async (error) => {
+  console.error(`FAIL the setup: ${error?.stack ?? error}`);
+  await removeRoot();
+  return end(recorder.finish({ error }));
+});
 
-const recorder = createResult({ paseo: paseoVersion, provider, suite, upgradeFrom, sha, providerVersion, providerDigest: digest.digest('hex'), network: isolated ? 'loopback-only' : 'open' });
-const host = await paseoHost({ cliDir, sandbox, clientId: 'uar-simulation' });
 const resources = runResources(host);
 const session = pluginSession({ resources, paseo: host.paseo, sandbox, defaultMark: DEFAULT_CONTINUE_PROMPT });
-const context = { session, resources, host, provider, sha, binary, upgradeCli, home: sandbox.home, scenario: scenarios(session), state: {}, source: pathToFileURL(checkout).href };
+const context = { session, resources, host, provider, sha, binary, upgradeCli, home: sandbox.home, scenario: scenarios(session), state: {}, source };
 const ports = [];
 const told = new WeakSet();
 const timed = async (id, run) => {
@@ -101,7 +125,6 @@ const accepts = (port) => new Promise((done) => {
   socket.once('error', () => done(false));
 });
 
-console.log(`${process.platform}/${process.arch}, Node ${process.version}, Paseo ${paseoVersion}, ${provider} ${providerVersion}, commit ${sha}`);
 let failure;
 try {
   await resources.use(async () => {
@@ -131,9 +154,6 @@ const requests = {};
 for (const { api } of session.allRequests()) requests[api] = (requests[api] ?? 0) + 1;
 const result = recorder.finish({ requests, refused: lines(sandbox.files.proxyLog).length, error: failure,
   refusedRenames: lines(sandbox.files.daemonLog).filter((line) => /EPERM: operation not permitted, rename/.test(line)).length });
-console.log(`${result.result.toUpperCase()} ${await writeResult(reportDir, result)}`);
-if (result.result === 'passed') await rm(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 400 });
+if (result.result === 'passed') await removeRoot();
 else console.error(`The run directory is kept: ${root}`);
-// A scenario cut short may still be waiting, and would hold the process open.
-for (const stream of [process.stdout, process.stderr]) await new Promise((done) => stream.write('', done));
-process.exit(result.result === 'passed' ? 0 : 1);
+await end(result);

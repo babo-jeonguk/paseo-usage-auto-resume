@@ -75,6 +75,7 @@ export function scenarios(s) {
   const providerOff = async (S, provider, title) => {
     const f = await mkAgent(title, provider);
     await hit(f, S);
+    const fresh = newContinues(S);
     await s.writeSettings('providers', 2, { disabledProviders: [provider] });
     let how = 'immediately (settings change picked up)';
     const immediate = await waitFor(async () => (await readHistory()).some((h) => h.agentId === f.id && h.reason === 'provider_off'), 'provider_off now', 25000, 1000).catch(() => null);
@@ -85,6 +86,7 @@ export function scenarios(s) {
     }
     await s.writeSettings('providers', 2, { disabledProviders: [] });
     assert.equal(await jobOf(f.id), undefined);
+    await fresh.settledNone();
     return `${provider}: history canceled/provider_off, job gone, nothing sent: ${how}`;
   };
 

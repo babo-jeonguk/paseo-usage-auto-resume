@@ -7,8 +7,9 @@ import { createInterface } from 'node:readline/promises';
 import { runResources } from '../../e2e/run-resources.mjs';
 import { paseoHost } from '../../e2e/support/daemon.mjs';
 import { makeSandbox, pathEntries } from '../../e2e/support/sandbox.mjs';
+import { PLUGIN } from '../../e2e/support/session.mjs';
 import { iso } from '../../e2e/support/waits.mjs';
-import { PLUGIN, nativeFixture, startFixture } from './fixture.mjs';
+import { nativeFixture, startFixture } from './fixture.mjs';
 import { releaseArgs } from './run.mjs';
 import { PLATFORMS, manualTemplate } from './signoff.mjs';
 
@@ -30,7 +31,7 @@ await resources.use(async () => {
   const out = resolve(args.out);
   await mkdir(out, { recursive: true });
   const record = join(out, `manual-${args.platform}-${Date.now()}.json`);
-  await writeFile(record, JSON.stringify(manualTemplate({ platform: args.platform, candidate: args.candidate, paseo: host.version }), null, 2) + '\n');
+  await writeFile(record, JSON.stringify(manualTemplate({ platform: args.platform, candidate: args.candidate, paseo: host.version, source: args.source }), null, 2) + '\n');
   const status = async () => ({ reservation: (await fixture.jobOf(agent)) ?? null, continuesSent: continues.count(),
     history: (await fixture.history(agent)).map(({ outcome, trigger, reason }) => ({ outcome, trigger, reason })) });
   const commands = {

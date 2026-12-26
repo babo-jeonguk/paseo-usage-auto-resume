@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 import { makeSandbox, pathEntries } from '../../e2e/support/sandbox.mjs';
-import { CHECKS, checkProblems, isCommit } from './signoff.mjs';
+import { CHECKS, RELEASE_SOURCE, checkProblems, isCommit } from './signoff.mjs';
 
 const SHARED = { candidate: 'commit SHA', cli: '@getpaseo/cli directory', claude: 'Claude Code binary' };
 
 export function releaseArgs(required, defaults, argv = process.argv.slice(2)) {
   const needed = { ...SHARED, ...required };
-  const optional = { source: 'git:babo-jeonguk/paseo-usage-auto-resume', out: 'test-results/native-app', path: '', ...defaults };
+  const optional = { source: RELEASE_SOURCE, out: 'test-results/native-app', path: '', ...defaults };
   const names = [...Object.keys(needed), ...Object.keys(optional)];
   const { values } = parseArgs({ args: argv, options: { help: { type: 'boolean' }, ...Object.fromEntries(names.map((name) => [name, { type: 'string' }])) } });
   if (values.help) {
@@ -33,12 +33,13 @@ export async function sha256(path) {
 
 // `scenario` drives the checks. `clean` runs after its processes ended, whether it passed or not.
 export async function releaseRun({ platform, args, use, scenario, screenshot = async () => {}, clean = async () => {}, log = console.log }) {
+  const requested = JSON.parse(await readFile(join(args.cli, 'package.json'), 'utf8')).version;
   const parent = resolve(args.out);
   await mkdir(parent, { recursive: true });
   const out = await mkdtemp(join(parent, `${platform}-`));
   // A home with a space and other letters is what many users have.
   const root = await mkdtemp(join(tmpdir(), `Usage Auto Resume ${platform} 한글 `));
-  const report = { kind: 'automated', platform, candidate: args.candidate, plugin: null, paseo: { app: null, daemon: null }, build: null,
+  const report = { kind: 'automated', platform, candidate: args.candidate, plugin: null, paseo: { requested, app: null, daemon: null }, build: null,
     os: `${process.platform} ${process.arch}`, node: process.version, source: args.source, startedAt: new Date().toISOString(), result: 'running', checks: [], errors: [] };
   const save = () => writeFile(join(out, 'results.json'), JSON.stringify(report, null, 2) + '\n');
   const failed = (error) => { report.errors.push(String(error?.stack ?? error).slice(0, 4000)); };
@@ -51,6 +52,7 @@ export async function releaseRun({ platform, args, use, scenario, screenshot = a
     await save();
     log('OK  ', id, '::', JSON.stringify(entry.evidence ?? null));
   };
+  await save();
   try {
     const sandbox = await makeSandbox(root, pathEntries(args.path));
     const context = { sandbox, report, check, out };

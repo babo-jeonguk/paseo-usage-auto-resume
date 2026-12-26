@@ -27,7 +27,7 @@ A run uses a temporary home and never opens your Paseo profile or provider login
 
 ## Prepare
 
-1. Push the release candidate and note its full commit SHA. To try an unpushed commit, add `--source "file://$PWD"`. Do not use that evidence for a release.
+1. Push the release candidate and note its full commit SHA. To try an unpushed commit, add `--source "file://$PWD"`. Verification does not count that evidence, because it does not show that users can install the candidate.
 2. Install `@getpaseo/cli` in an empty folder, in the version of the app under test. The runners refuse a mismatch.
 3. Download the app from the Paseo release and keep the original file.
 4. Use Node 24 and an installed Claude Code. No login is needed.
@@ -87,7 +87,7 @@ Use a clean profile: a new user account on macOS, or a fresh app installation on
    | `due` | Type `due` and wait up to three minutes | One more continue, and the pill goes away |
    | `clean` | Type `errors` | No plugin error, and the app neither crashed nor updated itself |
 
-4. Type `quit` and fill in the record. Give every check a result and what you saw. Enter the build's file name and SHA-256, or its version and build number for iOS.
+4. Type `quit` and fill in the record. Enter the version the app shows. Give every check a result and what you saw. Enter the build's file name and SHA-256, or its version and build number for iOS.
 
 If a runner cannot work on a platform it covers, start the host with that platform and state the reason in `automationBlocked`. This does not override a runner that ran and failed.
 
@@ -99,7 +99,7 @@ Runs and records are kept under `test-results/native-app/`. Collect those of eve
 node tests/native-app/signoff.mjs verify --candidate "$CANDIDATE" --paseo <version> --evidence test-results/native-app
 ```
 
-It succeeds only when every platform has passed or been signed off for this commit and Paseo version. A platform nobody could test stays `outstanding`. Report the sign-off as incomplete and name the platform. For each platform, the newest run of a runner decides, so rerun it instead of deleting a failed one. A manual record with a failed check stands for that commit.
+It succeeds only when every platform has passed or been signed off for this commit and Paseo version. A platform nobody could test stays `outstanding`. Report the sign-off as incomplete and name the platform. For each platform a runner covers, the run started last decides, even if it ended before the app opened. Rerun it instead of deleting a failed one. macOS, Android devices and iOS accept only a manual record. A manual record with a failed check stands for that commit.
 
 ## When a run fails
 

@@ -33,7 +33,7 @@ export function judgeLanes(lanes, jobs) {
     else if (job.conclusion === 'failure' && stage) failures.push({ lane: name, stage });
     else if (job.conclusion !== 'success') incomplete.push(name);
   }
-  return { result: failures.length ? 'failed' : incomplete.length ? 'incomplete' : 'passed', failures, incomplete };
+  return { result: incomplete.length ? 'incomplete' : failures.length ? 'failed' : 'passed', failures, incomplete };
 }
 
 const MARKER = /<!-- (provider-update(?:-failure)?) provider=(\S+) version=(\S+) -->/g;
@@ -44,7 +44,27 @@ const markedVersions = (texts, kind, provider) => texts.flatMap((text) => [...te
 export const proposedVersions = (body, provider) => markedVersions([body], 'provider-update', provider);
 export const failedVersions = (texts, provider) => markedVersions(texts, 'provider-update-failure', provider);
 
-export const branchOf = (provider) => `chore/provider-update-${provider}`;
+export const branchOf = ({ provider, candidate }, { GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt }) => `chore/provider-update-${provider}-${candidate}-${run}-${attempt}`;
+// The release a branch of `branchOf` proposes, or undefined for a branch of any other name.
+export function branchVersion(branch, provider) {
+  const [, name, version] = /^chore\/provider-update-([a-z]+)-(\d+\.\d+\.\d+)-\d+-\d+$/.exec(branch) ?? [];
+  return name === provider ? version : undefined;
+}
+
+// What `gh pr create` prints when the repository does not let Actions open pull requests.
+export const isCreationDisabled = (message) => message.includes('GitHub Actions is not permitted to create or approve pull requests');
+
+export function waitingText({ provider, branch, title, body, passed }, { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repository }) {
+  const query = new URLSearchParams({ expand: '1', ...(title && { title, body }) });
+  const { name } = PROVIDERS[provider];
+  return `### ${name}: branch waiting for a pull request
+
+No pull request was opened. The branch \`${branch}\` holds the pins of a release that passed. [Open the pull request](${server}/${repository}/compare/main...${branch}?${query}), or delete the branch. Until then newer releases are checked but not pushed.
+${passed ? `
+${name} ${passed.candidate} passed in [this run](${passed.runUrl}) and was not pushed.
+` : ''}`;
+}
+
 export const prTitle = ({ provider, candidate }) => `chore(providers): pin ${PROVIDERS[provider].name} ${candidate}`;
 export const failureTitle = (provider) => `${PROVIDERS[provider].name} update fails the provider checks`;
 
@@ -53,15 +73,16 @@ const facts = ({ provider, candidate, pinned, runUrl }) => `- Pinned: ${pinned}
 - Release notes: ${PROVIDERS[provider].notes(candidate)}
 - Run: ${runUrl}`;
 
-export const prBody = (update) => `${marker('provider-update', update)}
+export const prBody = ({ tested, older = [], ...update }) => `${marker('provider-update', update)}
 Moves the test pin of ${PROVIDERS[update.provider].name} from \`${update.pinned}\` to \`${update.candidate}\`. The pins in this pull request are the ones the run installed.
 
 ${facts(update)}
+- Checked on: ${tested}
 
 Passed:
 ${update.lanes.map(({ name }) => `- ${name}`).join('\n')}
 
-Checks on a pull request opened by GitHub Actions wait for a maintainer to select **Approve workflows to run**. A later update force-pushes this branch.
+Checks on a pull request opened by GitHub Actions wait for a maintainer to select **Approve workflows to run**.${older.length ? ` This replaces ${older.map((number) => `#${number}`).join(', ')}; close what it replaces.` : ''}
 `;
 
 export const failureText = ({ failures, owner, ...update }) => `${marker('provider-update-failure', update)}

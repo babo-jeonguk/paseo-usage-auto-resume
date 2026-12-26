@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: 'weekly adds macOS and every simulated Paseo and provider combination'
+        description: 'weekly adds the Paseo SDKs between the oldest and newest, and every simulated combination'
         type: choice
         options: [pr, weekly]
         default: pr
@@ -177,6 +177,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # Paseo clones this checkout, and its partial clone of a shallow one never ends.
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: '24'

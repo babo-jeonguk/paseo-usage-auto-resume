@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { createServer, request as httpRequest } from 'node:http';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { PLUGIN } from './fixture.mjs';
+import { PLUGIN } from '../../e2e/support/session.mjs';
 
 const METHOD = 'auto-resume.resume-now';
 

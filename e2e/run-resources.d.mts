@@ -6,8 +6,9 @@ export interface Host<C extends { close(): Promise<unknown> }> {
   connect(daemon: ChildProcess): Promise<C>;
   requestStop(): Promise<unknown>;
   workerPid(): Promise<number | null>;
-  /** Every daemon process the run started, also those that have ended: their groups are ended with the run. */
-  daemonPids?(): number[];
+  /** Kills what is proven to belong to this run and returns the ids; called until none is left or `leftoverMs` passed. */
+  endOwnedProcesses?(): number[];
+  leftoverMs?: number;
 }
 
 export interface RunResources<C> {

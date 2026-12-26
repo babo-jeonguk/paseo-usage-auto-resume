@@ -6,6 +6,9 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { endOwnedProcesses } from './processes.mjs';
+import { RUN_ID } from './sandbox.mjs';
+import { refuseShallowSource } from './source.mjs';
 import { waitFor } from './waits.mjs';
 
 const e2eDir = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -17,7 +20,6 @@ const logRecords = (text) => text.split('\n').slice(0, -1).flatMap((line) => {
 });
 export const listeningPorts = (text) => logRecords(text)
   .filter(({ msg, port }) => typeof msg === 'string' && msg.startsWith('Server listening on http') && Number.isInteger(port)).map(({ port }) => port);
-export const daemonPids = (text) => [...new Set(logRecords(text).filter(({ pid, hostname }) => Number.isInteger(pid) && hostname).map(({ pid }) => pid))];
 
 export async function startLocalServices(resources, files) {
   const listening = async (child, name) => {
@@ -49,8 +51,11 @@ export async function paseoHost({ cliDir, sandbox: { home, env, files }, webUi =
   // from this event loop, and the daemon closes a socket that sends nothing for 45 s. A CLI call under load can take
   // longer than that.
   const run = promisify(execFile);
-  const paseo = async (...a) => (await run(process.execPath, [bin(), ...a, '--home', home], { encoding: 'utf8', timeout: 240000, windowsHide: true,
-    env: { ...env, PASEO_HOME: home, ...(target ? { PASEO_LISTEN: target } : {}) } })).stdout;
+  const paseo = async (...a) => {
+    if (a[0] === 'plugin' && a[1] === 'install') refuseShallowSource(a[2]);
+    return (await run(process.execPath, [bin(), ...a, '--home', home], { encoding: 'utf8', timeout: 240000, windowsHide: true,
+      env: { ...env, PASEO_HOME: home, ...(target ? { PASEO_LISTEN: target } : {}) } })).stdout;
+  };
   return {
     run, paseo,
     get version() { return version; },
@@ -79,7 +84,7 @@ export async function paseoHost({ cliDir, sandbox: { home, env, files }, webUi =
         reconnect: { enabled: false }, connectTimeoutMs: 30000 });
       try { await c.connect(); return c; } catch { await c.close().catch(() => {}); return null; }
     }, 'daemon connection', 240000),
-    daemonPids: () => daemonPids(readFileSync(files.daemonLog, 'utf8')),
+    endOwnedProcesses: () => endOwnedProcesses({ [RUN_ID]: env[RUN_ID] }),
     requestStop: () => paseo('daemon', 'stop'),
     workerPid: async () => JSON.parse(await paseo('status', '--json')).pid ?? null,
   };

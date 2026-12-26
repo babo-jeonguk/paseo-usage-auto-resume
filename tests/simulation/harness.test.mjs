@@ -7,7 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { daemonPids, listeningPorts } from '../../e2e/support/daemon.mjs';
+import { listeningPorts } from '../../e2e/support/daemon.mjs';
+import { endOwnedProcesses } from '../../e2e/support/processes.mjs';
+import { providerConfig } from '../../e2e/support/providers.mjs';
 import { claimRoot, sandboxEnv } from '../../e2e/support/sandbox.mjs';
 import { DeadlinePassed, runResources } from '../../e2e/run-resources.mjs';
 
@@ -60,29 +62,51 @@ test('the port a daemon bound is read from its complete listening lines, newest 
   assert.deepEqual(listeningPorts(`starting\n${line(4001)}\r\n${line(9, 'connected')}\n{"port":\n${line(4002)}\n${line(4003)}`), [4001, 4002]);
 });
 
-test('the processes that wrote a daemon log are told by its own records', () => {
-  const record = (pid, more) => JSON.stringify({ level: 30, pid, hostname: 'h', ...more });
-  assert.deepEqual(daemonPids(`[Runner] worker {"pid":1}\n${record(50)}\n${record(50, { output: '{"pid":2}' })}\n${record(61)}\n{"pid":3}\n{"pid":\n`), [50, 61]);
-});
+const linuxOnly = { skip: process.platform !== 'linux' && 'only Linux lets a process read what another was started with' };
+const idle = (env) => {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, env: { ...process.env, ...env } });
+  return once(child, 'spawn').then(() => child);
+};
 
-test('what a daemon worker started ends with the run, though the worker is gone', { skip: process.platform === 'win32' && 'Windows has no process groups' }, async (t) => {
-  const dir = await folder(t), pidFile = join(dir, 'pid');
+test('what a daemon worker started ends with the run, though the worker is gone', linuxOnly, async (t) => {
+  const dir = await folder(t), pidFile = join(dir, 'pid'), env = { UAR_E2E_RUN: dir };
   // As Paseo does: a supervisor whose worker leads a group of its own, and a child the worker leaves behind.
   const left = `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)`;
   const worker = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(left)}], { stdio: 'ignore' }).once('spawn', () => process.exit())`;
-  let group;
-  const daemon = `const w = require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(worker)}], { stdio: 'ignore', detached: true }); process.send(w.pid); w.once('exit', () => process.exit())`;
+  const daemon = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(worker)}], { stdio: 'ignore', detached: true }).once('exit', () => process.exit())`;
   const resources = runResources({
-    launchDaemon: () => spawn(process.execPath, ['-e', daemon], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], detached: true }),
-    connect: async (child) => { [group] = await once(child, 'message'); return { close: async () => {} }; },
+    launchDaemon: () => spawn(process.execPath, ['-e', daemon], { stdio: 'ignore', detached: true, env: { ...process.env, ...env } }),
+    connect: async () => ({ close: async () => {} }),
     requestStop: async () => {},
-    daemonPids: () => [group],
+    endOwnedProcesses: () => endOwnedProcesses(env),
   });
   await resources.use(async () => {
     await resources.start();
     for (const until = Date.now() + 20_000; Date.now() < until && !(await readFile(pidFile, 'utf8').catch(() => '')); ) await new Promise((done) => setTimeout(done, 20));
   });
-  await gone(Number(await readFile(pidFile, 'utf8')));
+  assert.equal(alive(Number(await readFile(pidFile, 'utf8'))), false);
+});
+
+test('only a process started for this run is ended', linuxOnly, async (t) => {
+  const own = await idle({ UAR_E2E_RUN: 'run-1' }), others = [await idle({ UAR_E2E_RUN: 'run-10' }), await idle({ NOTE: 'UAR_E2E_RUN=run-1' }), await idle({})];
+  t.after(() => { for (const child of [own, ...others]) child.kill('SIGKILL'); });
+  assert.deepEqual(endOwnedProcesses({ UAR_E2E_RUN: 'run-1' }), [own.pid]);
+  await gone(own.pid);
+  assert.deepEqual(endOwnedProcesses({}), []);
+  assert.deepEqual(others.map(({ pid }) => alive(pid)), [true, true, true]);
+});
+
+test('a process that cannot be ended fails the run, but does not hide why the scenario failed', async () => {
+  const stuck = () => runResources({ endOwnedProcesses: () => [4242], leftoverMs: 50 });
+  await assert.rejects(stuck().use(async () => {}), /4242/);
+  await assert.rejects(stuck().use(async () => { throw new Error('the scenario'); }), /the scenario/);
+});
+
+test('no pinned CLI replaces itself while a run uses it', async (t) => {
+  const suites = ['claude', 'antigravity', 'opencode'];
+  const providers = await providerConfig({ root: await folder(t), suites, binaries: {}, paseoVersion: '0.22.1', modelUrl: 'http://127.0.0.1:1', proxyUrl: 'http://127.0.0.1:2' });
+  assert.deepEqual(suites.map((name) => [providers[name].env.DISABLE_AUTOUPDATER, providers[name].env.AGY_CLI_DISABLE_AUTO_UPDATE, providers[name].env.OPENCODE_DISABLE_AUTOUPDATE].filter(Boolean)),
+    [['1'], ['true'], ['1']]);
 });
 
 test('a helper takes a free port and gives it up with the run', async () => {

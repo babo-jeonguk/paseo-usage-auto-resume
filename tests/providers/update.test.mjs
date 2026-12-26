@@ -10,7 +10,8 @@ import { failureText, githubReleases, judgeLanes, npmReleases, prBody, selectCan
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2030-01-10T00:00:00Z');
-const MAIN = { GITHUB_REF: 'refs/heads/main', GITHUB_RUN_ID: '7', GITHUB_REPOSITORY_OWNER: 'owner' };
+const TESTED = 'a'.repeat(40), MOVED = 'b'.repeat(40);
+const MAIN = { GITHUB_REF: 'refs/heads/main', GITHUB_SHA: TESTED, GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '2', GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'o/r', GITHUB_REPOSITORY_OWNER: 'owner' };
 const BOT = { login: 'github-actions[bot]', type: 'Bot' };
 const RUN_URL = 'https://github.com/o/r/actions/runs/7';
 const old = '2030-01-01T00:00:00Z';
@@ -37,7 +38,7 @@ const lanes = updateLanes('claude', ['0.16.0', '0.22.1']);
 const step = (name, conclusion) => ({ name, conclusion });
 const passed = (lane) => ({ name: lane.name, conclusion: 'success', steps: Object.keys(STAGES).map((name) => step(name, 'success')) });
 const failedAt = (lane, name) => ({ name: lane.name, conclusion: 'failure', steps: [step(name, 'failure')] });
-const [install, account, simulation] = Object.keys(STAGES);
+const install = 'Install the candidate CLI', account = 'Check launch and account', simulation = 'Simulate usage limits';
 
 test('an update passes only when every lane passed, and is blamed only for its own stages', () => {
   assert.deepEqual(judgeLanes(lanes, lanes.map(passed)), { result: 'passed', failures: [], incomplete: [] });
@@ -52,23 +53,30 @@ test('an update passes only when every lane passed, and is blamed only for its o
     [{ ...passed(first), conclusion: 'cancelled' }, ...rest.map(passed)],
     [{ ...passed(first), conclusion: null }, ...rest.map(passed)],
     [failedAt(first, 'Run npm ci'), ...rest.map(passed)],
+    [failedAt(first, 'Run npm ci'), failedAt(rest[0], install), ...rest.slice(1).map(passed)],
   ]) assert.deepEqual([judgeLanes(lanes, jobs).result, judgeLanes(lanes, jobs).incomplete], ['incomplete', [first.name]]);
 });
 
 test('the workflow names the steps and jobs the report reads', async () => {
   const text = await readFile(fileURLToPath(new URL('../../.github/workflows/provider-update.yml', import.meta.url)), 'utf8');
-  for (const name of Object.keys(STAGES)) assert.equal(text.split(`- name: ${name}\n`).length, 2, name);
-  assert.ok(text.includes('name: ${{ matrix.name }}'));
+  const validate = text.slice(text.indexOf('\n  validate:\n'), text.indexOf('\n  report:\n'));
+  assert.deepEqual(Object.keys(STAGES), [install, account, simulation]);
+  for (const name of [install, account, simulation]) assert.equal(validate.split(`- name: ${name}\n`).length, 2, name);
+  assert.ok(validate.includes('name: ${{ matrix.name }}'));
+  assert.match(validate, /--expect-cli "\$CLI_VERSION"/);
+  assert.match(validate, /uses: actions\/checkout@v\d+\n +with:\n(?: +[\w-]+: .+\n)*? +fetch-depth: 0\n/, 'Paseo cannot partially clone a shallow checkout');
+  assert.doesNotMatch(text, /ref: \$\{\{ github\.ref/, 'every job uses the commit the run was started for');
 });
 
-async function world(t, { issues = [], pulls = [], comments = {}, jobs = [], latest = '99.0.0', changed = true, fail } = {}) {
+async function world(t, { issues = [], pulls = [], comments = {}, jobs = [], latest = '99.0.0', fail, refusal = 'refused', remote = { main: TESTED }, branches = {} } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'uar-update-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const pins = join(dir, 'pins'), out = join(dir, 'out');
   await cp(PINS, pins, { recursive: true });
-  const calls = [], outputs = {};
+  const calls = [], outputs = {}, summaries = [];
   const io = {
     env: MAIN, pins, now: () => NOW, log: () => {},
+    summary: async (text) => { summaries.push(text); },
     output: async (values) => { Object.assign(outputs, values); },
     json: async (url) => url.startsWith('https://registry.npmjs.org/')
       ? { 'dist-tags': { latest }, versions: { [latest]: {} }, time: { [latest]: old } }
@@ -83,6 +91,11 @@ async function world(t, { issues = [], pulls = [], comments = {}, jobs = [], lat
     gh: async (args, input) => {
       const line = args.join(' ');
       if (args[0] === 'api') {
+        if (line.includes('/matching-refs/')) {
+          const prefix = `refs/${/matching-refs\/(\S+)/.exec(line)[1]}`;
+          return JSON.stringify([Object.keys(branches).map((name) => ({ ref: `refs/heads/${name}` })).filter(({ ref }) => ref.startsWith(prefix))]);
+        }
+        if (line.includes('/pulls?state=all')) return JSON.stringify([branches[/head=\{owner\}:([^&\s]+)/.exec(line)[1]] ?? []]);
         if (line.includes('/pulls?')) return JSON.stringify([pulls]);
         if (line.includes('/comments?')) return JSON.stringify([comments[/issues\/(\d+)\//.exec(line)[1]] ?? []]);
         if (line.includes('/issues?')) return JSON.stringify([issues]);
@@ -91,19 +104,19 @@ async function world(t, { issues = [], pulls = [], comments = {}, jobs = [], lat
         throw new Error(`unexpected read ${line}`);
       }
       calls.push([`gh ${args[0]} ${args[1]}`, args, input]);
-      if (fail === `${args[0]} ${args[1]}`) throw new Error('refused');
+      if (fail === `${args[0]} ${args[1]}`) throw new Error(refusal);
       return '';
     },
     git: async (args) => {
-      if (args[0] === 'rev-parse') return 'base\n';
-      if (args[0] === 'status') return changed ? ' M file\n' : '';
+      if (args[0] === 'rev-parse') return `${TESTED}\n`;
+      if (args[0] === 'ls-remote') return args.slice(2).map((ref) => ref.replace('refs/heads/', '')).filter((name) => remote[name]).map((name) => `${remote[name]}\trefs/heads/${name}\n`).join('');
       calls.push([`git ${args.find((word, index) => word !== '-c' && args[index - 1] !== '-c')}`, args]);
       return '';
     },
   };
   const select = (...more) => main(['select', '--out', out, ...more], io);
   const report = (...more) => main(['report', '--dir', out, '--proposals', outputs.proposals, '--run-url', RUN_URL, ...more], io);
-  return { io, pins, out, calls, outputs, select, report, setJobs: (next) => { jobs = next; } };
+  return { io, pins, out, calls, outputs, summaries, branches, select, report, setJobs: (next) => { jobs = next; } };
 }
 
 test('selecting reads GitHub, writes nothing to it and describes lanes and pins of each newer release', async (t) => {
@@ -116,7 +129,7 @@ test('selecting reads GitHub, writes nothing to it and describes lanes and pins 
 });
 
 test('a release already proposed or already reported is left alone until a manual run', async (t) => {
-  const proposed = { pulls: [{ number: 5, body: prBody({ provider: 'claude', candidate: '99.0.0', pinned: '1.0.0', runUrl: RUN_URL, lanes }) }] };
+  const proposed = { pulls: [{ number: 5, user: BOT, body: prBody({ provider: 'claude', candidate: '99.0.0', pinned: '1.0.0', runUrl: RUN_URL, lanes }) }] };
   const reported = { issues: [{ number: 6, user: BOT, body: 'x' }], comments: { 6: [{ user: BOT, body: failureText({ provider: 'claude', candidate: '99.0.0', pinned: '1.0.0', runUrl: RUN_URL, failures: [] }) }] } };
   for (const records of [proposed, reported]) {
     const { outputs, select } = await world(t, records);
@@ -125,9 +138,12 @@ test('a release already proposed or already reported is left alone until a manua
     await select('--provider', 'claude', '--force');
     assert.notEqual(outputs.lanes, '[]');
   }
-  const stranger = await world(t, { issues: [{ ...reported.issues[0], user: { login: 'someone', type: 'User' }, body: reported.comments[6][0].body }] });
-  await stranger.select('--provider', 'claude');
-  assert.notEqual(stranger.outputs.lanes, '[]', 'only the bot\'s own records count');
+  const someone = { login: 'someone', type: 'User' };
+  for (const records of [{ pulls: [{ ...proposed.pulls[0], user: someone }] }, { issues: [{ ...reported.issues[0], user: someone, body: reported.comments[6][0].body }] }]) {
+    const stranger = await world(t, records);
+    await stranger.select('--provider', 'claude');
+    assert.notEqual(stranger.outputs.lanes, '[]', 'only the bot\'s own records count');
+  }
 });
 
 test('a proposal is applied only as it was selected', async (t) => {
@@ -142,6 +158,8 @@ test('a proposal is applied only as it was selected', async (t) => {
   assert.deepEqual(await readPin('codex-npm', pins), held, 'a held pin does not move');
 });
 
+const BRANCH = 'chore/provider-update-claude-99.0.0-7-2';
+
 test('a passed update becomes one branch and one pull request that change only that provider\'s pins', async (t) => {
   const run = await world(t);
   await run.select('--provider', 'claude');
@@ -149,19 +167,129 @@ test('a passed update becomes one branch and one pull request that change only t
   await run.report();
   assert.deepEqual(run.calls.map(([name]) => name), ['git checkout', 'git add', 'git commit', 'git push', 'gh label create', 'gh pr create']);
   const [checkout, add, , push, , create] = run.calls;
-  assert.deepEqual(checkout[1], ['checkout', '-B', 'chore/provider-update-claude', 'base']);
+  assert.deepEqual(checkout[1], ['checkout', '-b', BRANCH, TESTED]);
   assert.deepEqual(add[1], ['add', '--', 'tests/providers/pins/claude-native', 'tests/providers/pins/claude-npm']);
-  assert.deepEqual(push[1], ['push', '--force', 'origin', 'HEAD:refs/heads/chore/provider-update-claude']);
+  assert.deepEqual(push[1], ['push', 'origin', `HEAD:refs/heads/${BRANCH}`]);
+  assert.equal(create[1][create[1].indexOf('--head') + 1], BRANCH);
   assert.match(create[2], /version=99\.0\.0/);
   assert.match(create[2], new RegExp(RUN_URL));
 });
 
-test('an open proposal is updated in place', async (t) => {
-  const run = await world(t, { pulls: [{ number: 5, body: '<!-- provider-update provider=claude version=98.0.0 -->' }] });
+test('an open proposal keeps its branch and text, and a newer release gets its own', async (t) => {
+  const open = (version) => ({ pulls: [{ number: 5, user: BOT, body: `<!-- provider-update provider=claude version=${version} -->` }] });
+  const newer = await world(t, open('98.0.0'));
+  await newer.select('--provider', 'claude');
+  newer.setJobs(lanesOf(newer).map(passed));
+  await newer.report();
+  assert.equal(newer.calls.at(-1)[0], 'gh pr create');
+  assert.match(newer.calls.at(-1)[2], /#5/);
+  const same = await world(t, open('99.0.0'));
+  await same.select('--provider', 'claude', '--force');
+  same.setJobs(lanesOf(same).map(passed));
+  await same.report();
+  assert.deepEqual(same.calls, []);
+});
+
+test('nothing is published once main has left the commit the release was checked on', async (t) => {
+  for (const outcome of [passed, (lane) => failedAt(lane, install)]) {
+    const run = await world(t, { remote: { main: MOVED } });
+    await run.select('--provider', 'claude');
+    run.setJobs(lanesOf(run).map(outcome));
+    await assert.rejects(run.report(), /main moved/);
+    assert.deepEqual(run.calls, []);
+  }
+});
+
+test('a report from another checkout than the checked commit publishes nothing', async (t) => {
+  const run = await world(t, { remote: { main: MOVED } });
   await run.select('--provider', 'claude');
   run.setJobs(lanesOf(run).map(passed));
+  run.io.env = { ...MAIN, GITHUB_SHA: MOVED };
+  await assert.rejects(run.report(), /checkout/);
+  assert.deepEqual(run.calls, []);
+});
+
+const NOT_PERMITTED = 'gh pr create failed: pull request create failed: GraphQL: GitHub Actions is not permitted to create or approve pull requests (createPullRequest)';
+const compareLink = (summary) => new URL(/\]\((https:[^)]+)\)/.exec(summary)[1]);
+
+test('when Actions may not open pull requests, the run fails and links the pushed branch for a maintainer', async (t) => {
+  const run = await world(t, { fail: 'pr create', refusal: NOT_PERMITTED });
+  await run.select('--provider', 'claude');
+  run.setJobs(lanesOf(run).map(passed));
+  await assert.rejects(run.report(), /no pull request was opened/);
+  assert.equal(run.calls.filter(([name]) => name === 'git push').length, 1);
+  assert.equal(run.summaries.length, 1);
+  assert.match(run.summaries[0], /No pull request was opened/);
+  const link = compareLink(run.summaries[0]);
+  assert.equal(link.origin + link.pathname, `https://github.com/o/r/compare/main...${BRANCH}`);
+  assert.match(link.searchParams.get('title'), /Claude Code 99\.0\.0/);
+  assert.match(link.searchParams.get('body'), /validate \(claude-npm/);
+});
+
+test('any other refusal is not taken for the setting', async (t) => {
+  for (const refusal of ['HTTP 502', 'HTTP 403: Resource not accessible by integration', 'a pull request already exists']) {
+    const run = await world(t, { fail: 'pr create', refusal });
+    await run.select('--provider', 'claude');
+    run.setJobs(lanesOf(run).map(passed));
+    await assert.rejects(run.report(), (error) => error.message.includes(refusal));
+    assert.deepEqual(run.summaries, []);
+  }
+});
+
+test('a release whose branch waits for a pull request is not checked again, and its link is shown', async (t) => {
+  const run = await world(t, { branches: { [BRANCH]: [] } });
+  await run.select();
+  assert.deepEqual(JSON.parse(run.outputs.proposals).map(({ provider }) => provider), ['codex', 'opencode']);
+  assert.equal(run.summaries.length, 1);
+  assert.match(run.summaries[0], /No pull request was opened/);
+  assert.equal(compareLink(run.summaries[0]).pathname, `/o/r/compare/main...${BRANCH}`);
+});
+
+const EARLIER = 'chore/provider-update-claude-98.0.0-5-1';
+
+test('a newer release is checked while an earlier branch waits; passing is reported without another push', async (t) => {
+  const run = await world(t, { branches: { [EARLIER]: [] } });
+  await run.select('--provider', 'claude');
+  assert.equal(JSON.parse(run.outputs.proposals)[0].candidate, '99.0.0');
+  run.setJobs(lanesOf(run).map(passed));
+  await assert.rejects(run.report(), /99\.0\.0 passed.*nothing was pushed/);
+  assert.deepEqual(run.calls, []);
+  assert.equal(run.summaries.length, 1);
+  assert.match(run.summaries[0], /99\.0\.0 passed/);
+  assert.ok(run.summaries[0].includes(RUN_URL));
+  assert.equal(compareLink(run.summaries[0].slice(run.summaries[0].indexOf('[Open'))).pathname, `/o/r/compare/main...${EARLIER}`);
+});
+
+test('a newer release that fails while an earlier branch waits still becomes an issue', async (t) => {
+  const run = await world(t, { branches: { [EARLIER]: [] } });
+  await run.select('--provider', 'claude');
+  const [first, ...rest] = lanesOf(run);
+  run.setJobs([failedAt(first, simulation), ...rest.map(passed)]);
   await run.report();
-  assert.deepEqual(run.calls.at(-1)[1].slice(0, 3), ['pr', 'edit', '5']);
+  assert.deepEqual(run.calls.map(([name]) => name), ['gh label create', 'gh issue create']);
+  assert.match(run.calls.at(-1)[2], /version=99\.0\.0/);
+});
+
+test('a branch stops waiting once it had a pull request or its release is pinned', async (t) => {
+  const pull = { number: 5, user: { login: 'someone', type: 'User' }, body: '' };
+  const proposed = async (branches) => {
+    const run = await world(t, { branches });
+    await run.select('--provider', 'claude');
+    assert.deepEqual(run.summaries, []);
+    return run.outputs.lanes !== '[]';
+  };
+  assert.equal(await proposed({ 'chore/provider-update-claude-98.0.0-5-1': [pull] }), true);
+  assert.equal(await proposed({ [BRANCH]: [pull] }), false, 'a maintainer already has a pull request for this release');
+  assert.equal(await proposed({ 'chore/provider-update-claude-0.0.1-5-1': [] }), true);
+  assert.equal(await proposed({ 'chore/provider-update-claude-notes': [] }), true);
+});
+
+test('a branch that already exists is left as it is', async (t) => {
+  const run = await world(t, { remote: { main: TESTED, [BRANCH]: MOVED } });
+  await run.select('--provider', 'claude');
+  run.setJobs(lanesOf(run).map(passed));
+  await assert.rejects(run.report(), /already exists/);
+  assert.deepEqual(run.calls, []);
 });
 
 test('a failed update is reported with its stage and moves no pin', async (t) => {
@@ -183,6 +311,12 @@ test('an update that was not fully checked fails the run and writes nothing', as
   run.setJobs(lanesOf(run).slice(1).map(passed));
   await assert.rejects(run.report(), /not fully checked/);
   assert.deepEqual(run.calls, []);
+  const [first, second, ...rest] = lanesOf(run);
+  run.setJobs([failedAt(first, install), failedAt(second, 'Run actions/checkout@v7'), ...rest.map(passed)]);
+  await assert.rejects(run.report(), (error) => error.message.includes(second.name) && error.message.includes(`${first.name}: install`));
+  assert.deepEqual(run.calls, []);
+  await run.select('--provider', 'claude');
+  assert.notEqual(run.outputs.lanes, '[]', 'the next run checks the release again');
 });
 
 test('one provider\'s refused write does not hide another\'s outcome', async (t) => {
@@ -193,14 +327,12 @@ test('one provider\'s refused write does not hide another\'s outcome', async (t)
   assert.equal(run.calls.at(-1)[0], 'gh issue create');
 });
 
-test('a preview and a pin that did not change write nothing', async (t) => {
-  for (const [options, more, writes] of [[{}, ['--dry-run'], []], [{ changed: false }, [], ['git checkout']]]) {
-    const run = await world(t, options);
-    await run.select('--provider', 'claude');
-    run.setJobs(lanesOf(run).map(passed));
-    await run.report(...more);
-    assert.deepEqual(run.calls.map(([name]) => name), writes);
-  }
+test('a preview writes nothing', async (t) => {
+  const run = await world(t);
+  await run.select('--provider', 'claude');
+  run.setJobs(lanesOf(run).map(passed));
+  await run.report('--dry-run');
+  assert.deepEqual(run.calls, []);
 });
 
 test('updates run from the base branch only', async (t) => {

@@ -48,7 +48,8 @@ function desktopApp({ sandbox, report, appProxy }) {
         // Playwright's Electron launcher adds --inspect, which the app rejects.
         child = spawn(join(appDir, isWin ? 'Paseo.exe' : 'Paseo'), ['--no-sandbox', '--remote-debugging-port=0'], {
           cwd: sandbox.root, stdio: ['ignore', log, log], detached: !isWin,
-          env: { ...sandbox.env, ...display, PASEO_HOME: sandbox.home, PASEO_LISTEN: '127.0.0.1:0', PASEO_RELAY_ENABLED: 'false', PASEO_ELECTRON_USER_DATA_DIR: userData, PASEO_ELECTRON_FLAGS: flags } });
+          // Without a UTF-8 locale Chromium cannot read this run's path, and the app's storage does not open.
+          env: { ...sandbox.env, ...display, ...(isWin ? {} : { LC_ALL: 'C.UTF-8' }), PASEO_HOME: sandbox.home, PASEO_LISTEN: '127.0.0.1:0', PASEO_RELAY_ENABLED: 'false', PASEO_ELECTRON_USER_DATA_DIR: userData, PASEO_ELECTRON_FLAGS: flags } });
       } finally { closeSync(log); }
       return child;
     },
@@ -155,7 +156,7 @@ async function scenario({ sandbox, report, check, out }) {
     assert(executable.startsWith(appDir + sep), `the daemon runs from ${executable}`);
     const version = (await host.paseo('daemon', 'status', '--json')).match(/"daemonVersion":\s*"([^"]+)"/)?.[1];
     assert.equal(version, host.version, 'the app\'s daemon and --cli have the same version');
-    report.paseo = { app: version, daemon: version };
+    report.paseo = { ...report.paseo, app: version, daemon: version };
     report.build = { name: `Paseo ${version} ${process.platform}-${process.arch} app.asar`, sha256: await sha256(join(appDir, 'resources', 'app.asar')) };
     await fixture.install();
     return { plugin: report.plugin, paseo: version };

@@ -70,7 +70,8 @@ export function sdkPins({ packages, aliases, devDependencies }) {
 
 const PROFILES = ['pr', 'weekly'];
 
-// `weekly` adds the newest version on macOS: GitHub often has no macOS runner, so a pull request does not wait for one.
+// A pull request checks the oldest and newest version, and `weekly` every one. macOS runners are few, so only the newest
+// runs there.
 export function lanes(pins, files, profile) {
   if (!PROFILES.includes(profile)) throw new TypeError(`${profile} is not one of ${PROFILES.join(', ')}`);
   const needed = new Set(pins.others.map(version => version + PATCH));
@@ -79,11 +80,12 @@ export function lanes(pins, files, profile) {
     ...difference(present, needed).map(item => ({ file: LOCKS, item, wrong: isLock(item)
       ? 'is of no tested version: run npm run sdk-locks:generate' : 'is no SDK lock: move it elsewhere' }))];
   if (problems.length) throw new LanesDisagree(problems);
-  const newest = [...pins.versions].sort(compareStableVersions).at(-1);
+  const sorted = [...pins.versions].sort(compareStableVersions), oldest = sorted[0], newest = sorted.at(-1);
+  const versions = profile === 'weekly' ? pins.versions : pins.versions.filter(version => version === oldest || version === newest);
   const lane = (platform, os, version) => ({ lane: `sdk-${version}-${platform}`, os, platform, 'paseo-sdk': version,
     patch: version === pins.root ? '' : `${LOCKS}/${version}${PATCH}` });
-  return [...pins.versions.flatMap(version => [lane('linux', 'ubuntu-24.04', version), lane('win32', 'windows-latest', version)]),
-    ...(profile === 'weekly' ? [lane('darwin', 'macos-latest', newest)] : [])];
+  return [...versions.flatMap(version => [lane('linux', 'ubuntu-24.04', version), lane('win32', 'windows-latest', version)]),
+    lane('darwin', 'macos-latest', newest)];
 }
 
 // Every installed package must be the locked one. Optional packages of another platform are in the lock and not

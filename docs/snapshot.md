@@ -17,7 +17,7 @@ node tests/snapshot.mjs [--ref <commit>] [--suite release]
 | `check` (default) | `npm run check`, then building and loading the plugin with every pinned Paseo |
 | `release` | The same, then each weekly [simulation lane](../tests/simulation/README.md) of this operating system |
 
-The first failure ends the run, and later steps are recorded as `not-run`. The release suite downloads the [pinned provider CLIs](../tests/providers/catalog.mjs) into the temporary folder. The simulations then use a local fake model API.
+The first failure ends the run, and later steps are recorded as `not-run`. The release suite runs on Linux and Windows, the systems with lanes. It downloads the [pinned provider CLIs](../tests/providers/catalog.mjs) into the temporary folder. The simulations then use a local fake model API.
 
 The clone shares the checkout's installed dependencies. A commit whose locks differ from the checkout's is refused: check that commit out and install its dependencies first. The runner compares the locks, not the installed packages, so run both `npm ci` commands again after changing either lock.
 

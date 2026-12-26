@@ -48,10 +48,12 @@ export function runResources(host) {
         if (!isWin) { await sleep(2000); killTree(daemon, 'SIGKILL'); }
       }
     }
-    // Paseo's worker leads a group of its own, and what it started, such as a plugin compiler, can outlive it.
-    if (!isWin) for (const pid of host.daemonPids?.() ?? []) try { process.kill(-pid, 'SIGKILL'); } catch {}
     for (const child of helpers) if (!ended(child)) killTree(child, 'SIGKILL');
     for (const child of helpers) await endedWithin(child, 5000);
+    // Paseo's worker leads a group of its own, and what it started, such as a plugin compiler, can outlive it.
+    let left = host.endOwnedProcesses?.() ?? [];
+    for (const until = Date.now() + (host.leftoverMs ?? 5000); left.length && Date.now() < until;) { await sleep(100); left = host.endOwnedProcesses(); }
+    if (left.length) throw new Error(`processes ${left.join(', ')} of this run could not be ended`);
   };
 
   return {
@@ -91,7 +93,7 @@ export function runResources(host) {
     // A scenario cut short by a signal or the deadline cannot be stopped, so `released` keeps it from starting more.
     async use(scenario, { deadlineMs } = {}) {
       const signals = ['SIGINT', 'SIGTERM'];
-      let cut, interrupted = false;
+      let cut, interrupted = false, failed = true;
       const early = new Promise((_, reject) => { cut = reject; });
       const onSignal = (signal) => {
         if (interrupted) process.exit(130);
@@ -101,12 +103,20 @@ export function runResources(host) {
       for (const signal of signals) process.on(signal, onSignal);
       process.on('uncaughtException', cut);
       const timer = deadlineMs && setTimeout(() => cut(new DeadlinePassed(deadlineMs)), deadlineMs);
-      try { return await Promise.race([scenario(), early]); } finally {
+      try {
+        const result = await Promise.race([scenario(), early]);
+        failed = false;
+        return result;
+      } finally {
         clearTimeout(timer);
         released = true;
-        await release();
-        for (const signal of signals) process.off(signal, onSignal);
-        process.off('uncaughtException', cut);
+        try { await release(); } catch (error) {
+          if (!failed) throw error;
+          console.error(error);
+        } finally {
+          for (const signal of signals) process.off(signal, onSignal);
+          process.off('uncaughtException', cut);
+        }
       }
     },
   };

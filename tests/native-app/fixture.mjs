@@ -6,10 +6,10 @@ import { continueEvidence } from '../../e2e/continue-evidence.mjs';
 import { patchEntry } from '../../e2e/patch-plugin.mjs';
 import { startLocalServices, writeDaemonHome } from '../../e2e/support/daemon.mjs';
 import { API, providerConfig } from '../../e2e/support/providers.mjs';
+import { PLUGIN, pluginErrors } from '../../e2e/support/session.mjs';
 import { iso, sleep, waitFor } from '../../e2e/support/waits.mjs';
 import { DEFAULT_CONTINUE_PROMPT } from '../../shared/prompt.ts';
 
-export const PLUGIN = 'usage-auto-resume';
 const CONTINUE_MARK = DEFAULT_CONTINUE_PROMPT.slice(0, DEFAULT_CONTINUE_PROMPT.indexOf('.') + 1);
 
 // The app and the plugin can have the file open, and Windows then refuses to rename over it.
@@ -20,19 +20,6 @@ async function replaceFile(path, text) {
       if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || Date.now() > until) throw error;
     }
   }
-}
-
-// The plugin's own complaints in a daemon log: what it wrote to stderr, and anything it logged as failed.
-export function pluginErrors(log) {
-  return log.split(/\r?\n/).flatMap((line) => {
-    if (!line.startsWith('{') || !line.includes(PLUGIN)) return [];
-    let entry;
-    try { entry = JSON.parse(line); } catch { return [line.slice(0, 300)]; }
-    const text = String(entry.output ?? entry.message ?? entry.msg ?? '');
-    const own = entry.pluginId === PLUGIN || text.startsWith(`[${PLUGIN}]`);
-    if (!own || /e2e-(?:probe|outcome)/.test(text)) return [];
-    return entry.stream === 'stderr' || entry.level >= 50 || /failed|could not|error|unreadable/i.test(text) ? [text.slice(0, 300)] : [];
-  });
 }
 
 export async function startFixture({ resources, sandbox, args, paseoVersion }) {

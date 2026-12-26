@@ -1,7 +1,6 @@
-// usage: node signoff.mjs template --platform <name> --candidate <sha> --paseo <version> --out <file>
-//        node signoff.mjs verify --candidate <sha> --paseo <version> --evidence <directory>
+// usage: node signoff.mjs verify --candidate <sha> --paseo <version> --evidence <directory>
 import assert from 'node:assert/strict';
-import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -29,11 +28,14 @@ export const PLATFORMS = {
   ios: { automated: false, storeBuild: true },
 };
 
+// Where users install from. A copy on this machine does not show that the candidate can be installed.
+export const RELEASE_SOURCE = 'git:babo-jeonguk/paseo-usage-auto-resume';
+
 export const isCommit = (value) => /^[0-9a-f]{40}$/.test(value ?? '');
 const filled = (value) => typeof value === 'string' && value.trim() !== '';
 
-export function manualTemplate({ platform, candidate, paseo }) {
-  return { kind: 'manual', platform, candidate, plugin: candidate, paseo: { app: paseo, daemon: paseo }, build: { name: '', sha256: '' },
+export function manualTemplate({ platform, candidate, paseo, source }) {
+  return { kind: 'manual', platform, candidate, plugin: candidate, source, paseo: { requested: paseo, app: '', daemon: paseo }, build: { name: '', sha256: '' },
     device: '', tester: '', date: '', cleanProfile: false, ...(PLATFORMS[platform].automated ? { automationBlocked: '' } : {}),
     checks: Object.entries(CHECKS).map(([id, title]) => ({ id, title, ok: null, observed: '' })) };
 }
@@ -74,8 +76,11 @@ function manualProblems(record, now) {
 
 function judgePlatform(platform, records, wanted) {
   const own = records.filter((record) => record.platform === platform);
-  const current = own.filter((record) => record.candidate === wanted.candidate && record.paseo?.app === wanted.paseo);
-  const run = current.filter(({ kind }) => kind === 'automated').sort((a, b) => String(a.finishedAt).localeCompare(String(b.finishedAt))).at(-1);
+  // A run that failed early never saw the app's version, so an attempt belongs to the version it asked for.
+  const attempts = own.filter((record) => record.candidate === wanted.candidate && record.paseo?.requested === wanted.paseo);
+  const current = attempts.filter(({ source }) => source === RELEASE_SOURCE);
+  const run = PLATFORMS[platform].automated &&
+    current.filter(({ kind }) => kind === 'automated').sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt))).at(-1);
   if (run) {
     const problems = [...identityProblems(run, wanted), ...(run.result === 'passed' ? [] : [`run ${run.result}`]), ...checkProblems(run.checks)];
     return { platform, status: problems.length ? 'failed' : 'passed', problems };
@@ -85,7 +90,9 @@ function judgePlatform(platform, records, wanted) {
   const broken = signed.find(({ record }) => record.checks?.some(({ ok }) => ok === false));
   if (broken) return { platform, status: 'failed', problems: broken.problems };
   if (signed.some(({ problems }) => problems.length === 0)) return { platform, status: 'signed-off', problems: [] };
-  return { platform, status: 'outstanding', problems: signed[0]?.problems ?? [own.length ? 'evidence is for another build' : 'no evidence'] };
+  const missing = !own.length ? 'no evidence' : !attempts.length ? 'evidence is for another build'
+    : !current.length ? 'the plugin was not installed from the release repository' : 'this platform needs a manual record';
+  return { platform, status: 'outstanding', problems: signed[0]?.problems ?? [missing] };
 }
 
 export function judge(records, { candidate, paseo, now = Date.now() }) {
@@ -102,16 +109,10 @@ async function evidenceIn(dir) {
 }
 
 async function main([command, ...args]) {
-  const { values } = parseArgs({ args, options: Object.fromEntries(['platform', 'candidate', 'paseo', 'out', 'evidence'].map((name) => [name, { type: 'string' }])) });
+  const { values } = parseArgs({ args, options: Object.fromEntries(['candidate', 'paseo', 'evidence'].map((name) => [name, { type: 'string' }])) });
   assert(isCommit(values.candidate), '--candidate takes the full commit SHA of the release candidate');
   assert(values.paseo, 'Specify --paseo');
-  if (command === 'template') {
-    assert(Object.hasOwn(PLATFORMS, values.platform ?? ''), `--platform takes one of ${Object.keys(PLATFORMS).join(', ')}`);
-    assert(values.out, 'Specify --out');
-    await writeFile(values.out, JSON.stringify(manualTemplate(values), null, 2) + '\n', { flag: 'wx' });
-    return;
-  }
-  assert.equal(command, 'verify', 'Use template or verify');
+  assert.equal(command, 'verify', 'Use verify');
   assert(values.evidence, 'Specify --evidence');
   const verdict = judge(await evidenceIn(values.evidence), values);
   for (const { platform, status, problems } of verdict.platforms) console.log([platform.padEnd(18), status.padEnd(12), problems.join('; ')].join(' ').trimEnd());

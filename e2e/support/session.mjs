@@ -15,6 +15,21 @@ const isErrorNotice = (line) => {
   return (type === 'error' || (type === 'assistant_message' && /^(?:\[System Error\]|⚠)/.test(text))) && LIMIT_NOTICE.test(text);
 };
 
+// The plugin's own complaints in a daemon log: what it wrote to stderr, and anything it logged as failed.
+export function pluginErrors(log) {
+  const mark = `[${PLUGIN}]`;
+  return log.split(/\r?\n/).flatMap((line) => {
+    if (!line.includes(PLUGIN)) return [];
+    let entry;
+    if (line.startsWith('{')) { try { entry = JSON.parse(line); } catch { return [line.slice(0, 300)]; } }
+    else if (line.includes(mark)) entry = { message: line.slice(line.indexOf(mark)) };
+    else return [];
+    const text = String(entry.output ?? entry.message ?? entry.msg ?? '');
+    if ((entry.pluginId !== PLUGIN && !text.startsWith(mark)) || /e2e-(?:probe|outcome)/.test(text)) return [];
+    return entry.stream === 'stderr' || entry.level >= 50 || /failed|could not|error|unreadable/i.test(text) ? [text.slice(0, 300)] : [];
+  });
+}
+
 // The installed plugin as a scenario sees and drives it: its RPCs, its files, the agents and what reached the fake API.
 export function pluginSession({ resources, paseo, sandbox: { home, work, files }, defaultMark, openCodeModel = OPENCODE_MODEL }) {
   const data = join(home, 'plugin-data', PLUGIN);
@@ -64,16 +79,8 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
     const ids = (await rpc('auto-resume.providers').catch(() => ({ providers: [] }))).providers.map((p) => p.id);
     return wanted.every((s) => ids.includes(s)) ? ids : null;
   }, what, timeout, 3000);
-  const pluginLogLines = async () => (await readFile(files.daemonLog, 'utf8').catch(() => '')).split(/\r?\n/).filter((l) => l.includes('[usage-auto-resume]'));
-  const pluginErrors = async () => {
-    // The daemon records plugin output as JSON; read the message, not the envelope.
-    const messageOf = (line) => {
-      try { const record = JSON.parse(line); return String(record.output ?? record.msg ?? line); }
-      catch { const at = line.indexOf('[usage-auto-resume]'); return at === -1 ? line : line.slice(at); }
-    };
-    const lines = (await pluginLogLines()).filter((l) => !/e2e-(probe|outcome)/.test(l));
-    return { lines, bad: lines.map(messageOf).filter((text) => /(failed|could not|error|unreadable)/i.test(text)).map((text) => text.slice(0, 260)) };
-  };
+  const pluginLogLines = async () => (await readFile(files.daemonLog, 'utf8')).split(/\r?\n/).filter((l) => l.includes('[usage-auto-resume]'));
+  const logErrors = async () => ({ lines: (await pluginLogLines()).filter((l) => !/e2e-(probe|outcome)/.test(l)), bad: pluginErrors(await readFile(files.daemonLog, 'utf8')) });
 
   let workspace;
   const openWorkspace = async (title) => { workspace = (await resources.client.createWorkspace({ source: { kind: 'directory', path: work }, title })).workspace; };
@@ -147,7 +154,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
 
   return {
     resources, paseo, defaultMark, jobsFile, historyFile, get workspace() { return workspace; }, rpc, readJobs, readHistory, writeJobs, jobOf, editJob, setUsage, setModel, allRequests,
-    writeSettings, setResumeBackground, newContinues, pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors, openWorkspace, mkAgent, timelineText,
+    writeSettings, setResumeBackground, newContinues, pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors: logErrors, openWorkspace, mkAgent, timelineText,
     agentStatus, agentCount, outcomeCount, probeFor, afterContinue, judgeContinue, hit,
   };
 }

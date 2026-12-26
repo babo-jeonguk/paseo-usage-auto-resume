@@ -1,8 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
 
 const MARK = '.uar-e2e-run';
+// Everything the daemon starts inherits this variable, which is what proves that a process belongs to the run.
+export const RUN_ID = 'UAR_E2E_RUN';
 
 // The run directory is deleted first, so a mistyped --root must not reach a folder the harness did not make.
 export async function claimRoot(root) {
@@ -31,7 +34,7 @@ export function sandboxEnv({ root, extraPath = [], platform = process.platform, 
 
 export async function makeSandbox(root, extraPath) {
   await claimRoot(root);
-  const env = sandboxEnv({ root, extraPath });
+  const env = { ...sandboxEnv({ root, extraPath }), [RUN_ID]: randomUUID() };
   for (const dir of ['paseo', 'profile', 'work', 'home', 'tmp']) await mkdir(join(root, dir), { recursive: true });
   const files = { usage: 'usage.json', modelControl: 'model.json', modelLog: 'model.jsonl', proxyLog: 'proxy.log', daemonLog: 'daemon.log' };
   for (const [key, name] of Object.entries(files)) files[key] = join(root, name);

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { compareStableVersions, isExactStableVersion, paseoPackages } from '../simulation/paseo-versions.mjs';
 import { installOf, movingInstalls, pinFiles, PINS, PROVIDERS, readPin, updateLanes } from './catalog.mjs';
-import { branchOf, failedVersions, failureText, failureTitle, githubReleases, judgeLanes, npmReleases, prBody, proposedVersions, prTitle, selectCandidate } from './update.mjs';
+import { branchOf, branchVersion, failedVersions, failureText, failureTitle, githubReleases, isCreationDisabled, judgeLanes, npmReleases, prBody, proposedVersions, prTitle, selectCandidate, waitingText } from './update.mjs';
 
 const BASE = 'main';
 const LABEL = 'provider-update';
@@ -19,9 +19,18 @@ const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const pages = async (io, endpoint) => JSON.parse(await io.gh(['api', '--paginate', '--slurp', endpoint])).flat();
 const isBot = ({ user }) => user?.login === 'github-actions[bot]' && user.type === 'Bot';
 
-async function openPr(io, provider) {
-  const [pr] = await pages(io, `repos/{owner}/{repo}/pulls?state=open&head={owner}:${branchOf(provider)}&base=${BASE}&per_page=100`);
-  return pr && { number: pr.number, versions: proposedVersions(pr.body ?? '', provider) };
+async function openPrs(io, provider) {
+  const pulls = await pages(io, `repos/{owner}/{repo}/pulls?state=open&base=${BASE}&per_page=100`);
+  return pulls.filter(isBot).map(({ number, body }) => ({ number, versions: proposedVersions(body ?? '', provider) })).filter(({ versions }) => versions.length);
+}
+
+// The update's own branches for releases newer than the pin, and whether each ever had a pull request.
+async function openBranches(io, provider, pinned) {
+  const refs = await pages(io, `repos/{owner}/{repo}/git/matching-refs/heads/chore/provider-update-${provider}-`);
+  const branches = refs.map(({ ref }) => ref.replace('refs/heads/', '')).map((branch) => ({ branch, version: branchVersion(branch, provider) }))
+    .filter(({ version }) => version && compareStableVersions(version, pinned) > 0);
+  return Promise.all(branches.map(async (each) =>
+    ({ ...each, waiting: !(await pages(io, `repos/{owner}/{repo}/pulls?state=all&head={owner}:${each.branch}&per_page=1`)).length })));
 }
 
 async function failureIssue(io, provider) {
@@ -85,9 +94,14 @@ async function pinnedVersion(io, provider) {
   return (await readPin(install.id, io.pins)).version;
 }
 
-async function alreadyHandled(io, provider, candidate) {
-  const pr = await openPr(io, provider);
-  if (pr?.versions.includes(candidate)) return `pull request ${pr.number} proposes it`;
+async function alreadyHandled(io, provider, candidate, pinned) {
+  const branches = await openBranches(io, provider, pinned);
+  const same = branches.filter(({ version }) => version === candidate);
+  const waiting = same.find((each) => each.waiting);
+  if (waiting) await io.summary(waitingText({ provider, branch: waiting.branch }, io.env));
+  if (same.length) return waiting ? `the branch ${waiting.branch} waits for a pull request` : `the branch ${same[0].branch} already had a pull request`;
+  const pr = (await openPrs(io, provider)).find(({ versions }) => versions.includes(candidate));
+  if (pr) return `pull request ${pr.number} proposes it`;
   const issue = await failureIssue(io, provider);
   if (issue?.versions.includes(candidate)) return `issue ${issue.number} reports it`;
 }
@@ -100,7 +114,7 @@ async function select(io, { provider: only, force, out, 'min-age-days': days = '
   for (const provider of only ? [only] : Object.keys(PROVIDERS)) {
     const pinned = await pinnedVersion(io, provider);
     const candidate = selectCandidate(await releasesOf(io, provider), pinned, io.now(), Number(days) * DAY_MS);
-    const handled = candidate && !force && await alreadyHandled(io, provider, candidate);
+    const handled = candidate && !force && await alreadyHandled(io, provider, candidate, pinned);
     io.log(`${provider}: pinned ${pinned}, ${candidate ? `candidate ${candidate}` : 'up to date'}${handled ? `; ${handled}` : ''}`);
     if (!candidate || handled) continue;
     const files = {};
@@ -127,24 +141,46 @@ async function apply(io, { dir, provider, sha256: expected }) {
 
 const ensureLabel = (io) => io.gh(['label', 'create', LABEL, '--color', '1d76db', '--description', 'Provider CLI updates', '--force']);
 
-async function propose(io, update, { dir, base }) {
-  const { provider, candidate, pinned } = update;
-  if (compareStableVersions(candidate, pinned) <= 0) { io.log(`${provider}: ${pinned} is already pinned`); return; }
-  const branch = branchOf(provider), title = prTitle(update), body = prBody(update);
-  const folders = movingInstalls(provider).map(({ id }) => `tests/providers/pins/${id}`);
-  const pr = await openPr(io, provider);
-  await io.git(['checkout', '-B', branch, base]);
-  await apply(io, { dir, provider, sha256: update.sha256 });
-  if (!(await io.git(['status', '--porcelain', '--', ...folders])).trim()) return;
-  await io.git(['add', '--', ...folders]);
-  await io.git(['-c', 'user.name=github-actions[bot]', '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com', 'commit', '-m', title]);
-  await io.git(['push', '--force', 'origin', `HEAD:refs/heads/${branch}`]);
-  await ensureLabel(io);
-  if (pr) await io.gh(['pr', 'edit', String(pr.number), '--title', title, '--body-file', '-'], body);
-  else await io.gh(['pr', 'create', '--base', BASE, '--head', branch, '--title', title, '--label', LABEL, '--body-file', '-'], body);
+// The lanes vouch for the commit they ran on, so nothing is published about another one.
+async function remoteHeads(io, branch, tested) {
+  const lines = await io.git(['ls-remote', 'origin', `refs/heads/${BASE}`, `refs/heads/${branch}`]);
+  const heads = new Map(lines.split('\n').filter(Boolean).map((line) => line.split('\t').reverse()));
+  const main = heads.get(`refs/heads/${BASE}`);
+  if (main !== tested) throw new Error(`${BASE} moved from ${tested} to ${main} during the checks; run the update again`);
+  return heads;
 }
 
-async function reportFailure(io, update) {
+async function propose(io, update, { dir, tested }) {
+  const { provider, candidate } = update;
+  const open = await openPrs(io, provider);
+  const same = open.find(({ versions }) => versions.includes(candidate));
+  if (same) { io.log(`${provider}: pull request ${same.number} already proposes ${candidate}`); return; }
+  const waiting = (await openBranches(io, provider, update.pinned)).find((each) => each.waiting);
+  if (waiting) {
+    await io.summary(waitingText({ provider, branch: waiting.branch, passed: update }, io.env));
+    throw new Error(`${provider} ${candidate} passed, but the branch ${waiting.branch} waits for a pull request; nothing was pushed`);
+  }
+  const branch = branchOf(update, io.env), title = prTitle(update);
+  if ((await remoteHeads(io, branch, tested)).has(`refs/heads/${branch}`)) throw new Error(`the branch ${branch} already exists`);
+  const folders = movingInstalls(provider).map(({ id }) => `tests/providers/pins/${id}`);
+  await io.git(['checkout', '-b', branch, tested]);
+  await apply(io, { dir, provider, sha256: update.sha256 });
+  await io.git(['add', '--', ...folders]);
+  await io.git(['-c', 'user.name=github-actions[bot]', '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com', 'commit', '-m', title]);
+  await io.git(['push', 'origin', `HEAD:refs/heads/${branch}`]);
+  await ensureLabel(io);
+  const body = prBody({ ...update, tested, older: open.map(({ number }) => number) });
+  try {
+    await io.gh(['pr', 'create', '--base', BASE, '--head', branch, '--title', title, '--label', LABEL, '--body-file', '-'], body);
+  } catch (error) {
+    if (!isCreationDisabled(error.message)) throw error;
+    await io.summary(waitingText({ provider, branch, title, body }, io.env));
+    throw new Error(`${provider} ${candidate} passed and ${branch} is pushed, but no pull request was opened: this repository does not let GitHub Actions create one`, { cause: error });
+  }
+}
+
+async function reportFailure(io, update, { tested }) {
+  await remoteHeads(io, BASE, tested);
   const issue = await failureIssue(io, update.provider);
   if (issue?.versions.includes(update.candidate)) return;
   const text = failureText({ ...update, owner: io.env.GITHUB_REPOSITORY_OWNER });
@@ -156,7 +192,8 @@ async function reportFailure(io, update) {
 async function report(io, { proposals, dir, 'run-url': runUrl, 'dry-run': dryRun }) {
   const jobs = (await pages(io, `repos/{owner}/{repo}/actions/runs/${io.env.GITHUB_RUN_ID}/jobs?filter=latest&per_page=100`)).flatMap((page) => page.jobs);
   const paseoVersions = [...paseoPackages.keys()].sort(compareStableVersions);
-  const base = (await io.git(['rev-parse', 'HEAD'])).trim();
+  const tested = io.env.GITHUB_SHA;
+  if ((await io.git(['rev-parse', 'HEAD'])).trim() !== tested) throw new Error(`the checkout is not ${tested}, the commit the releases were checked on`);
   const problems = [];
   for (const proposal of JSON.parse(proposals)) {
     const { provider, candidate } = proposal;
@@ -164,10 +201,11 @@ async function report(io, { proposals, dir, 'run-url': runUrl, 'dry-run': dryRun
     const { result, failures, incomplete } = judgeLanes(lanes, jobs);
     io.log(`${provider} ${candidate}: ${result}`);
     try {
-      if (result === 'incomplete') throw new Error(`${provider} ${candidate} was not fully checked: ${incomplete.join(', ')}`);
+      if (result === 'incomplete') throw new Error([`${provider} ${candidate} was not fully checked: ${incomplete.join(', ')}`,
+        ...failures.map(({ lane, stage }) => `  also failed, but not reported: ${lane}: ${stage}`)].join('\n'));
       if (dryRun) continue;
-      const update = { ...proposal, pinned: await pinnedVersion(io, provider), runUrl, lanes, failures };
-      await (result === 'passed' ? propose(io, update, { dir, base }) : reportFailure(io, update));
+      const update = { ...proposal, runUrl, lanes, failures };
+      await (result === 'passed' ? propose : reportFailure)(io, update, { dir, tested });
     } catch (error) { problems.push(error); }
   }
   if (problems.length) throw new AggregateError(problems, problems.map(({ message }) => message).join('\n'));
@@ -211,6 +249,10 @@ const realIo = {
       if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
       else console.log(`${name}=${value}`);
     }
+  },
+  async summary(text) {
+    if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
+    else console.log(text);
   },
   async json(url) {
     const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });

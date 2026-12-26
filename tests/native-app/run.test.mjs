@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -8,12 +8,15 @@ import { releaseArgs, releaseRun } from './run.mjs';
 import { CHECKS } from './signoff.mjs';
 
 const candidate = 'a'.repeat(40);
-async function run(t, scenario, { cut, ...options } = {}) {
+async function run(t, scenario, { cut, started, ...options } = {}) {
   const out = await mkdtemp(join(tmpdir(), 'uar-native-run-'));
   t.after(() => rm(out, { recursive: true, force: true }));
+  const cli = await mkdtemp(join(tmpdir(), 'uar-native-cli-'));
+  t.after(() => rm(cli, { recursive: true, force: true }));
+  await writeFile(join(cli, 'package.json'), JSON.stringify({ version: '0.22.4' }));
   let root;
-  const report = await releaseRun({ platform: 'desktop-linux', args: { candidate, out, source: 'git:x', path: '' },
-    log: () => {}, use: async ({ sandbox }, work) => { root = sandbox.root; await work(); if (cut) throw cut; }, scenario, ...options });
+  const report = await releaseRun({ platform: 'desktop-linux', args: { candidate, out, cli, source: 'git:x', path: '' },
+    log: () => {}, use: async ({ sandbox }, work) => { root = sandbox.root; await started?.(out); await work(); if (cut) throw cut; }, scenario, ...options });
   t.after(() => rm(root, { recursive: true, force: true }));
   const [folder] = await readdir(out);
   assert.deepEqual(JSON.parse(await readFile(join(out, folder, 'results.json'), 'utf8')), JSON.parse(JSON.stringify(report)), 'the file says what the run says');
@@ -46,6 +49,17 @@ test('a failure to clean up or a run cut short fails a run whose checks all pass
   assert.equal(dirty.report.result, 'failed');
   const cut = await run(t, everyCheck, { cut: new Error('interrupted') });
   assert.equal(cut.report.result, 'failed');
+});
+
+test('a run names its candidate, version and source before anything starts', async (t) => {
+  let early;
+  const { report } = await run(t, everyCheck, { started: async (out) => {
+    const [folder] = await readdir(out);
+    early = JSON.parse(await readFile(join(out, folder, 'results.json'), 'utf8'));
+  } });
+  assert.deepEqual({ candidate: early.candidate, source: early.source, paseo: early.paseo, result: early.result },
+    { candidate, source: 'git:x', paseo: { requested: '0.22.4', app: null, daemon: null }, result: 'running' });
+  assert.equal(report.paseo.requested, '0.22.4');
 });
 
 test('a moving ref is no release candidate', () => {

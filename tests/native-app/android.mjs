@@ -4,11 +4,12 @@ import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { runResources } from '../../e2e/run-resources.mjs';
 import { paseoHost } from '../../e2e/support/daemon.mjs';
+import { PLUGIN } from '../../e2e/support/session.mjs';
 import { iso, waitFor } from '../../e2e/support/waits.mjs';
 import { connectAndroidConversation } from './android-conversation.mjs';
 import { androidDevice } from './android-device.mjs';
 import { PACKAGE, PILL_TITLE, drawerOpen, findNode, labelled, nodeById, pillOf } from './android-ui.mjs';
-import { PLUGIN, nativeFixture, startFixture } from './fixture.mjs';
+import { nativeFixture, startFixture } from './fixture.mjs';
 import { observeResumeNow } from './resume-wire.mjs';
 import { releaseArgs, releaseRun, sha256 } from './run.mjs';
 
@@ -60,7 +61,7 @@ async function scenario({ sandbox, report, check, out }) {
     report.os = `Android ${android} (SDK ${sdk}) emulator`;
     await device.adb(['install', resolve(args.apk)], { timeout: 1_200_000 });
     const installed = await device.shell('dumpsys', 'package', PACKAGE);
-    report.paseo = { app: installed.match(/versionName=(\S+)/)?.[1] ?? null, daemon: host.version };
+    report.paseo = { ...report.paseo, app: installed.match(/versionName=(\S+)/)?.[1] ?? null, daemon: host.version };
     assert.equal(report.paseo.app, host.version, 'the APK and --cli have the same version');
     const notifications = 'android.permission.POST_NOTIFICATIONS';
     if (sdk >= 33 && installed.includes(notifications)) await device.shell('pm', 'grant', PACKAGE, notifications);
@@ -122,7 +123,8 @@ async function scenario({ sandbox, report, check, out }) {
     await device.shell('am', 'force-stop', PACKAGE);
     assert.equal(await device.pid(), '');
     await phone.reopen();
-    assert.notEqual(await device.pid(), before);
+    const after = await device.pid();
+    assert(after && after !== before, 'the app runs again as a new process');
     const { id, dueAt } = await fixture.jobOf(agent);
     assert.deepEqual({ id, dueAt }, { id: job.id, dueAt: job.dueAt });
     automatic.none();

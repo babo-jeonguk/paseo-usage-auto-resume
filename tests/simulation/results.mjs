@@ -5,12 +5,20 @@ import { expectedChecks } from './suites.mjs';
 export const SCHEMA = 1;
 const APIS = ['claude', 'codex', 'agy', 'opencode', 'other'];
 const NOTES = ['limit-replayed-and-reserved-again'];
+// What can stop a run before its first check.
+const SETUP = ['cli-not-started', 'cli-version', 'paseo-not-installed', 'network-open', 'checkout-shallow', 'checkout-modified'];
 const only = (pattern, value) => pattern.exec(String(value ?? ''))?.[0] ?? null;
 const count = (value) => Number.isInteger(value) && value >= 0 ? value : 0;
+
+export class SetupFailure extends Error {
+  name = 'SetupFailure';
+  constructor(kind, message, options) { super(message, options); this.kind = kind; }
+}
 
 // A result is published with the CI run, so a failure is told by its kind alone: messages can hold paths, prompts or
 // request bodies. The run prints the message to its own output.
 export function failureKind(error) {
+  if (error?.name === 'SetupFailure') return SETUP.includes(error.kind) ? error.kind : 'error';
   if (error?.name === 'Interrupted') return 'interrupted';
   if (error?.name === 'DeadlinePassed') return 'deadline';
   if (error?.code === 'ERR_ASSERTION') return 'assertion';
@@ -21,15 +29,18 @@ export function failureKind(error) {
 
 export const resultName = ({ platform, paseo, provider, suite }) => `${platform}-paseo-${paseo}-${provider}-${suite}.json`;
 
-export function createResult({ paseo, provider, suite, platform = process.platform, upgradeFrom, sha, providerVersion, providerDigest, network, now = Date.now }) {
+export function createResult({ paseo, provider, suite, platform = process.platform, upgradeFrom, now = Date.now, ...facts }) {
   const lane = { paseo, provider, suite, platform, ...(upgradeFrom ? { upgradeFrom } : {}) };
   const seen = new Map(), startedAt = now();
   const record = (id, result, ms, more) => { seen.set(id, { id, result, durationMs: Math.round(ms), ...more }); };
   return {
     lane,
+    // The commit, the CLI's version and digest, and the network, as the run finds them out.
+    learned(more) { Object.assign(facts, more); },
     passed: (id, ms, note) => record(id, 'passed', ms, NOTES.includes(note) ? { note } : {}),
     failed: (id, ms, error) => record(id, 'failed', ms, { failure: failureKind(error) }),
     finish({ requests, refused, refusedRenames, error }) {
+      const { sha, providerVersion, providerDigest, network } = facts;
       const checks = expectedChecks(lane).map((id) => seen.get(id) ?? { id, result: 'not-run', durationMs: 0 });
       return {
         schema: SCHEMA, ...lane,

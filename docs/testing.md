@@ -4,7 +4,7 @@ Run commands from the plugin checkout with Node 24. To choose tests for a behavi
 
 ```text
 Pinned versions                          Check workflow
-  Paseo SDK locks ------------> check        types, tests and lint, Linux and Windows
+  Paseo SDK locks ------------> check        types, tests and lint
   Paseo CLIs -----------------> bundle       each compiler builds, each loader starts the server
   Provider CLIs --------------> native CLI   launch and account lookup with fixture logins
   Paseo CLI + provider CLI ---> simulation   real daemon and CLI, fake model API
@@ -59,9 +59,11 @@ Provider CLIs move separately. See [Testing provider CLIs](provider-testing.md).
 
 `gate` summarizes [Check](../.github/workflows/check.yml). It fails when a job failed, was cancelled or was skipped, and when a lane's result is missing, duplicated or from another commit. Uploaded results hold versions, digests, check names and counts, never logs, paths or request bodies. Read the job log for the cause of a failure.
 
-| Run | Simulation | macOS |
+| Run | SDK checks | Simulation |
 | --- | --- | --- |
-| Pull request, push to main | The minimum and the newest Paseo, one provider each, on Linux | Not run |
-| Weekly, or started by hand with the `weekly` profile | [Every planned combination](../tests/simulation/lanes.mjs), including upgrades and Windows | SDK checks on the newest version |
+| Pull request, push to main | The minimum and the newest Paseo on Linux and Windows, the newest on macOS | The minimum and the newest Paseo, one provider each, on Linux |
+| Weekly, or started by hand with the `weekly` profile | Every pinned Paseo on Linux and Windows, the newest on macOS | [Every planned combination](../tests/simulation/lanes.mjs), including upgrades and Windows |
+
+Every run builds and loads the plugin with all pinned Paseo versions.
 
 Linux simulations have no network but loopback. Windows simulations only have a proxy that refuses connections, which a program can ignore.

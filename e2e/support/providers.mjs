@@ -32,7 +32,7 @@ export async function providerConfig({ root, suites, binaries, paseoVersion, mod
     const agyHome = join(root, 'agy-home');
     await mkdir(join(agyHome, '.gemini', 'antigravity-cli'), { recursive: true });
     await writeFile(join(agyHome, '.gemini', 'antigravity-cli', 'settings.json'), '{"modelProvider":"gemini"}');
-    providers.antigravity = { ...agyCmd(binaries.antigravity, paseoVersion), env: { HOME: agyHome, USERPROFILE: agyHome, GEMINI_API_KEY: 'e2e-fixture-only', GOOGLE_GEMINI_BASE_URL: modelUrl, ...proxyEnv } };
+    providers.antigravity = { ...agyCmd(binaries.antigravity, paseoVersion), env: { HOME: agyHome, USERPROFILE: agyHome, GEMINI_API_KEY: 'e2e-fixture-only', GOOGLE_GEMINI_BASE_URL: modelUrl, AGY_CLI_DISABLE_AUTO_UPDATE: 'true', ...proxyEnv } };
   }
   if (suites.includes('opencode')) {
     // OpenCode keeps config/data/state/cache under XDG homes; its opencode-go provider points at the
