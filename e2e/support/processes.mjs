@@ -1,9 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 
-// Kills the processes that were started with the given variables, and returns the ids of those that may still run. A
-// process number alone does not tell whose it is, because the system reuses the number of an ended process, so each is
-// judged by its own environment right before the signal. Only Linux lets another process read that; elsewhere this ends
-// nothing.
+// Kills the run's processes and returns those that may still run. The system reuses process numbers, so each is judged by
+// the variables it was started with right before the signal. Only Linux shows them; elsewhere this ends nothing.
 export function endOwnedProcesses(mark, kill = process.kill) {
   const wanted = Object.entries(mark).map(([name, value]) => `${name}=${value}`);
   if (process.platform !== 'linux' || !wanted.length) return [];

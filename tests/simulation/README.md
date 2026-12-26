@@ -32,7 +32,7 @@ unshare --map-root-user --net bash -c 'ip link set lo up && exec unshare --map-u
   node tests/simulation/run.mjs --require-isolated-network --paseo 0.16.0 --provider claude --cli-path "$(command -v claude)"
 ```
 
-Only bringing loopback up needs root. The inner `unshare` gives your own user back, because Claude Code refuses to skip permission prompts as root. Where the system does not let users create namespaces, as on Ubuntu 24.04, create it with `sudo` and drop to your user as the simulation job in [check.yml](../../.github/workflows/check.yml) does.
+Only bringing loopback up needs root. The inner `unshare` gives your own user back, because the Claude runs fail as root. Where the system does not let users create namespaces, as on Ubuntu 24.04, create it with `sudo` and drop to your user as the simulation job in [check.yml](../../.github/workflows/check.yml) does.
 
 ## Suites
 
