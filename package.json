@@ -30,8 +30,14 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsx --import ./server/accounts/test-home.ts --test \"*.test.ts\" \"client/**/*.test.ts\" \"server/**/*.test.ts\" \"shared/**/*.test.ts\" \"scripts/**/*.test.ts\"",
+    "test": "tsx --import ./server/accounts/test-home.ts --test \"*.test.ts\" \"client/**/*.test.ts\" \"server/**/*.test.ts\" \"shared/**/*.test.ts\" \"scripts/**/*.test.ts\" \"tests/**/*.test.mjs\"",
     "test:focus": "tsx --import ./server/accounts/test-home.ts --test",
+    "test:bundle": "node tests/simulation/bundle.mjs",
+    "test:simulation": "node tests/simulation/run.mjs",
+    "test:snapshot": "node tests/snapshot.mjs",
+    "test:release": "node tests/snapshot.mjs --suite release",
+    "test:e2e": "node e2e/e2e.mjs",
+    "sdk-locks:generate": "node tests/ci/sdk-locks.mjs generate",
     "test:native": "tsx --test server/accounts/native-cli.integration.ts",
     "lint": "eslint --max-warnings 0 . && echo ESLint found no problems",
     "check": "npm run typecheck && npm test && npm run lint"
@@ -49,6 +55,6 @@
     "tsx": "^4.20.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.77.0",
-    "zod": "^4.6.7"
+    "zod": "^4.4.3"
   }
 }

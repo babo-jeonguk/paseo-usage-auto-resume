@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { releaseArgs, releaseRun } from './run.mjs';
+import { CHECKS } from './signoff.mjs';
+
+const candidate = 'a'.repeat(40);
+async function run(t, scenario, { cut, ...options } = {}) {
+  const out = await mkdtemp(join(tmpdir(), 'uar-native-run-'));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  let root;
+  const report = await releaseRun({ platform: 'desktop-linux', args: { candidate, out, source: 'git:x', path: '' },
+    log: () => {}, use: async ({ sandbox }, work) => { root = sandbox.root; await work(); if (cut) throw cut; }, scenario, ...options });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const [folder] = await readdir(out);
+  assert.deepEqual(JSON.parse(await readFile(join(out, folder, 'results.json'), 'utf8')), JSON.parse(JSON.stringify(report)), 'the file says what the run says');
+  return { report, root };
+}
+const everyCheck = async ({ check }) => { for (const id of Object.keys(CHECKS)) await check(id, async () => 'seen'); };
+
+test('a run passes only with every check, and then removes its directory', async (t) => {
+  const passed = await run(t, everyCheck);
+  assert.equal(passed.report.result, 'passed');
+  assert.equal(existsSync(passed.root), false);
+  const short = await run(t, async ({ check }) => { await check('identity', async () => 'seen'); });
+  assert.equal(short.report.result, 'failed');
+  assert.match(short.report.errors.join(), /live recorded 0 times/);
+});
+
+test('a failed check fails the run, is photographed while the app still runs, and keeps the directory', async (t) => {
+  const order = [];
+  const { report, root } = await run(t, async ({ check }) => { await check('live', async () => { throw new Error('no pill'); }); },
+    { screenshot: async (path) => { order.push('screenshot'); assert(existsSync(dirname(path))); }, clean: async () => { order.push('clean'); } });
+  assert.equal(report.result, 'failed');
+  assert.deepEqual(report.checks.map(({ id, ok }) => [id, ok]), [['live', false]]);
+  assert.match(report.errors[0], /no pill/);
+  assert.deepEqual(order, ['screenshot', 'clean']);
+  assert(existsSync(root));
+});
+
+test('a failure to clean up or a run cut short fails a run whose checks all passed', async (t) => {
+  const dirty = await run(t, everyCheck, { clean: async () => { throw new Error('emulator still runs'); } });
+  assert.equal(dirty.report.result, 'failed');
+  const cut = await run(t, everyCheck, { cut: new Error('interrupted') });
+  assert.equal(cut.report.result, 'failed');
+});
+
+test('a moving ref is no release candidate', () => {
+  const rest = ['--cli', 'cli', '--claude', 'claude', '--app', 'app'];
+  assert.throws(() => releaseArgs({ app: 'app' }, {}, ['--candidate', 'main', ...rest]), /full commit SHA/);
+  assert.throws(() => releaseArgs({ app: 'app' }, {}, ['--candidate', candidate, ...rest.slice(0, 4)]), /--app/);
+  assert.equal(releaseArgs({ app: 'app' }, {}, ['--candidate', candidate, ...rest]).app, 'app');
+});

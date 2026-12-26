@@ -1,0 +1,10 @@
+{
+  "name": "usage-auto-resume-claude-npm",
+  "private": true,
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.357"
+  },
+  "allowScripts": {
+    "@anthropic-ai/claude-code@2.1.357": true
+  }
+}

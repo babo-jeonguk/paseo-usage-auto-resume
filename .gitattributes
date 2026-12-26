@@ -1,0 +1,4 @@
+# The SDK patches apply to these files byte for byte, on Windows too.
+/package.json text eol=lf
+/package-lock.json text eol=lf
+/tests/ci/sdk-locks/*.patch text eol=lf

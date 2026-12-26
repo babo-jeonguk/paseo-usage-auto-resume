@@ -1,0 +1,70 @@
+import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expectedChecks } from './suites.mjs';
+
+export const SCHEMA = 1;
+const APIS = ['claude', 'codex', 'agy', 'opencode', 'other'];
+const NOTES = ['limit-replayed-and-reserved-again'];
+const only = (pattern, value) => pattern.exec(String(value ?? ''))?.[0] ?? null;
+const count = (value) => Number.isInteger(value) && value >= 0 ? value : 0;
+
+// A result is published with the CI run, so a failure is told by its kind alone: messages can hold paths, prompts or
+// request bodies. The run prints the message to its own output.
+export function failureKind(error) {
+  if (error?.name === 'Interrupted') return 'interrupted';
+  if (error?.name === 'DeadlinePassed') return 'deadline';
+  if (error?.code === 'ERR_ASSERTION') return 'assertion';
+  if (/^E[A-Z]{2,15}$/.test(error?.code)) return error.code;
+  // `execFile` sets `killed` on a command its own time limit ended.
+  return error?.killed || String(error?.message).startsWith('Timeout:') ? 'timeout' : 'error';
+}
+
+export const resultName = ({ platform, paseo, provider, suite }) => `${platform}-paseo-${paseo}-${provider}-${suite}.json`;
+
+export function createResult({ paseo, provider, suite, platform = process.platform, upgradeFrom, sha, providerVersion, providerDigest, network, now = Date.now }) {
+  const lane = { paseo, provider, suite, platform, ...(upgradeFrom ? { upgradeFrom } : {}) };
+  const seen = new Map(), startedAt = now();
+  const record = (id, result, ms, more) => { seen.set(id, { id, result, durationMs: Math.round(ms), ...more }); };
+  return {
+    lane,
+    passed: (id, ms, note) => record(id, 'passed', ms, NOTES.includes(note) ? { note } : {}),
+    failed: (id, ms, error) => record(id, 'failed', ms, { failure: failureKind(error) }),
+    finish({ requests, refused, refusedRenames, error }) {
+      const checks = expectedChecks(lane).map((id) => seen.get(id) ?? { id, result: 'not-run', durationMs: 0 });
+      return {
+        schema: SCHEMA, ...lane,
+        result: !error && checks.every((check) => check.result === 'passed') ? 'passed' : 'failed',
+        ...(error ? { failure: failureKind(error) } : {}),
+        sha: only(/^[0-9a-f]{40}$/, sha), providerVersion: only(/\d+\.\d+\.\d+(?:-[\w.]+)?/, providerVersion), providerDigest: only(/^[0-9a-f]{64}$/, providerDigest),
+        arch: process.arch, node: process.versions.node, network: network === 'loopback-only' ? network : 'open', durationMs: Math.round(now() - startedAt), checks,
+        requests: Object.fromEntries(APIS.map((api) => [api, count(requests?.[api])])), refusedConnections: count(refused), refusedRenames: count(refusedRenames),
+      };
+    },
+  };
+}
+
+export async function writeResult(dir, result) {
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, resultName(result));
+  await writeFile(`${path}.tmp`, `${JSON.stringify(result, null, 2)}\n`);
+  await rename(`${path}.tmp`, path);
+  return path;
+}
+
+const same = (lane, result) => ['paseo', 'provider', 'suite', 'platform', 'upgradeFrom'].every((key) => lane[key] === result?.[key]);
+
+// What keeps `results` from proving `lanes` on commit `sha`; empty when each lane passed exactly once, in full.
+export function laneProblems(results, { lanes, sha }) {
+  const problems = results.filter((result) => !lanes.some((lane) => same(lane, result))).map((result) => `a result for ${resultName(result ?? {})} is not expected`);
+  for (const lane of lanes) {
+    const name = resultName(lane), found = results.filter((result) => same(lane, result));
+    if (found.length !== 1) { problems.push(found.length ? `${name}: ${found.length} results` : `${name}: no result`); continue; }
+    const [result] = found, ids = (result.checks ?? []).map(({ id }) => id);
+    if (result.schema !== SCHEMA) problems.push(`${name}: schema ${result.schema}, expected ${SCHEMA}`);
+    if (result.sha !== sha) problems.push(`${name}: another commit was tested`);
+    if (result.result !== 'passed') problems.push(`${name}: failed${result.failure ? ` (${result.failure})` : ''}`);
+    if (JSON.stringify(ids) !== JSON.stringify(expectedChecks(lane))) problems.push(`${name}: the checks are not the suite's`);
+    for (const check of result.checks ?? []) if (check.result !== 'passed') problems.push(`${name}: ${check.id} ${check.result}${check.failure ? ` (${check.failure})` : ''}`);
+  }
+  return problems;
+}

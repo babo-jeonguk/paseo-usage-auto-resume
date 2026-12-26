@@ -1,20 +1,19 @@
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
-import { closeSync, existsSync, openSync, readFileSync, appendFileSync } from 'node:fs';
-import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { createServer } from 'node:net';
+import { existsSync, readFileSync } from 'node:fs';
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { dirname, join, delimiter } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
-import { continueEvidence } from './continue-evidence.mjs';
-import { patchEntry } from './patch-plugin.mjs';
 import { runResources } from './run-resources.mjs';
+import { paseoHost, startLocalServices, writeDaemonHome } from './support/daemon.mjs';
+import { API, limitWith, providerConfig } from './support/providers.mjs';
+import { makeSandbox, pathEntries } from './support/sandbox.mjs';
+import { scenarios } from './support/scenarios.mjs';
+import { PLUGIN, pluginSession } from './support/session.mjs';
+import { iso, sleep, waitFor } from './support/waits.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, all) => v.startsWith('--') ? [...a, [v.slice(2), all[i + 1]]] : a, []));
-const isWin = process.platform === 'win32';
 const label = args.label ?? 'run';
 const suites = (args.suites ?? 'claude').split(',');
 const MIN = args.min === '1';
@@ -24,7 +23,6 @@ const wants = (id) => ONLY.length === 0 || ONLY.includes(String(id));
 const GIT_SOURCE = args.source ?? 'git:babo-jeonguk/paseo-usage-auto-resume';
 const OLD_REF = args.from ?? 'v1.2.2', NEW_REF = args.to ?? 'main';
 let oldRevision = '';
-const PLUGIN = 'usage-auto-resume';
 // Must be part of `DEFAULT_CONTINUE_PROMPT` in shared/prompt.ts: with another text the run would not recognize a
 // continue sent with the built-in prompt. The check only looks for the text somewhere in that file.
 const DEFAULT_MARK = 'Continue the unfinished work from where it stopped.';
@@ -33,36 +31,12 @@ if (!readFileSync(join(here, '..', 'shared', 'prompt.ts'), 'utf8').includes(DEFA
 }
 const RECOVERY_MARK = 'UAR-RECOVERY-MARK go on.';
 
-const cliDir = args.cli;
-const tools = createRequire(join(cliDir, 'package.json'));
-const { DaemonClient } = await import(pathToFileURL(tools.resolve('@getpaseo/client/internal/daemon-client')));
-const { readLocalCredentialForTarget } = await import(pathToFileURL(tools.resolve('@getpaseo/server/daemon-control')));
-const { WebSocket } = tools('ws');
-let paseoVersion = JSON.parse(readFileSync(join(cliDir, 'package.json'), 'utf8')).version;
-
-const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-const waitFor = async (fn, what, timeout = 180000, every = 500) => {
-  const until = Date.now() + timeout;
-  while (Date.now() < until) { const v = await fn(); if (v) return v; await sleep(every); }
-  throw new Error('Timeout: ' + what);
-};
-const freePort = () => new Promise((done) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => done(p)); }); });
-const iso = (ms) => new Date(ms).toISOString();
-
-const root = args.root;
-await rm(root, { recursive: true, force: true });
-const home = join(root, 'paseo'), profile = join(root, 'profile'), work = join(root, 'work');
-for (const d of [home, profile, work]) await mkdir(d, { recursive: true });
+const sandbox = await makeSandbox(args.root, pathEntries(args.path));
+const { root, home, env: baseEnv, files: { daemonLog, modelLog, proxyLog } } = sandbox;
 const out = args.out ?? join(here, 'out-' + label);
 await mkdir(out, { recursive: true });
-const usageFile = join(root, 'usage.json'), modelCtl = join(root, 'model.json'), modelLog = join(root, 'model.jsonl'), proxyLog = join(root, 'proxy.log');
-await writeFile(usageFile, '{}'); await writeFile(modelCtl, '{}'); await writeFile(modelLog, ''); await writeFile(proxyLog, '');
-const port = await freePort(), modelPort = await freePort(), proxyPort = await freePort();
-const target = `127.0.0.1:${port}`, origin = `http://${target}`;
-const data = join(home, 'plugin-data', PLUGIN);
-const jobsFile = join(data, 'jobs.json'), historyFile = join(data, 'history.json');
-const settingsDir = join(home, 'plugin-settings', PLUGIN);
-const daemonLog = join(root, 'daemon.log');
+const host = await paseoHost({ cliDir: args.cli, sandbox, webUi: UI, clientId: 'uar-e2e' });
+const { paseo, run } = host;
 
 const results = [];
 const loopDelay = monitorEventLoopDelay({ resolution: 100 }); loopDelay.enable();
@@ -73,122 +47,11 @@ const step = async (item, suite, name, fn) => {
 };
 const note = (item, suite, name, ev) => { results.push({ item, suite, ok: null, name, ev }); log(`NOTE [${item}/${suite}] ${name} :: ${ev}`); };
 
-const readJobs = async () => existsSync(jobsFile) ? JSON.parse(await readFile(jobsFile, 'utf8')).jobs : [];
-const readHistory = async () => existsSync(historyFile) ? JSON.parse(await readFile(historyFile, 'utf8')).entries : [];
-// Windows can refuse to rename over a file that another process (the plugin) has open, unlike POSIX, so a refused
-// rename must be tried again.
-const replace = async (path, text) => {
-  await writeFile(path + '.tmp', text);
-  for (const until = Date.now() + 10000; ; await sleep(100)) {
-    try { return await rename(path + '.tmp', path); } catch (e) { if (!isWin || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code) || Date.now() > until) throw e; }
-  }
-};
-const writeJobs = async (jobs) => { await mkdir(data, { recursive: true }); await replace(jobsFile, JSON.stringify({ version: 1, jobs }, null, 2)); };
-const jobOf = async (id) => (await readJobs()).find((j) => j.agentId === id);
-const editJob = async (id, patch) => writeJobs((await readJobs()).map((j) => j.agentId === id ? { ...j, ...patch } : j));
-const setUsage = (v) => replace(usageFile, JSON.stringify(v));
-const modelState = {};
-const setModel = (api, v) => { modelState[api] = v; return replace(modelCtl, JSON.stringify(modelState)); };
-const allRequests = () => readFileSync(modelLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-const API = { claude: 'claude', codex: 'codex', antigravity: 'agy', opencode: 'opencode' };
-const writeSettings = async (id, version, values) => { await mkdir(settingsDir, { recursive: true }); await writeFile(join(settingsDir, id + '.json'), JSON.stringify({ version, values })); };
-
-const nodeBin = process.execPath;
-const sys = process.env.SystemRoot;
-const extraPath = (args.path ?? '').split(delimiter).filter(Boolean);
-const baseEnv = isWin ? {
-  SystemRoot: sys, windir: sys, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT, SystemDrive: process.env.SystemDrive,
-  TEMP: process.env.TEMP, TMP: process.env.TMP, USERPROFILE: profile, APPDATA: join(profile, 'AppData', 'Roaming'), LOCALAPPDATA: join(profile, 'AppData', 'Local'),
-  USERNAME: process.env.USERNAME, COMPUTERNAME: process.env.COMPUTERNAME,
-  PATH: [dirname(nodeBin), ...extraPath, `${sys}\\System32`, sys, `${sys}\\System32\\WindowsPowerShell\\v1.0`].join(';'),
-} : { HOME: join(root, 'home'), PATH: [dirname(nodeBin), ...extraPath, '/usr/local/bin', '/usr/bin', '/bin'].join(':') };
-if (!isWin) await mkdir(baseEnv.HOME, { recursive: true });
-let paseoBin = join(cliDir, 'bin', 'paseo');
-// `execFile` must not be replaced by its synchronous form: the Paseo client keeps its session by sending a heartbeat
-// from this event loop, and the daemon closes a socket that sends nothing for 45 s. A CLI call under load can take
-// longer than that.
-const run = promisify(execFile);
-const paseo = async (...a) => (await run(nodeBin, [paseoBin, ...a, '--home', home], { encoding: 'utf8', env: { ...baseEnv, PASEO_HOME: home }, timeout: 240000, windowsHide: true })).stdout;
-
-const proxyEnv = { HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`, HTTP_PROXY: `http://127.0.0.1:${proxyPort}`, NO_PROXY: '127.0.0.1,localhost', https_proxy: `http://127.0.0.1:${proxyPort}`, http_proxy: `http://127.0.0.1:${proxyPort}`, no_proxy: '127.0.0.1,localhost' };
-const modelUrl = `http://127.0.0.1:${modelPort}`;
-const claudeEnv = (dir) => ({ CLAUDE_CODE_OAUTH_TOKEN: 'e2e-fixture-only', ANTHROPIC_BASE_URL: modelUrl, CLAUDE_CONFIG_DIR: join(root, dir),
-  ...(args.overload ? { CLAUDE_CODE_MAX_RETRIES: '0' } : {}), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1', DISABLE_AUTOUPDATER: '1', DISABLE_ERROR_REPORTING: '1', ...proxyEnv });
-const codexHome = join(root, 'codex-home'), agyHome = join(root, 'agy-home');
-const providers = {};
-const withCmd = (bin) => bin ? { command: [bin] } : {};
-// Paseo 0.17 runs Antigravity as an ACP server and requires the subcommand in a command override.
-const agyCmd = (bin) => {
-  const [major, minor] = paseoVersion.split('.').map(Number);
-  return !bin ? {} : major > 0 || minor >= 17 ? { command: [bin, 'acp', '--disable-telemetry'] } : { command: [bin] };
-};
-if (suites.includes('claude')) {
-  providers.claude = { ...withCmd(args.claude), env: claudeEnv('claude-cfg') };
-  providers['claude-sub'] = { extends: 'claude', label: 'Claude Sub', ...withCmd(args.claude), env: claudeEnv('claude-sub-cfg') };
-  if (UI) providers['claude-manual'] = { extends: 'claude', label: 'Claude Manual', env: { ANTHROPIC_BASE_URL: '' } };
-}
-if (suites.includes('codex')) {
-  await mkdir(codexHome, { recursive: true });
-  await writeFile(join(codexHome, 'config.toml'), `model = "gpt-fake"\nmodel_provider = "fake"\n[model_providers.fake]\nname = "fake"\nbase_url = "${modelUrl}/v1"\nenv_key = "FAKE_KEY"\nwire_api = "responses"\n`);
-  providers.codex = { ...withCmd(args.codex), env: { CODEX_HOME: codexHome, FAKE_KEY: 'e2e-fixture-only', ...proxyEnv } };
-}
-if (suites.includes('antigravity')) {
-  await mkdir(join(agyHome, '.gemini', 'antigravity-cli'), { recursive: true });
-  await writeFile(join(agyHome, '.gemini', 'antigravity-cli', 'settings.json'), '{"modelProvider":"gemini"}');
-  providers.antigravity = { ...agyCmd(args.agy), env: { HOME: agyHome, USERPROFILE: agyHome, GEMINI_API_KEY: 'e2e-fixture-only', GOOGLE_GEMINI_BASE_URL: modelUrl, ...proxyEnv } };
-}
-if (suites.includes('opencode')) {
-  // OpenCode keeps config/data/state/cache under XDG homes; its opencode-go provider points at the
-  // fake chat-completions API, so the real CLI reports a real free-limit error.
-  const ocHome = join(root, 'opencode-home');
-  for (const dir of ['config/opencode', 'data', 'state', 'cache']) await mkdir(join(ocHome, dir), { recursive: true });
-  await writeFile(join(ocHome, 'config', 'opencode', 'opencode.json'), JSON.stringify({
-    model: args.model ?? 'opencode-go/deepseek-v4.1-flash',
-    provider: { 'opencode-go': { options: { baseURL: modelUrl, apiKey: 'e2e-fixture-only' } } },
-  }, null, 2));
-  providers.opencode = { ...withCmd(args.opencode), env: { HOME: ocHome, XDG_CONFIG_HOME: join(ocHome, 'config'), XDG_DATA_HOME: join(ocHome, 'data'),
-    XDG_STATE_HOME: join(ocHome, 'state'), XDG_CACHE_HOME: join(ocHome, 'cache'), OPENCODE_DISABLE_AUTOUPDATE: '1', ...proxyEnv } };
-}
-const cfg = { version: 1, daemon: { listen: target, relay: { enabled: false }, mcp: { enabled: false } }, pluginsEnabled: true,
-  features: { webUi: { enabled: UI }, dictation: { enabled: false }, voiceMode: { enabled: false } },
-  agents: { providers, resumeOnStartup: false, resumePrompt: RECOVERY_MARK } };
-await writeFile(join(home, 'config.json'), JSON.stringify(cfg, null, 2));
-
-let ui;
-const resources = runResources({
-  launchHelper: (script, a) => spawn(nodeBin, [join(here, script), ...a], { stdio: 'ignore', windowsHide: true, detached: !isWin }),
-  launchDaemon: () => {
-    const fd = openSync(daemonLog, 'a');
-    try {
-      return spawn(nodeBin, ['--no-maglev', paseoBin, 'daemon', 'run', '--home', home], {
-        env: { ...baseEnv, PASEO_HOME: home, PASEO_LISTEN: target, PASEO_RELAY_ENABLED: 'false', PASEO_WEB_UI_ENABLED: UI ? 'true' : 'false' },
-        stdio: ['ignore', fd, fd], detached: !isWin, windowsHide: true });
-    } finally { closeSync(fd); }
-  },
-  connect: (daemon) => waitFor(async () => {
-    if (daemon.exitCode !== null || daemon.signalCode !== null) throw new Error('daemon exited; see ' + daemonLog);
-    const c = new DaemonClient({ url: `ws://${target}/ws`, clientId: 'uar-e2e', clientType: 'cli', appVersion: paseoVersion,
-      localCredential: () => readLocalCredentialForTarget(home, target) ?? undefined,
-      webSocketFactory: (url, options) => new WebSocket(url, options?.protocols, { headers: options?.headers }),
-      reconnect: { enabled: false }, connectTimeoutMs: 1000 });
-    try { await c.connect(); return c; } catch { await c.close().catch(() => {}); return null; }
-  }, 'daemon connection', 240000),
-  requestStop: () => paseo('daemon', 'stop'),
-  workerPid: async () => JSON.parse(await paseo('status', '--json')).pid ?? null,
-});
-
-const rpc = async (method, input = {}) => resources.client.invokePluginRpc(PLUGIN, method, input);
-const newContinues = continueEvidence({ requests: allRequests, apis: API, defaultMark: DEFAULT_MARK, waitFor, sleep, handOver: () => rpc('auto-resume.list') });
-const pluginInfo = async () => { const j = JSON.parse(await paseo('plugin', 'ls', PLUGIN, '--json')); return Array.isArray(j) ? j.find((p) => p.id === PLUGIN) ?? j[0] : j; };
-const pluginDir = async () => { const i = await pluginInfo(); return i.path ?? i.directory ?? i.dir; };
-const pluginRevision = async () => { const i = await pluginInfo(); return i.installation?.currentRevision ?? i.commit ?? i.revision ?? ''; };
-const patchInstalled = async () => {
-  const entry = join(await pluginDir(), 'index.server.ts');
-  await writeFile(entry, patchEntry(await readFile(entry, 'utf8'), usageFile));
-  await resources.client.reloadPlugin(PLUGIN);
-  await waitFor(async () => (await rpc('auto-resume.list').catch(() => null))?.jobs, 'plugin answering after reload', 90000);
-};
-const pluginLogLines = async () => (await readFile(daemonLog, 'utf8').catch(() => '')).split(/\r?\n/).filter((l) => l.includes('[usage-auto-resume]'));
+const resources = runResources(host);
+const session = pluginSession({ resources, paseo, sandbox, defaultMark: DEFAULT_MARK, openCodeModel: args.model });
+const { rpc, jobsFile, historyFile, readJobs, readHistory, writeJobs, jobOf, editJob, setUsage, setModel, allRequests, writeSettings, setResumeBackground, newContinues,
+  pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors, mkAgent, timelineText, agentStatus, agentCount, probeFor, hit } = session;
+const scenario = scenarios(session);
 // A release that predates a provider cannot discover it, so item 1 expects only the suites that release supports; item
 // 2 checks the version under test.
 const installedSources = async () => {
@@ -196,149 +59,14 @@ const installedSources = async () => {
   const list = /USAGE_SOURCES[^=]*=\s*\[([^\]]*)\]/.exec(source)?.[1] ?? '';
   return [...list.matchAll(/"([a-z]+)"/g)].map((match) => match[1]);
 };
+const noted = (item, suite, { note: text, evidence }) => { if (text) note(item, suite, 'row after the continue', text); return evidence; };
 
-let workspace;
-const mkAgent = async (title, provider = 'claude') => resources.client.createAgent({ provider, cwd: work, workspaceId: workspace.id, title });
-const timelineText = async (id) => {
-  try {
-    const t = await resources.client.fetchAgentTimeline(id, { direction: 'tail', limit: 30 });
-    const items = t.entries ?? t.items ?? t.timeline ?? [];
-    return items.map((e) => { const i = e.item ?? e; return `${i.type}:${String(i.text ?? i.message ?? i.content ?? '').slice(0, 400)}`; });
-  } catch (e) { return ['timeline unreadable: ' + e.message]; }
-};
-const LIMIT_NOTICE = /\b429\b|RESOURCE_EXHAUSTED|usage limit/i;
-const isErrorNotice = (line) => {
-  const [type, ...rest] = line.split(':');
-  const text = rest.join(':').trim();
-  return (type === 'error' || (type === 'assistant_message' && /^(?:\[System Error\]|⚠)/.test(text))) && LIMIT_NOTICE.test(text);
-};
-const afterContinue = async (id, continuedId, waitMs) => {
-  const sinceContinue = async () => {
-    const tail = await timelineText(id);
-    const mark = tail.findLastIndex((line) => line.startsWith('user_message:') && line.includes(DEFAULT_MARK));
-    const answers = mark < 0 ? [] : tail.slice(mark + 1).filter((line) => line.startsWith('assistant_message:') || line.startsWith('error:'));
-    const unknown = tail[0]?.startsWith('timeline unreadable') ? 'timeline unreadable' : mark < 0 ? "continue not in the timeline's tail" : null;
-    return { tail, answers, unknown };
-  };
-  const outcome = (wait) => wait.then(() => null, (e) => String(e?.message ?? e).startsWith('Timeout:') ? 'timed out' : `read failed: ${String(e?.message ?? e).slice(0, 120)}`);
-  const endedFailure = await outcome(waitFor(async () => (await sinceContinue()).answers.length > 0 && ['idle', 'error', 'closed'].includes(await agentStatus(id)),
-    'continue turn ended', waitMs, 1000));
-  const delivered = (row) => row?.id === continuedId && ['sent', 'sending'].includes(row.state);
-  const handledFailure = await outcome(waitFor(async () => !delivered(await jobOf(id)), 'turn end handled by the plugin', waitMs, 1000));
-  const ended = !endedFailure, handled = !handledFailure;
-  const { tail, answers, unknown } = await sinceContinue();
-  const notice = unknown ? null : answers.some(isErrorNotice);
-  const row = (await jobOf(id)) ?? null;
-  const rowText = !row ? 'cleared' : `${row.id === continuedId ? 'the continued reservation' : 'a new reservation'} left (${row.state}, due ${row.dueAt})`;
-  const text = `turn ended ${ended ? 'yes' : `NO (${endedFailure})`}; turn end handled ${handled ? 'yes' : `NO (${handledFailure})`}; `
-    + `new limit notice ${notice === null ? `unknown (${unknown})` : notice ? 'YES' : 'no'}; row ${rowText}`;
-  return { ended, handled, notice, row, continuedId, tail, text };
-};
-const judgeContinue = (item, S, after) => {
-  assert.ok(after.ended && after.handled, after.text);
-  if (!after.row) {
-    assert.equal(after.notice, false, after.text);
-    return;
-  }
-  assert.ok(S === 'antigravity' && after.notice === true && after.row.state === 'pending' && after.row.id !== after.continuedId, after.text);
-  note(item, S, 'row after the continue', `${after.text}; timeline ${JSON.stringify(after.tail.slice(-3))}`);
-};
-const agentStatus = async (id) => { try { const r = await resources.client.fetchAgent(id); return r?.agent?.status ?? r?.status ?? JSON.stringify(r).slice(0, 80); } catch (e) { return 'err ' + e.message; } };
-const agentCount = async () => { try { const r = await resources.client.fetchAgents(); return (r.entries ?? r.agents ?? []).length; } catch { return -1; } };
-const outcomeCount = async (agentId) => (await pluginLogLines()).filter((l) => l.includes('e2e-outcome') && l.includes(agentId)).length;
-
-// The mode must stay until this turn has ended, so that the turn's own request gets the limit. Only a row that did not
-// exist before the send may count, because an earlier rescan may have made another one.
-const hit = async (a, suite, state = { mode: 'limit' }, timeout = 240000) => {
-  await setModel(API[suite], state);
-  const t0 = Date.now();
-  const turnsBefore = await outcomeCount(a.id);
-  const rowsBefore = new Set((await readJobs()).map((job) => job.id));
-  try {
-    await resources.client.sendAgentMessage(a.id, 'Work on the task.');
-    await waitFor(async () => (await outcomeCount(a.id)) > turnsBefore, `turn end for ${a.title}`, timeout, 500);
-    const job = await waitFor(async () => {
-      const j = await jobOf(a.id);
-      return j?.state === 'pending' && !rowsBefore.has(j.id) ? j : null;
-    }, `reservation for ${a.title}`, timeout, 1000);
-    job._latencyMs = Date.now() - t0;
-    return job;
-  } finally {
-    await setModel(API[suite], { mode: 'text' });
-  }
-};
-
-const sinceLog = (from) => readFileSync(daemonLog, 'utf8').split(/\r?\n/).slice(from);
-const limitWith = (suite, sec) => suite === 'antigravity' ? { mode: 'limit', resetText: `${sec / 3600}h` } : { mode: 'limit', resetInSec: sec };
-
-const checkProviderOff = (S, provider, title) => step(9, S, 'turning the provider off cancels its pending reservations (settings file edit)', async () => {
-  const f = await mkAgent(title, provider);
-  await hit(f, S);
-  await writeSettings('providers', 2, { disabledProviders: [provider] });
-  let how = 'immediately (settings change picked up)';
-  const immediate = await waitFor(async () => (await readHistory()).some((h) => h.agentId === f.id && h.reason === 'provider_off'), 'provider_off now', 25000, 1000).catch(() => null);
-  if (!immediate) {
-    how = 'not pushed on a file edit (Paseo only notifies subscribers for writes through its settings API); cancelled by the due-time check instead';
-    await editJob(f.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
-    await waitFor(async () => (await readHistory()).some((h) => h.agentId === f.id && h.reason === 'provider_off'), 'provider_off at due time', 200000, 1000);
-  }
-  await writeSettings('providers', 2, { disabledProviders: [] });
-  assert.equal(await jobOf(f.id), undefined);
-  return `${provider}: history canceled/provider_off, job gone, nothing sent: ${how}`;
-});
-const checkStartupScan = (S, provider, title) => step(11, S, 'startup scan: agent stopped at a limit while the plugin was disabled gets a reservation after enabling', async () => {
-  const h = await mkAgent(title, provider);
-  await resources.client.disablePlugin(PLUGIN);
-  try {
-    assert.match(await paseo('plugin', 'ls', PLUGIN), /usage-auto-resume\s+\S+\s+no/, 'plugin not disabled');
-    await setModel(API[S], limitWith(S, 4 * 3600));
-    await resources.client.sendAgentMessage(h.id, 'Work on the task.');
-    await waitFor(async () => (await agentStatus(h.id)) !== 'running' && (await timelineText(h.id)).some((l) => /limit|quota|429/i.test(l)), 'agent stopped at the limit', 240000, 1000);
-    await sleep(3000);
-    assert.equal(await jobOf(h.id), undefined, 'reservation made while plugin disabled');
-  } finally {
-    // `enablePlugin` must run even when a step in the `try` fails: the plugin would otherwise stay disabled for the
-    // items after this one.
-    await setModel(API[S], { mode: 'text' });
-    await resources.client.enablePlugin(PLUGIN);
-  }
-  // A connected app polls the plugin's list RPC, which hands the plugin the Paseo API the scan needs.
-  const job = await waitFor(async () => { await rpc('auto-resume.list').catch(() => {}); const j = await jobOf(h.id); return j?.state === 'pending' ? j : null; }, 'scan reservation', 240000, 3000);
-  return `no job while disabled; after enable the scan created one: due ${job.dueAt} (resetAt ${job.resetAt})`;
-});
-
-const checkClosedAgent = (S, provider, title) => step(16, S, 'a reservation whose agent a daemon restart closed is continued at its due time', async () => {
-  const k = await mkAgent(title, provider);
-  await hit(k, S, limitWith(S, 4 * 3600));
-  // Stands in for Paseo 0.14's one-hour idle close, which a run cannot wait for.
-  await resources.stop();
-  await resources.start();
-  // On Paseo 0.18 and earlier, reading this agent's timeline would load the closed agent again, so only its status may
-  // be read.
-  const status = await agentStatus(k.id);
-  assert.equal(status, 'closed', 'agent status after the restart');
-  const fresh = newContinues(S);
-  await editJob(k.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
-  await fresh.one({ afterRestart: true });
-  const outcomes = (await readHistory()).filter((h) => h.agentId === k.id).map((h) => `${h.outcome}${h.reason ? '/' + h.reason : ''}`);
-  assert.deepEqual(outcomes, ['continued'], 'history');
-  assert.ok((await timelineText(k.id)).join('\n').includes(DEFAULT_MARK), 'continue not in the same agent timeline');
-  return `status ${status} after the restart; 1 continue reached the model in the same agent's timeline, history continued`;
-});
-
-// Through Paseo's settings API: a file edit does not notify subscribers, and the background switch's sweep and rescan
-// hang off that notification.
-const providerSettings = async () => rpc('settings.providers.read');
-const setResumeBackground = async (resumeBackground) => {
-  const current = await providerSettings();
-  assert.equal(current.status, 'ready', JSON.stringify(current));
-  const saved = await rpc('settings.providers.write', { revision: current.revision, values: { ...current.values, resumeBackground } });
-  assert.equal(saved.status, 'saved', JSON.stringify(saved));
-  return saved.values;
-};
+const checkProviderOff = (S, provider, title) => step(9, S, 'turning the provider off cancels its pending reservations (settings file edit)', () => scenario.providerOff(S, provider, title));
+const checkStartupScan = (S, provider, title) => step(11, S, 'startup scan: agent stopped at a limit while the plugin was disabled gets a reservation after enabling', () => scenario.startupScan(S, provider, title));
+const checkClosedAgent = (S, provider, title) => step(16, S, 'a reservation whose agent a daemon restart closed is continued at its due time', () => scenario.closedAgent(S, provider, title));
 
 // The daemon stores one JSON record per agent; a restart reads these fields.
-const agentRecordFile = (id) => join(home, 'agents', work.replace(/^\//, '').replace(/\//g, '-'), id + '.json');
+const agentRecordFile = (id) => join(home, 'agents', sandbox.work.replace(/^\//, '').replace(/\//g, '-'), id + '.json');
 const agentRecord = async (id) => JSON.parse(await readFile(agentRecordFile(id), 'utf8'));
 const writeDaemonConfig = async (patch) => {
   const file = join(home, 'config.json');
@@ -347,8 +75,6 @@ const writeDaemonConfig = async (patch) => {
   await writeFile(file, JSON.stringify(current, null, 2));
 };
 const recoveryPrompts = (provider) => allRequests().filter((r) => r.api === API[provider] && r.last.includes(RECOVERY_MARK)).length;
-
-const probeFor = async (id) => (await pluginLogLines()).filter((l) => l.includes('e2e-probe') && l.includes(id)).map((l) => l.replace(/^.*e2e-probe /, '').replace(/".*$/, '').trim());
 
 const stopAtLimit = async (agent, suite, state) => {
   await setModel(API[suite], state);
@@ -360,12 +86,14 @@ const stopAtLimit = async (agent, suite, state) => {
 
 await resources.use(async () => {
 try {
-  resources.helper('fake-models.mjs', [String(modelPort), modelCtl, modelLog]);
-  resources.helper('blackhole-proxy.mjs', [String(proxyPort), proxyLog]);
-  await sleep(1500);
+  const { modelUrl, proxyUrl } = await startLocalServices(resources, sandbox.files);
+  const providers = await providerConfig({ root, suites, binaries: { claude: args.claude, codex: args.codex, antigravity: args.agy, opencode: args.opencode },
+    paseoVersion: host.version, modelUrl, proxyUrl, openCodeModel: args.model, claudeExtra: args.overload ? { CLAUDE_CODE_MAX_RETRIES: '0' } : {} });
+  if (UI && providers.claude) providers['claude-manual'] = { extends: 'claude', label: 'Claude Manual', env: { ANTHROPIC_BASE_URL: '' } };
+  await writeDaemonHome(home, { providers, webUi: UI, recoveryMark: RECOVERY_MARK });
   await resources.start();
-  log(`daemon up (Paseo ${paseoVersion}) at ${target}; suites=${suites}; ui=${UI}; min=${MIN}`);
-  workspace = (await resources.client.createWorkspace({ source: { kind: 'directory', path: work }, title: 'UAR E2E' })).workspace;
+  log(`daemon up (Paseo ${host.version}) at ${host.target}; suites=${suites}; ui=${UI}; min=${MIN}`);
+  await session.openWorkspace('UAR E2E');
 
   if (args.overload) {
     const source = join(root, 'source');
@@ -373,7 +101,7 @@ try {
     await resources.client.installPluginSource({ source });
     await patchInstalled();
     const { runOverload } = await import('./overload.mjs');
-    await runOverload({ suites, step, client: () => resources.client, rpc, mkAgent, setModel, jobOf, readHistory, waitFor, sleep, API, out, paseoVersion, daemonLog, binaries: { claude: args.claude, codex: args.codex, antigravity: args.agy }, run, baseEnv });
+    await runOverload({ suites, step, client: () => resources.client, rpc, mkAgent, setModel, jobOf, readHistory, waitFor, sleep, API, out, paseoVersion: host.version, daemonLog, binaries: { claude: args.claude, codex: args.codex, antigravity: args.agy }, run, baseEnv });
   } else {
   await step(1, 'claude', `install ${OLD_REF} through paseo plugin install (git source + ref)`, async () => {
     await paseo('plugin', 'install', GIT_SOURCE, '--ref', OLD_REF, '--json');
@@ -387,10 +115,7 @@ try {
     const supported = await installedSources();
     assert.ok(supported.length, 'could not read the installed provider list');
     const expected = suites.filter((s) => supported.includes(s));
-    const provs = await waitFor(async () => {
-      const ids = (await rpc('auto-resume.providers').catch(() => ({ providers: [] }))).providers.map((p) => p.id);
-      return expected.every((s) => ids.includes(s)) ? ids : null;
-    }, `providers ${expected.join(',')} discovered`, 90000, 3000);
+    const provs = await discovered(expected, `providers ${expected.join(',')} discovered`, 90000);
     const plog = await paseo('plugin', 'logs', PLUGIN);
     assert.doesNotMatch(plog, /error|failed/i, plog.slice(0, 300));
     return `status running, revision ${rev}, ${OLD_REF} supports ${supported.join(',')}, providers ${provs.join(',')}, plugin logs clean`;
@@ -406,8 +131,8 @@ try {
     legacyJob = await waitFor(async () => { const j = await jobOf(legacyAgent.id); return j?.state === 'pending' ? j : null; }, `${OLD_REF} reservation`, 90000, 1000).catch(() => null);
     await setModel('claude', { mode: 'text' });
     await sleep(3000);
-    const probe = (await pluginLogLines()).filter((l) => l.includes('e2e-probe') && l.includes(legacyAgent.id)).map((l) => l.replace(/^.*e2e-probe /, '').replace(/".*$/, '').trim());
-    note(2, 'claude', `${OLD_REF} baseline on Paseo ${paseoVersion}`, `real CLI limit hit -> reservation by ${OLD_REF}: ${legacyJob ? 'YES (due ' + legacyJob.dueAt + ')' : 'NO'}; turn_end probe: ${probe.join(' | ') || 'none'}; agent status ${await agentStatus(legacyAgent.id)}`);
+    const probe = await probeFor(legacyAgent.id);
+    note(2, 'claude', `${OLD_REF} baseline on Paseo ${host.version}`, `real CLI limit hit -> reservation by ${OLD_REF}: ${legacyJob ? 'YES (due ' + legacyJob.dueAt + ')' : 'NO'}; turn_end probe: ${probe.join(' | ') || 'none'}; agent status ${await agentStatus(legacyAgent.id)}`);
   }
 
   let seeded = false;
@@ -433,10 +158,7 @@ try {
       const rev = await pluginRevision();
       assert.ok(rev && rev !== oldRevision, 'revision ' + rev);
       await patchInstalled();
-      const updatedProviders = await waitFor(async () => {
-        const ids = (await rpc('auto-resume.providers').catch(() => ({ providers: [] }))).providers.map((p) => p.id);
-        return suites.every((s) => ids.includes(s)) ? ids : null;
-      }, `providers ${suites.join(',')} after the update`, 120000, 3000);
+      const updatedProviders = await discovered(suites, `providers ${suites.join(',')} after the update`, 120000);
       const jobAfter = await jobOf(legacyAgent.id);
       assert.deepEqual(jobAfter, jobBefore, 'job changed by the update');
       assert.ok((await rpc('auto-resume.list')).jobs.some((j) => j.agentId === legacyAgent.id), 'PR lists the reservation');
@@ -450,10 +172,7 @@ try {
       const upd = await paseo('plugin', 'update', PLUGIN, '--ref', NEW_REF, '--yes');
       assert.match(upd, /updated/, upd);
       await patchInstalled();
-      const ids = await waitFor(async () => {
-        const found = (await rpc('auto-resume.providers').catch(() => ({ providers: [] }))).providers.map((p) => p.id);
-        return suites.every((s) => found.includes(s)) ? found : null;
-      }, `providers ${suites.join(',')} after the update`, 120000, 3000);
+      const ids = await discovered(suites, `providers ${suites.join(',')} after the update`, 120000);
       return `updated to ${NEW_REF}; providers ${ids.join(',')}`;
     });
   }
@@ -479,11 +198,11 @@ try {
         const probes = await probeFor(a.id);
         assert.ok(probes.length, 'no probe line');
         const tl = probes.map((p) => (p.match(/timeline\.length=(\S+)/) ?? [])[1]);
-        if (paseoVersion.startsWith('0.13')) assert.ok(tl.every((x) => x === '0'), 'timeline.length ' + tl);
-        return `event timeline.length=${tl.join(',')} on Paseo ${paseoVersion}; ${probes.join(' | ')}`;
+        if (host.version.startsWith('0.13')) assert.ok(tl.every((x) => x === '0'), 'timeline.length ' + tl);
+        return `event timeline.length=${tl.join(',')} on Paseo ${host.version}; ${probes.join(' | ')}`;
       });
       if (args.hold) {
-        await writeFile(join(root, 'hold.json'), JSON.stringify({ origin, agentId: a.id, title: a.title, job: jobA, workspace: workspace.id }));
+        await writeFile(join(root, 'hold.json'), JSON.stringify({ origin: `http://${host.target}`, agentId: a.id, title: a.title, job: jobA, workspace: session.workspace.id }));
         log('HOLD: daemon kept; touch ' + join(root, 'release') + ' to continue');
         await waitFor(() => existsSync(join(root, 'release')), 'release', 3 * 3600000, 2000);
       }
@@ -582,56 +301,30 @@ try {
         assert.equal(await jobOf(g.id), undefined);
         return 'history ' + (await readHistory()).filter((h) => h.agentId === g.id).map((h) => `${h.outcome}/${h.reason}`).join(',');
       });
-      if (UI) { const m = await import(pathToFileURL(join(here, 'ui-steps.mjs'))); await m.uiPhase({ modelUrl, step, note, rpc, mkAgent, hit, setUsage, jobOf, editJob, readJobs, readHistory, newContinues, writeSettings, waitFor, sleep, origin, out, home }); }
+      if (UI) { const m = await import(pathToFileURL(join(here, 'ui-steps.mjs'))); await m.uiPhase({ modelUrl, step, note, rpc, mkAgent, hit, setUsage, jobOf, editJob, readJobs, readHistory, newContinues, writeSettings, waitFor, sleep, origin: `http://${host.target}`, out, home }); }
       await checkStartupScan(S, 'claude', 'Missed while disabled');
       await checkClosedAgent(S, 'claude', 'Closed by a restart');
     }
   }
 
   // OpenCode has no reset in its limit message; items 19a-19c cover it.
-  const resetSec = 7200;
   const limited = [];
   for (const S of suites.filter((s) => s !== 'claude' && s !== 'opencode')) {
     const a = await mkAgent(`${S} limit`, S);
     let job;
     await step(3, S, `real ${S} CLI limit -> reservation at stated reset + 2 min`, async () => {
-      job = await hit(a, S, limitWith(S, resetSec));
-      const lim = allRequests().filter((r) => r.api === API[S] && r.mode === 'limit').at(-1);
-      const expected = Date.parse(lim.t) + resetSec * 1000;
-      const text = (await timelineText(a.id)).filter((l) => /limit|quota|429/i.test(l)).join(' | ');
-      assert.ok(Math.abs(Date.parse(job.resetAt) - expected) < 5 * 60000, `resetAt ${job.resetAt} vs ~${iso(expected)}`);
-      assert.equal(Date.parse(job.dueAt) - Date.parse(job.resetAt), 120000);
-      return `notice [${text.slice(0, 160)}]; resetAt ${job.resetAt}, dueAt ${job.dueAt}; probe ${(await probeFor(a.id)).join(' | ')}; status ${await agentStatus(a.id)}`;
+      const reserved = await scenario.limitReserved(S, a);
+      job = reserved.job;
+      return reserved.evidence;
     });
     if (!job) continue;
     const tickAgent = await mkAgent(`${S} tick`, S);
-    const tickJob = args['upgrade-cli'] ? await hit(tickAgent, S, limitWith(S, resetSec)) : null;
+    const tickJob = args['upgrade-cli'] ? await hit(tickAgent, S, limitWith(S, 7200)) : null;
     limited.push({ S, manual: { agent: a, job }, tick: { agent: tickAgent, job: tickJob } });
   }
   if (args['upgrade-cli'] && limited.length) {
-    const upgraded = await step('upgrade', 'plugin', 'saved reservations survive restarting the daemon on the newer Paseo', async () => {
-      const from = paseoVersion;
-      await resources.stop();
-      paseoBin = join(args['upgrade-cli'], 'bin', 'paseo');
-      paseoVersion = JSON.parse(readFileSync(join(args['upgrade-cli'], 'package.json'), 'utf8')).version;
-      const current = JSON.parse(await readFile(join(home, 'config.json'), 'utf8'));
-      if (current.agents?.providers?.antigravity) Object.assign(current.agents.providers.antigravity, agyCmd(args.agy));
-      await writeFile(join(home, 'config.json'), JSON.stringify(current, null, 2));
-      await resources.start();
-      const listed = (await rpc('auto-resume.list')).jobs;
-      const runtime = [];
-      for (const { manual, tick } of limited) {
-        for (const { agent, job } of [manual, tick]) {
-          assert.equal(listed.find((j) => j.agentId === agent.id)?.id, job.id, `${agent.title} kept its reservation`);
-          // Opening a conversation, as the app does, loads the agent on the newer Paseo, which may
-          // report its model differently from the one the reservation saved.
-          await resources.client.fetchAgentTimeline(agent.id, { direction: 'tail', limit: 30 });
-        }
-        const info = (await resources.client.fetchAgent(manual.agent.id))?.agent?.runtimeInfo;
-        runtime.push(`${manual.job.model ?? 'none'} -> ${info?.model ?? 'none'}${info?.thinkingOptionId ? ' + ' + info.thinkingOptionId : ''}`);
-      }
-      return `Paseo ${from} -> ${paseoVersion}; ${limited.length * 2} reservations listed with the same IDs; conversations opened, saved -> runtime model: ${runtime.join(', ')}`;
-    });
+    const upgraded = await step('upgrade', 'plugin', 'saved reservations survive restarting the daemon on the newer Paseo',
+      () => scenario.upgrade(host, home, limited, args['upgrade-cli'], args.agy));
     // Items 6 and 7 must not run after a failed upgrade: they would test whatever daemon is left and prove nothing
     // about the upgrade.
     if (!upgraded) {
@@ -640,32 +333,8 @@ try {
     }
   }
   for (const { S, manual: { agent: a, job }, tick: { agent: b, job: tickJob } } of limited) {
-    await step(6, S, 'Resume now sends exactly one continue (manual)', async () => {
-      const fresh = newContinues(S);
-      if (S === 'codex') {
-        await setUsage({ usage: 'limited', until: iso(Date.now() + 40 * 60000) });
-        const r1 = await rpc('auto-resume.resume-now', { agentId: a.id, id: job.id, dueAt: job.dueAt });
-        assert.equal(r1.result, 'used_up', JSON.stringify(r1));
-        await setUsage({});
-      }
-      const r = await rpc('auto-resume.resume-now', { agentId: a.id, id: job.id, dueAt: job.dueAt });
-      assert.deepEqual(r, { result: 'sent' });
-      await fresh.one();
-      const after = await afterContinue(a.id, job.id, S === 'antigravity' ? 45000 : 240000);
-      judgeContinue(6, S, after);
-      assert.equal((await readHistory()).find((e) => e.agentId === a.id && e.outcome === 'continued')?.trigger, 'manual');
-      return `${S === 'codex' ? 'used_up blocked first; ' : 'no usage check for antigravity; '}sent exactly 1 continue; ${after.text}; history trigger=manual`;
-    });
-    await step(7, S, 'tick sends exactly one continue to the same agent', async () => {
-      const continued = tickJob ?? await hit(b, S, limitWith(S, resetSec));
-      const n0 = await agentCount(), fresh = newContinues(S);
-      await editJob(b.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
-      await fresh.one();
-      const after = await afterContinue(b.id, continued.id, S === 'antigravity' ? 45000 : 240000);
-      judgeContinue(7, S, after);
-      assert.ok(after.tail.join('\n').includes(DEFAULT_MARK));
-      return `1 continue, agent count ${n0} -> ${await agentCount()}, continue in the same agent timeline; ${after.text}`;
-    });
+    await step(6, S, 'Resume now sends exactly one continue (manual)', async () => noted(6, S, await scenario.resumeNow(S, a, job)));
+    await step(7, S, 'tick sends exactly one continue to the same agent', async () => noted(7, S, await scenario.tick(S, b, tickJob ?? await hit(b, S, limitWith(S, 7200)))));
     if (!MIN) {
       await checkProviderOff(S, S, `${S} provider off`);
       await checkStartupScan(S, S, `${S} missed while disabled`);
@@ -674,7 +343,7 @@ try {
   }
 
   if (!MIN && suites.includes('claude') && wants(17)) {
-    const mkBg = async (title) => resources.client.createAgent({ provider: 'claude', cwd: work, workspaceId: workspace.id, title, background: true });
+    const mkBg = async (title) => mkAgent(title, 'claude', { background: true });
     const listed = async (id, options) => { const r = await resources.client.fetchAgents(options); return (r.entries ?? r.agents ?? []).some((a) => a.id === id); };
     const waitForRescan = async (agentId, idsBefore, resetInSec) => {
       const lim = allRequests().filter((r) => r.api === 'claude' && r.mode === 'limit').at(-1);
@@ -831,21 +500,11 @@ try {
   }
 
   if (!MIN && suites.includes('opencode') && wants(19)) {
-    const ocModel = args.model ?? 'opencode-go/deepseek-v4.1-flash';
-    const mkOpenCode = async (title) => resources.client.createAgent({ provider: 'opencode', cwd: work, workspaceId: workspace.id, title, model: ocModel });
+    const mkOpenCode = (title) => mkAgent(title, 'opencode');
     let ocA;
     await step(19, 'opencode', '19a real opencode CLI limit (fake API) -> reservation; record resetAt and its evidence', async () => {
       ocA = await mkOpenCode('OpenCode limit');
-      const t0 = Date.now();
-      const job = await hit(ocA, 'opencode', { mode: 'limit', resetInSec: 3600 });
-      await sleep(3000);
-      const lim = allRequests().filter((r) => r.api === 'opencode' && r.mode === 'limit').at(-1);
-      const expectedRetry = Date.parse(lim.t) + 15 * 60000;
-      const text = (await timelineText(ocA.id)).filter((l) => /limit|quota|429|free/i.test(l)).join(' | ');
-      assert.equal(job.resetAt, null, `resetAt ${job.resetAt} (the OpenCode free-limit message carries no reset)`);
-      assert.ok(Math.abs(Date.parse(job.dueAt) - expectedRetry) < 180000, `dueAt ${job.dueAt} vs the first 15-minute retry ~${iso(expectedRetry)}`);
-      assert.ok(text.includes('Free usage limit reached'), 'no free-limit notice in the timeline: ' + text);
-      return `notice [${text.slice(0, 200)}]; resetAt ${job.resetAt} (no reset in the message; evidence = the free-limit notice only), dueAt ${job.dueAt} (~+15 min retry, request ${lim.t}); reservation after ${Math.round((Date.now() - t0) / 1000)}s; probe ${(await probeFor(ocA.id)).join(' | ')}; status ${await agentStatus(ocA.id)}`;
+      return (await scenario.limitWithoutReset(ocA)).evidence;
     });
     await step(19, 'opencode', '19b the tick continues the OpenCode agent exactly once, in the same agent', async () => {
       assert.ok(ocA, '19a did not create the agent');
@@ -906,13 +565,7 @@ try {
   });
 
   await step(14, 'log', 'daemon log has no plugin errors apart from intended ones', async () => {
-    const lines = (await pluginLogLines()).filter((l) => !/e2e-(probe|outcome)/.test(l));
-    // The daemon records plugin output as JSON; read the message, not the envelope.
-    const messageOf = (line) => {
-      try { const record = JSON.parse(line); return String(record.output ?? record.msg ?? line); }
-      catch { const at = line.indexOf('[usage-auto-resume]'); return at === -1 ? line : line.slice(at); }
-    };
-    const bad = lines.map(messageOf).filter((text) => /(failed|could not|error|unreadable)/i.test(text)).map((text) => text.slice(0, 260));
+    const { lines, bad } = await pluginErrors();
     const all = (await readFile(daemonLog, 'utf8')).split(/\r?\n/).filter((l) => /"level":(50|60)/.test(l)).map((l) => { try { const j = JSON.parse(l); return `${j.module ?? ''}: ${String(j.msg ?? '').slice(0, 160)}`; } catch { return l.slice(0, 160); } });
     results.push({ item: 14, suite: 'log-detail', ok: null, name: 'plugin log lines / level>=50 lines', ev: JSON.stringify({ pluginLines: lines.length, bad, level50: all.slice(0, 20) }) });
     assert.equal(bad.length, 0, 'plugin error lines: ' + bad.join(' || '));
@@ -924,7 +577,7 @@ try {
   results.push({ item: 'fatal', suite: '-', ok: false, name: 'harness', ev: String(e?.stack ?? e).slice(0, 800) });
 }
   const reqs = existsSync(modelLog) ? allRequests() : [];
-  const summary = { label, paseoVersion, platform: process.platform, node: process.version, suites, eventLoopMaxMs: Math.round(loopDelay.max / 1e6), fakeRequestsTotal: reqs.length,
+  const summary = { label, paseoVersion: host.version, platform: process.platform, node: process.version, suites, eventLoopMaxMs: Math.round(loopDelay.max / 1e6), fakeRequestsTotal: reqs.length,
     fakeRequestsCounted: reqs.filter((r) => r.counted).length, byApi: Object.fromEntries(['claude', 'codex', 'agy', 'other'].map((k) => [k, reqs.filter((r) => r.api === k).length])),
     proxyBlockedConnects: readFileSync(proxyLog, 'utf8').split('\n').filter(Boolean).length,
     proxyHosts: [...new Set(readFileSync(proxyLog, 'utf8').split('\n').filter(Boolean))].slice(0, 12), results };

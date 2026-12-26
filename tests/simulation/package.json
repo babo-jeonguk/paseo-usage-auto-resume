@@ -1,0 +1,14 @@
+{
+  "name": "usage-auto-resume-simulation-tools",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@getpaseo/cli-0-16-0": "npm:@getpaseo/cli@0.16.0",
+    "@getpaseo/cli-0-17-6": "npm:@getpaseo/cli@0.17.6",
+    "@getpaseo/cli-0-18-2": "npm:@getpaseo/cli@0.18.2",
+    "@getpaseo/cli-0-19-3": "npm:@getpaseo/cli@0.19.3",
+    "@getpaseo/cli-0-20-3": "npm:@getpaseo/cli@0.20.3",
+    "@getpaseo/cli-0-21-6": "npm:@getpaseo/cli@0.21.6",
+    "@getpaseo/cli-0-22-1": "npm:@getpaseo/cli@0.22.1"
+  }
+}

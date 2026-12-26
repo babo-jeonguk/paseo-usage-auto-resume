@@ -1,6 +1,6 @@
 # End-to-end simulation
 
-Installs the plugin into a real, isolated Paseo daemon and drives its main features with the real Claude Code, Codex, Antigravity (`agy`) and OpenCode CLIs. Linux and Windows run the same scripts. Run it by hand before a release or after a Paseo upgrade; it is not part of `npm run check` or CI.
+Installs the plugin into a real, isolated Paseo daemon and drives its main features with the real Claude Code, Codex, Antigravity (`agy`) and OpenCode CLIs. Linux and Windows run the same scripts. Run it by hand before a release or after a Paseo upgrade; it is not part of `npm run check` or CI. The [isolated daemon simulation](../tests/simulation/README.md) shares its code and runs the core items for one Paseo version and provider without GitHub.
 
 ## What is real and what is fake
 
@@ -40,7 +40,7 @@ node e2e/e2e.mjs --label linux-0.16.0 --cli /tmp/paseo-0.16.0/node_modules/@getp
 | Flag | Meaning |
 |---|---|
 | `--cli` | Directory of the `@getpaseo/cli` package to run |
-| `--root` | Run directory; deleted first |
+| `--root` | Run directory. It is emptied first, so one that holds files must come from an earlier run |
 | `--suites` | Any of `claude,codex,antigravity,opencode` |
 | `--from`, `--to` | Release installed first and rolled back to (default `v1.2.2`), and the ref under test (default `main`) |
 | `--source` | Plugin git source (default `git:babo-jeonguk/paseo-usage-auto-resume`); `file://<checkout>` installs an unpushed local branch with `--to <SHA>` |
@@ -57,7 +57,7 @@ node e2e/e2e.mjs --label linux-0.16.0 --cli /tmp/paseo-0.16.0/node_modules/@getp
 
 On Windows, run `node.exe e2e\e2e.mjs …` with the same flags.
 
-Each run writes `results.json` (one row per checked item), `daemon.log` and `model.jsonl` (every fake request) to the results directory, then stops everything it started. If `results.json` cannot be written, the run fails, but it still tries to stop them; the two copies beside it are best effort. Interrupting a run from outside, as Ctrl-C does, may leave processes behind. `inspect-agent.mjs` prints an agent's latest timeline from a running daemon.
+Each run writes `results.json` (one row per checked item), `daemon.log` and `model.jsonl` (every fake request) to the results directory, then stops everything it started. If `results.json` cannot be written, the run fails, but it still tries to stop them; the two copies beside it are best effort. Ctrl-C also stops what the run started; a second one exits at once and may leave processes behind. `inspect-agent.mjs` prints an agent's latest timeline from a running daemon.
 
 ## Checked items
 
