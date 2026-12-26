@@ -170,7 +170,8 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
         : start(agentId, { kind: "opened", ...launched });
       if (!route) return void await saves;
       let readSaves: Promise<unknown> | undefined;
-      const reading = Promise.all([route, cli]).then(([route, cli]) => ({ route, cli }), () => null).then((read) => {
+      const reading = Promise.all([route, cli]).then(([route, cli]) => {
+        const read = { route, cli };
         readSaves = apply(agentId, session, refresh ? { kind: "refreshRead", provider, launch: launched.launch, read } : { kind: "openingRead", read });
       });
       session.reading = Promise.all([session.reading, reading]);
