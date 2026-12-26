@@ -35,10 +35,10 @@ test("a comment may not carry work history, but may name a color or another repo
 
 test("a comment may not be a line of symbols, but may hold an arrow, an ellipsis or a list", async () => {
   for (const code of [
-    "// ---- Lookup ----", "// --- Lookup: a short rule around a long title. ---", "// ==========", "//////////", "// - - - - -", "// ─────", "/* ********** */", "// Title -----",
+    "// ---- Lookup ----", "// --- Lookup", "// Lookup ---", "// ==========", "//////////", "// - - - - -", "// ─────", "/* ********** */", "// ──── Lookup", "// Lookup ────",
   ]) assert.deepEqual(await reported(`${code}\n`), ["no-separator-comment 1"], code);
   for (const code of [
-    "// request --> answer", "// It waits...", "// -1 means there is none.", "// --flag turns it off.", "// ../../a is read", "// **/*.md is read", "/**\n * Text.\n * - item\n */", "/***/",
+    "// request --> answer", "// It waits...", "// -1 means there is none.", "// The log replaces each credential with **** before printing it.", "// --flag turns it off.", "// ../../a is read", "// **/*.md is read", "/**\n * Text.\n * - item\n */", "/***/",
   ]) assert.deepEqual(await reported(`${code}\n`), [], code);
 });
 
@@ -55,6 +55,6 @@ test("a test title may not carry work history, but other calls may take numbers"
     'test("saves (#270)", () => {});', 'test.skip("saves (PR #12)", () => {});', "test(`saves ${name} (#270)`, () => {});",
     'describe("saving, review round 2", () => {});', 'it.each([1])("stores %s (#159)", () => {});',
   ]) assert.deepEqual(await reported(`${code}\n`), ["no-history-title 1"], code);
-  for (const code of ['test("paints #fff", () => {});', 'test("works around nodejs/node#31110", () => {});', 'await save("#270");', '/#\\d+/.test("#270");'])
+  for (const code of ['test("paints #fff", () => {});', 'test("works around nodejs/node#31110", () => {});', 'await save("#270");', '/#\\d+/.test("#270");', 'test.name.includes("#270");'])
     assert.deepEqual(await reported(`${code}\n`), [], code);
 });
