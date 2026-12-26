@@ -7,15 +7,16 @@ import { TRUSTED_GATEWAY_CLIS, trustedUrls, type ProviderSettings } from "../../
 import { gatewayKey, useGatewayDiscovery, usesGateways, type GatewayDiscovery, type GatewayProvider } from "./gateway-discovery";
 import { GatewaySettings } from "./gateway-settings";
 import { SaveFailureNote } from "./save-failure-note";
-import { gatewaysKey, type ProviderEdits } from "./settings-edits";
+import type { ProviderEdits } from "./settings-edits";
 import { sortProviders, trustedGatewaysLabel } from "./settings-values";
 import { bodyText, headingText, mutedText, type Colors } from "../common/text-styles";
 
 type Theme = PluginSurfaceProps["theme"];
 type Ready = {
   settings: { values: Pick<ProviderSettings, "trustedGateways">; saving: boolean };
-  edits: Pick<Extract<ProviderEdits, { status: "ready" }>, "trustedGateways" | "failureFor" | "reloadFailure">;
+  edits: Pick<Extract<ProviderEdits, { status: "ready" }>, "trustedGateways">;
 };
+type GatewayControl = ReturnType<Ready["edits"]["trustedGateways"]>;
 
 function Disclosure({ title, detail, name, open, onToggle, colors, children }: {
   title: ReactNode;
@@ -77,9 +78,9 @@ function useGateways(hostId: string, providers: readonly GatewayProvider[]): Gat
   };
 }
 
-type GatewayPanelProps = { provider: GatewayProvider; gateways: Gateways; settings: Ready["settings"]; edits: Ready["edits"]; colors: Colors };
+type GatewayPanelProps = { provider: GatewayProvider; gateways: Gateways; settings: Ready["settings"]; control: GatewayControl; colors: Colors };
 
-function GatewayPanel({ provider, gateways, settings, edits, colors }: GatewayPanelProps) {
+function GatewayPanel({ provider, gateways, settings, control, colors }: GatewayPanelProps) {
   const key = gatewayKey(gateways.hostId, provider);
   return (
     <GatewaySettings
@@ -89,18 +90,14 @@ function GatewayPanel({ provider, gateways, settings, edits, colors }: GatewayPa
       saving={settings.saving}
       draft={gateways.drafts[key] ?? ""}
       onDraft={(update) => gateways.setDraft(key, update)}
-      onSave={(next, message) => edits.trustedGateways(provider, next, message)}
+      onSave={control.save}
       colors={colors}
     />
   );
 }
 
-function GatewayFailureNote({ provider, settings, edits, colors }: Omit<GatewayPanelProps, "gateways">) {
-  return <SaveFailureNote failure={edits.failureFor(gatewaysKey(provider.id, provider.cli))} onReload={edits.reloadFailure} saving={settings.saving} colors={colors} />;
-}
-
 function TrustedGateways(props: GatewayPanelProps) {
-  const { provider, gateways, settings, colors } = props;
+  const { provider, gateways, settings, control, colors } = props;
   const [open, setOpen] = useState(false);
   const key = gatewayKey(gateways.hostId, provider);
   const managed = gateways.managed === key;
@@ -122,7 +119,7 @@ function TrustedGateways(props: GatewayPanelProps) {
       >
         {open ? <GatewayPanel {...props} /> : null}
       </Disclosure>
-      {managed ? null : <GatewayFailureNote {...props} />}
+      {managed ? null : <SaveFailureNote note={control.note} colors={colors} />}
     </View>
   );
 }
@@ -154,7 +151,7 @@ function AdvancedGateways({ providers, gateways, settings, edits, theme }: {
                 {TRUSTED_GATEWAY_CLIS.flatMap((cli) => sortProviders(providers.filter((provider) => provider.cli === cli)).filter(usesGateways)).map((provider) => {
                   const key = gatewayKey(gateways.hostId, provider);
                   const chosen = gateways.managed === key;
-                  const panel = { provider, gateways, settings, edits, colors };
+                  const control = edits.trustedGateways(provider);
                   return (
                     <Disclosure
                       key={key}
@@ -167,8 +164,8 @@ function AdvancedGateways({ providers, gateways, settings, edits, theme }: {
                     >
                       {chosen ? (
                         <View style={{ gap: 10, paddingLeft: 20 }}>
-                          <GatewayPanel {...panel} />
-                          <GatewayFailureNote {...panel} />
+                          <GatewayPanel provider={provider} gateways={gateways} settings={settings} control={control} colors={colors} />
+                          <SaveFailureNote note={control.note} colors={colors} />
                         </View>
                       ) : null}
                     </Disclosure>
@@ -195,7 +192,7 @@ export function useGatewayPanels(hostId: string, providers: readonly DiscoveredP
       if (!usesGateways(provider)) return null;
       const key = gatewayKey(hostId, provider);
       const named = gateways.discovery.get(key)?.url || trustedUrls(ready.settings.values.trustedGateways, provider.id, provider.cli).length;
-      return named ? <TrustedGateways key={key} provider={provider} gateways={gateways} {...ready} colors={theme.colors} /> : null;
+      return named ? <TrustedGateways key={key} provider={provider} gateways={gateways} settings={ready.settings} control={ready.edits.trustedGateways(provider)} colors={theme.colors} /> : null;
     },
     advanced: able.length ? <AdvancedGateways providers={able} gateways={gateways} {...ready} theme={theme} /> : null,
   };
