@@ -32,7 +32,8 @@ export async function sha256(path) {
 }
 
 // `scenario` drives the checks. `clean` runs after its processes ended, whether it passed or not.
-export async function releaseRun({ platform, args, use, scenario, screenshot = async () => {}, clean = async () => {}, log = console.log }) {
+export async function releaseRun({ platform, args, use, scenario, screenshot = async () => {}, clean = async () => {}, log = console.log,
+  remove = (path) => rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }) }) {
   const requested = JSON.parse(await readFile(join(args.cli, 'package.json'), 'utf8')).version;
   const parent = resolve(args.out);
   await mkdir(parent, { recursive: true });
@@ -65,11 +66,11 @@ export async function releaseRun({ platform, args, use, scenario, screenshot = a
   } catch (error) { failed(error); }
   await clean().catch(failed);
   if (!report.errors.length) report.errors.push(...checkProblems(report.checks));
+  if (!report.errors.length) await remove(root).catch(failed);
   report.result = report.errors.length ? 'failed' : 'passed';
   report.finishedAt = new Date().toISOString();
   await save();
-  if (report.result === 'passed') await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
-  else log([...report.errors, `Run directory kept: ${root}`].join('\n'));
+  if (report.errors.length) log([...report.errors, `Run directory kept: ${root}`].join('\n'));
   log(`${report.result} · ${out}`);
   return report;
 }

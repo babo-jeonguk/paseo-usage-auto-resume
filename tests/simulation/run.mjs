@@ -21,7 +21,7 @@ import { DEFAULT_CONTINUE_PROMPT } from '../../shared/prompt.ts';
 import { PROVIDERS } from './lanes.mjs';
 import { readOptions } from './options.mjs';
 import { paseoPackages } from './paseo-versions.mjs';
-import { createResult, SetupFailure, writeResult } from './results.mjs';
+import { concludeRun, createResult, KnownFailure } from './results.mjs';
 import { suiteChecks, suiteNames } from './suites.mjs';
 
 const MINUTE = 60_000;
@@ -44,7 +44,7 @@ const cliPath = required('--cli-path');
 const reportDir = resolve(value('--report-dir', join(checkout, 'test-results', 'simulation')));
 
 const recorder = createResult({ paseo: paseoVersion, provider, suite, upgradeFrom });
-const setupStep = async (kind, run) => { try { return await run(); } catch (error) { throw new SetupFailure(kind, error.message, { cause: error }); } };
+const setupStep = async (kind, run) => { try { return await run(); } catch (error) { throw new KnownFailure(kind, error.message, { cause: error }); } };
 const git = (...args) => execFileSync('git', ['-C', checkout, ...args], { encoding: 'utf8' }).trim();
 
 function paseoCli(version) {
@@ -55,9 +55,10 @@ function paseoCli(version) {
   return dirname(manifest);
 }
 
-async function prepare(root) {
+async function prepare() {
   const sha = git('rev-parse', 'HEAD');
   recorder.learned({ sha });
+  root = await mkdtemp(join(realpathSync(tmpdir()), 'uar-sim-'));
   const sandbox = await makeSandbox(root, process.platform === 'win32' ? [dirname(execFileSync('where', ['git'], { encoding: 'utf8' }).split(/\r?\n/)[0])] : []);
   const { binary, providerVersion } = await setupStep('cli-not-started', async () => {
     const found = realpathSync(cliPath), digest = createHash('sha256');
@@ -67,31 +68,30 @@ async function prepare(root) {
   });
   recorder.learned({ providerVersion });
   const expected = value('--expect-cli');
-  if (expected && !providerVersion.split(/\s+/).some((word) => word === expected || word === `v${expected}`)) throw new SetupFailure('cli-version', `${provider} CLI is ${providerVersion}, expected ${expected}`);
+  if (expected && !providerVersion.split(/\s+/).some((word) => word === expected || word === `v${expected}`)) throw new KnownFailure('cli-version', `${provider} CLI is ${providerVersion}, expected ${expected}`);
   const [cliDir, upgradeCli] = await setupStep('paseo-not-installed', () => [paseoCli(upgradeFrom ?? paseoVersion), upgradeFrom && paseoCli(paseoVersion)]);
   const isolated = Object.values(networkInterfaces()).flat().every((address) => address.internal);
   recorder.learned({ network: isolated ? 'loopback-only' : 'open' });
-  if (value('--require-isolated-network') && !isolated) throw new SetupFailure('network-open', 'This host has a network interface other than loopback; run in a network namespace (see README.md)');
+  if (value('--require-isolated-network') && !isolated) throw new KnownFailure('network-open', 'This host has a network interface other than loopback; run in a network namespace (see README.md)');
   await setupStep('checkout-shallow', () => refuseShallowSource(source));
   // Paseo installs the commit, so an edit that is not in it would go untested behind a passing result.
   const { files: shipped } = JSON.parse(readFileSync(join(checkout, 'package.json'), 'utf8'));
-  if (git('status', '--porcelain', '--', ...shipped)) throw new SetupFailure('checkout-modified', 'The plugin has uncommitted changes, and the simulation installs the commit; commit them first');
+  if (git('status', '--porcelain', '--', ...shipped)) throw new KnownFailure('checkout-modified', 'The plugin has uncommitted changes, and the simulation installs the commit; commit them first');
   console.log(`${process.platform}/${process.arch}, Node ${process.version}, Paseo ${paseoVersion}, ${provider} ${providerVersion}, commit ${sha}`);
   return { sha, sandbox, binary, upgradeCli, host: await paseoHost({ cliDir, sandbox, clientId: 'uar-simulation' }) };
 }
 
-const root = await mkdtemp(join(realpathSync(tmpdir()), 'uar-sim-'));
-// A scenario cut short may still be waiting, and would hold the process open.
-const end = async (result) => {
-  console.log(`${result.result.toUpperCase()} ${await writeResult(reportDir, result)}`);
+let root;
+const removeRoot = () => root && rm(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 400 });
+const end = async (conclusion) => {
+  const { result } = await concludeRun(reportDir, recorder, conclusion);
+  // A scenario cut short may still be waiting, and would hold the process open.
   for (const stream of [process.stdout, process.stderr]) await new Promise((done) => stream.write('', done));
-  process.exit(result.result === 'passed' ? 0 : 1);
+  process.exit(result === 'passed' ? 0 : 1);
 };
-const removeRoot = () => rm(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 400 });
-const { sha, sandbox, binary, upgradeCli, host } = await prepare(root).catch(async (error) => {
+const { sha, sandbox, binary, upgradeCli, host } = await prepare().catch((error) => {
   console.error(`FAIL the setup: ${error?.stack ?? error}`);
-  await removeRoot();
-  return end(recorder.finish({ error }));
+  return end({ error, cleanup: removeRoot });
 });
 
 const resources = runResources(host);
@@ -150,10 +150,16 @@ await timed('released', async () => {
 }).catch((error) => { failure ??= error; });
 
 const lines = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean);
-const requests = {};
-for (const { api } of session.allRequests()) requests[api] = (requests[api] ?? 0) + 1;
-const result = recorder.finish({ requests, refused: lines(sandbox.files.proxyLog).length, error: failure,
-  refusedRenames: lines(sandbox.files.daemonLog).filter((line) => /EPERM: operation not permitted, rename/.test(line)).length });
-if (result.result === 'passed') await removeRoot();
-else console.error(`The run directory is kept: ${root}`);
-await end(result);
+await end({
+  error: failure,
+  evidence: {
+    requests: () => {
+      const seen = {};
+      for (const { api } of session.allRequests()) seen[api] = (seen[api] ?? 0) + 1;
+      return seen;
+    },
+    refused: () => lines(sandbox.files.proxyLog).length,
+    refusedRenames: () => lines(sandbox.files.daemonLog).filter((line) => /EPERM: operation not permitted, rename/.test(line)).length,
+  },
+  cleanup: (passed) => passed ? removeRoot() : console.error(`The run directory is kept: ${root}`),
+});

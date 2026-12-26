@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { SELF_UPDATE_OFF } from './support/providers.mjs';
 
 const { values: args } = parseArgs({ options: { out: { type: 'string' }, claude: { type: 'string', default: 'claude' }, port: { type: 'string', default: '39977' } } });
 if (!args.out) throw new Error('--out is required');
@@ -45,7 +46,7 @@ try {
     const env = {
       PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: join(home, 'config'), ...(c.auth ?? { CLAUDE_CODE_OAUTH_TOKEN: 'e2e-fixture-only' }),
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${args.port}`, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-      DISABLE_TELEMETRY: '1', DISABLE_AUTOUPDATER: '1', DISABLE_ERROR_REPORTING: '1', ...c.env,
+      DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', ...SELF_UPDATE_OFF.claude, ...c.env,
     };
     const { stdout } = await run(args.claude, ['-p', 'Reply with Done.', '--output-format', 'stream-json', '--verbose', '--model', c.model], env);
     const events = stdout.split('\n').flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });

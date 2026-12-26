@@ -28,8 +28,11 @@ The run tests the commit at `HEAD` and fails before its first check while a file
 CLIs get a proxy that refuses every connection, but a program can ignore a proxy. To enforce it on Linux, run in a network namespace that has only loopback:
 
 ```bash
-unshare --map-root-user --net sh -c 'ip link set lo up && exec node tests/simulation/run.mjs --require-isolated-network …'
+unshare --map-root-user --net bash -c 'ip link set lo up && exec unshare --map-user="$1" --map-group="$2" "${@:3}"' bash "$(id -u)" "$(id -g)" \
+  node tests/simulation/run.mjs --require-isolated-network --paseo 0.16.0 --provider claude --cli-path "$(command -v claude)"
 ```
+
+Only bringing loopback up needs root. The inner `unshare` gives your own user back, because Claude Code refuses to skip permission prompts as root. Where the system does not let users create namespaces, as on Ubuntu 24.04, create it with `sudo` and drop to your user as the simulation job in [check.yml](../../.github/workflows/check.yml) does.
 
 ## Suites
 
@@ -56,6 +59,6 @@ A combination that cannot work still has a run and fails; take it out only toget
 
 ## Results
 
-Each run writes one JSON file, also when it fails. It holds the lane, the commit, the CLI's version and digest, each check with its time, and counts of requests, refused connections and refused Windows renames. A run that stops before its first check, for example because the CLI does not start or is another version, lists every check as `not-run`. Only options that name no planned run, such as a Paseo version that is not pinned, leave no file. A failure is told by its kind alone, so the file can be published. The message goes to the output, and a failed run keeps its directory, with the daemon log, on the machine.
+Each run writes one JSON file, also when it fails. It holds the lane, the commit, the CLI's version and digest, each check with its time, and counts of requests, refused connections and refused Windows renames. A run that stops before its first check, for example because the CLI does not start or is another version, lists every check as `not-run`. Only options that name no planned run, such as a Paseo version that is not pinned, leave no file. A failure is told by its kind alone, so the file can be published. The first failure is the one it names; a passing run whose logs cannot be read or whose directory cannot be removed fails as `log-unreadable` or `cleanup-failed`, and a count that could not be read is `null`. The message goes to the output, and a failed run keeps its directory, with the daemon log, on the machine.
 
 `node tests/simulation/verify.mjs <pr|weekly> <results folder> <commit>` fails unless each run in the profile has exactly one complete, passing result for that commit. It prints a `NOTE` when agy replayed an earlier limit and the plugin reserved it again.

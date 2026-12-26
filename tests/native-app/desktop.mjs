@@ -133,6 +133,9 @@ async function scenario({ sandbox, report, check, out }) {
   const restart = async () => {
     await resources.stop();
     assert(app.quit, 'the app and its daemon end when the window closes');
+    // The app remembers its daemon's address, and for a user that address stays the same.
+    const path = join(sandbox.home, 'config.json'), config = JSON.parse(await readFile(path, 'utf8'));
+    await writeFile(path, JSON.stringify({ ...config, daemon: { ...config.daemon, listen: host.target } }, null, 2));
     await resources.start();
     await allow();
   };

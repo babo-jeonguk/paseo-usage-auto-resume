@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { paseoPackages } from './paseo-versions.mjs';
 
 const paseo = [...paseoPackages.keys()][0];
-const run = async (t, options, env = () => ({})) => {
+const run = async (t, options, env = () => ({}), unlock = async () => {}) => {
   const dir = await mkdtemp(join(tmpdir(), 'uar-run-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const reports = join(dir, 'reports');
@@ -16,6 +16,7 @@ const run = async (t, options, env = () => ({})) => {
   const { code, stderr } = await new Promise((done) => {
     execFile(process.execPath, [fileURLToPath(new URL('./run.mjs', import.meta.url)), '--report-dir', reports, ...given], { env: { ...process.env, ...env(dir) } }, (error, _out, err) => done({ code: error?.code ?? 0, stderr: err }));
   });
+  await unlock();
   const names = await readdir(reports).catch(() => []);
   return { code, stderr, results: await Promise.all(names.map(async (name) => JSON.parse(await readFile(join(reports, name), 'utf8')))) };
 };
@@ -60,6 +61,21 @@ test('a checkout without its complete history is refused before the daemon start
   assert.equal(code, 1);
   assert.match(stderr, /git fetch --unshallow/);
   assert.deepEqual([results[0].failure, ...new Set(results[0].checks.map((check) => check.result))], ['checkout-shallow', 'not-run']);
+});
+
+const posixUser = { skip: (process.platform === 'win32' || process.getuid() === 0) && 'needs a folder its owner cannot empty' };
+test('a run directory that cannot be removed costs neither the result nor the reason the setup failed', posixUser, async (t) => {
+  let locked;
+  const { code, stderr, results } = await run(t, async (dir) => {
+    const cli = join(dir, 'cli');
+    locked = join(dir, 'locked');
+    await writeFile(cli, `#!/bin/sh\nmkdir "$TMPDIR/kept" && touch "$TMPDIR/kept/file" && chmod 500 "$TMPDIR/kept" && echo "$TMPDIR/kept" > '${locked}'\necho 1.0.0\n`);
+    await chmod(cli, 0o755);
+    return ['--paseo', paseo, '--provider', 'claude', '--cli-path', cli, '--expect-cli', '2.0.0'];
+  }, (dir) => ({ TMPDIR: dir }), async () => chmod((await readFile(locked, 'utf8')).trim(), 0o700));
+  assert.equal(code, 1);
+  assert.match(stderr, /EACCES/);
+  assert.deepEqual(results.map(({ result, failure }) => [result, failure]), [['failed', 'cli-version']], stderr);
 });
 
 test('options that name no lane are refused without a result', async (t) => {

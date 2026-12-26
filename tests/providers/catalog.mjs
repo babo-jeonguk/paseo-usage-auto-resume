@@ -4,22 +4,23 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SELF_UPDATE_OFF } from '../../e2e/support/providers.mjs';
 import { isExactStableVersion as isExactVersion } from '../simulation/paseo-versions.mjs';
 
 export const PINS = fileURLToPath(new URL('./pins', import.meta.url));
 
-// `selfUpdate` turns off the updater that could replace the pinned release while a test runs. `native` is where an npm
-// install puts the native executable; the install scripts of Claude Code and OpenCode copy it over their own bin file.
+// `selfUpdate` is the environment an installed CLI needs to stay at its pin. `native` is where an npm install puts the
+// native executable; the install scripts of Claude Code and OpenCode copy it over their own bin file.
 export const PROVIDERS = {
-  claude: { name: 'Claude Code', command: 'claude', package: '@anthropic-ai/claude-code', selfUpdate: { DISABLE_AUTOUPDATER: '1' },
+  claude: { name: 'Claude Code', command: 'claude', package: '@anthropic-ai/claude-code', selfUpdate: SELF_UPDATE_OFF.claude,
     native: () => ({ folder: '@anthropic-ai/claude-code/bin', file: 'claude.exe' }),
     notes: (version) => `https://github.com/anthropics/claude-code/releases/tag/v${version}` },
-  codex: { name: 'Codex CLI', command: 'codex', package: '@openai/codex', selfUpdate: {},
+  codex: { name: 'Codex CLI', command: 'codex', package: '@openai/codex', selfUpdate: SELF_UPDATE_OFF.codex,
     native: (platform) => ({ folder: `@openai/codex-${platform}/vendor`, file: platform.startsWith('win32') ? 'codex.exe' : 'codex' }),
     notes: (version) => `https://github.com/openai/codex/releases/tag/rust-v${version}` },
-  antigravity: { name: 'Antigravity CLI', command: 'agy', repository: 'google-antigravity/antigravity-cli', selfUpdate: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+  antigravity: { name: 'Antigravity CLI', command: 'agy', repository: 'google-antigravity/antigravity-cli', selfUpdate: SELF_UPDATE_OFF.antigravity,
     notes: (version) => `https://github.com/google-antigravity/antigravity-cli/releases/tag/${version}` },
-  opencode: { name: 'OpenCode', command: 'opencode', package: '@opencode/cli', selfUpdate: { OPENCODE_DISABLE_AUTOUPDATE: '1' },
+  opencode: { name: 'OpenCode', command: 'opencode', package: '@opencode/cli', selfUpdate: SELF_UPDATE_OFF.opencode,
     native: () => ({ folder: '@opencode/cli/bin', file: 'opencode.exe' }),
     notes: (version) => `https://github.com/anomalyco/opencode/releases/tag/v${version}` },
 };

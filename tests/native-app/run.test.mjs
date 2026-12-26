@@ -51,6 +51,19 @@ test('a failure to clean up or a run cut short fails a run whose checks all pass
   assert.equal(cut.report.result, 'failed');
 });
 
+test('a run whose directory cannot be removed is recorded as failed', async (t) => {
+  const seen = [];
+  const { report, root } = await run(t, everyCheck, { remove: async (path) => {
+    const [folder] = await readdir(seen.out);
+    seen.push(JSON.parse(await readFile(join(seen.out, folder, 'results.json'), 'utf8')).result);
+    throw Object.assign(new Error(`EBUSY: ${path}`), { code: 'EBUSY' });
+  }, started: async (out) => { seen.out = out; } });
+  assert.deepEqual([...seen], ['running'], 'no pass is on record while the directory is being removed');
+  assert.equal(report.result, 'failed');
+  assert.match(report.errors.join(), /EBUSY/);
+  assert(existsSync(root));
+});
+
 test('a run names its candidate, version and source before anything starts', async (t) => {
   let early;
   const { report } = await run(t, everyCheck, { started: async (out) => {

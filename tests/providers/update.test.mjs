@@ -10,7 +10,7 @@ import { failureText, githubReleases, judgeLanes, npmReleases, prBody, selectCan
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2030-01-10T00:00:00Z');
-const TESTED = 'a'.repeat(40), MOVED = 'b'.repeat(40);
+const TESTED = 'a'.repeat(40), MOVED = 'b'.repeat(40), PUSHED = 'c'.repeat(40);
 const MAIN = { GITHUB_REF: 'refs/heads/main', GITHUB_SHA: TESTED, GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '2', GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'o/r', GITHUB_REPOSITORY_OWNER: 'owner' };
 const BOT = { login: 'github-actions[bot]', type: 'Bot' };
 const RUN_URL = 'https://github.com/o/r/actions/runs/7';
@@ -68,7 +68,7 @@ test('the workflow names the steps and jobs the report reads', async () => {
   assert.doesNotMatch(text, /ref: \$\{\{ github\.ref/, 'every job uses the commit the run was started for');
 });
 
-async function world(t, { issues = [], pulls = [], comments = {}, jobs = [], latest = '99.0.0', fail, refusal = 'refused', remote = { main: TESTED }, branches = {} } = {}) {
+async function world(t, { issues = [], pulls = [], comments = {}, jobs = [], latest = '99.0.0', fail, refusal = 'refused', remote = { main: TESTED }, branches = [] } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'uar-update-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const pins = join(dir, 'pins'), out = join(dir, 'out');
@@ -93,9 +93,8 @@ async function world(t, { issues = [], pulls = [], comments = {}, jobs = [], lat
       if (args[0] === 'api') {
         if (line.includes('/matching-refs/')) {
           const prefix = `refs/${/matching-refs\/(\S+)/.exec(line)[1]}`;
-          return JSON.stringify([Object.keys(branches).map((name) => ({ ref: `refs/heads/${name}` })).filter(({ ref }) => ref.startsWith(prefix))]);
+          return JSON.stringify([branches.map((name) => ({ ref: `refs/heads/${name}` })).filter(({ ref }) => ref.startsWith(prefix))]);
         }
-        if (line.includes('/pulls?state=all')) return JSON.stringify([branches[/head=\{owner\}:([^&\s]+)/.exec(line)[1]] ?? []]);
         if (line.includes('/pulls?')) return JSON.stringify([pulls]);
         if (line.includes('/comments?')) return JSON.stringify([comments[/issues\/(\d+)\//.exec(line)[1]] ?? []]);
         if (line.includes('/issues?')) return JSON.stringify([issues]);
@@ -108,7 +107,7 @@ async function world(t, { issues = [], pulls = [], comments = {}, jobs = [], lat
       return '';
     },
     git: async (args) => {
-      if (args[0] === 'rev-parse') return `${TESTED}\n`;
+      if (args[0] === 'rev-parse') return `${calls.some(([name]) => name === 'git commit') ? PUSHED : TESTED}\n`;
       if (args[0] === 'ls-remote') return args.slice(2).map((ref) => ref.replace('refs/heads/', '')).filter((name) => remote[name]).map((name) => `${remote[name]}\trefs/heads/${name}\n`).join('');
       calls.push([`git ${args.find((word, index) => word !== '-c' && args[index - 1] !== '-c')}`, args]);
       return '';
@@ -129,7 +128,7 @@ test('selecting reads GitHub, writes nothing to it and describes lanes and pins 
 });
 
 test('a release already proposed or already reported is left alone until a manual run', async (t) => {
-  const proposed = { pulls: [{ number: 5, user: BOT, body: prBody({ provider: 'claude', candidate: '99.0.0', pinned: '1.0.0', runUrl: RUN_URL, lanes }) }] };
+  const proposed = { pulls: [{ number: 5, state: 'open', user: BOT, head: { ref: 'chore/provider-update-claude-99.0.0-5-1' }, body: prBody({ provider: 'claude', candidate: '99.0.0', pinned: '1.0.0', runUrl: RUN_URL, lanes }) }] };
   const reported = { issues: [{ number: 6, user: BOT, body: 'x' }], comments: { 6: [{ user: BOT, body: failureText({ provider: 'claude', candidate: '99.0.0', pinned: '1.0.0', runUrl: RUN_URL, failures: [] }) }] } };
   for (const records of [proposed, reported]) {
     const { outputs, select } = await world(t, records);
@@ -158,6 +157,7 @@ test('a proposal is applied only as it was selected', async (t) => {
   assert.deepEqual(await readPin('codex-npm', pins), held, 'a held pin does not move');
 });
 
+const botPull = (version, over) => ({ number: 5, state: 'open', user: BOT, head: { ref: `chore/provider-update-claude-${version}-5-1` }, body: `<!-- provider-update provider=claude version=${version} -->`, ...over });
 const BRANCH = 'chore/provider-update-claude-99.0.0-7-2';
 
 test('a passed update becomes one branch and one pull request that change only that provider\'s pins', async (t) => {
@@ -176,7 +176,7 @@ test('a passed update becomes one branch and one pull request that change only t
 });
 
 test('an open proposal keeps its branch and text, and a newer release gets its own', async (t) => {
-  const open = (version) => ({ pulls: [{ number: 5, user: BOT, body: `<!-- provider-update provider=claude version=${version} -->` }] });
+  const open = (version) => ({ pulls: [botPull(version)], branches: [botPull(version).head.ref] });
   const newer = await world(t, open('98.0.0'));
   await newer.select('--provider', 'claude');
   newer.setJobs(lanesOf(newer).map(passed));
@@ -224,6 +224,7 @@ test('when Actions may not open pull requests, the run fails and links the pushe
   assert.equal(link.origin + link.pathname, `https://github.com/o/r/compare/main...${BRANCH}`);
   assert.match(link.searchParams.get('title'), /Claude Code 99\.0\.0/);
   assert.match(link.searchParams.get('body'), /validate \(claude-npm/);
+  for (const text of [run.summaries[0], link.searchParams.get('body')]) assert.ok(text.includes(PUSHED), 'what passed is a commit, not whatever the branch holds later');
 });
 
 test('any other refusal is not taken for the setting', async (t) => {
@@ -236,32 +237,30 @@ test('any other refusal is not taken for the setting', async (t) => {
   }
 });
 
-test('a release whose branch waits for a pull request is not checked again, and its link is shown', async (t) => {
-  const run = await world(t, { branches: { [BRANCH]: [] } });
-  await run.select();
-  assert.deepEqual(JSON.parse(run.outputs.proposals).map(({ provider }) => provider), ['codex', 'opencode']);
-  assert.equal(run.summaries.length, 1);
-  assert.match(run.summaries[0], /No pull request was opened/);
-  assert.equal(compareLink(run.summaries[0]).pathname, `/o/r/compare/main...${BRANCH}`);
-});
-
 const EARLIER = 'chore/provider-update-claude-98.0.0-5-1';
+const manual = (ref, state) => ({ number: 6, state, user: { login: 'someone', type: 'User' }, head: { ref }, body: '<!-- provider-update provider=claude version=99.0.0 -->' });
 
-test('a newer release is checked while an earlier branch waits; passing is reported without another push', async (t) => {
-  const run = await world(t, { branches: { [EARLIER]: [] } });
-  await run.select('--provider', 'claude');
-  assert.equal(JSON.parse(run.outputs.proposals)[0].candidate, '99.0.0');
-  run.setJobs(lanesOf(run).map(passed));
-  await assert.rejects(run.report(), /99\.0\.0 passed.*nothing was pushed/);
-  assert.deepEqual(run.calls, []);
-  assert.equal(run.summaries.length, 1);
-  assert.match(run.summaries[0], /99\.0\.0 passed/);
-  assert.ok(run.summaries[0].includes(RUN_URL));
-  assert.equal(compareLink(run.summaries[0].slice(run.summaries[0].indexOf('[Open'))).pathname, `/o/r/compare/main...${EARLIER}`);
+test('a branch without the bot\'s pull request is no evidence: its release is checked again, not pushed over, and linked as unverified', async (t) => {
+  for (const [branch, pulls] of [[BRANCH.replace('-7-2', '-5-1'), []], [EARLIER, []], [EARLIER, [manual(EARLIER, 'open')]], [BRANCH.replace('-7-2', '-5-1'), [manual(BRANCH.replace('-7-2', '-5-1'), 'closed')]]]) {
+    const run = await world(t, { branches: [branch], pulls });
+    await run.select('--provider', 'claude');
+    assert.equal(JSON.parse(run.outputs.proposals)[0]?.candidate, '99.0.0', branch);
+    run.setJobs(lanesOf(run).map(passed));
+    await assert.rejects(run.report(), /99\.0\.0 passed.*nothing was pushed/);
+    assert.deepEqual(run.calls, []);
+    const [summary, ...others] = run.summaries;
+    assert.deepEqual(others, []);
+    assert.match(summary, /99\.0\.0 passed/);
+    assert.ok(summary.includes(RUN_URL));
+    assert.match(summary, /not verified/);
+    const link = compareLink(summary.slice(summary.indexOf('[Compare it')));
+    assert.equal(link.pathname, `/o/r/compare/main...${branch}`);
+    assert.equal(link.searchParams.get('body'), null, 'no text vouches for a branch this run did not push');
+  }
 });
 
 test('a newer release that fails while an earlier branch waits still becomes an issue', async (t) => {
-  const run = await world(t, { branches: { [EARLIER]: [] } });
+  const run = await world(t, { branches: [EARLIER] });
   await run.select('--provider', 'claude');
   const [first, ...rest] = lanesOf(run);
   run.setJobs([failedAt(first, simulation), ...rest.map(passed)]);
@@ -270,18 +269,26 @@ test('a newer release that fails while an earlier branch waits still becomes an 
   assert.match(run.calls.at(-1)[2], /version=99\.0\.0/);
 });
 
-test('a branch stops waiting once it had a pull request or its release is pinned', async (t) => {
-  const pull = { number: 5, user: { login: 'someone', type: 'User' }, body: '' };
-  const proposed = async (branches) => {
-    const run = await world(t, { branches });
-    await run.select('--provider', 'claude');
-    assert.deepEqual(run.summaries, []);
-    return run.outputs.lanes !== '[]';
-  };
-  assert.equal(await proposed({ 'chore/provider-update-claude-98.0.0-5-1': [pull] }), true);
-  assert.equal(await proposed({ [BRANCH]: [pull] }), false, 'a maintainer already has a pull request for this release');
-  assert.equal(await proposed({ 'chore/provider-update-claude-0.0.1-5-1': [] }), true);
-  assert.equal(await proposed({ 'chore/provider-update-claude-notes': [] }), true);
+test('the bot\'s own pull request, open or closed, settles its release and does not hold back a newer one', async (t) => {
+  for (const state of ['open', 'closed']) {
+    const same = await world(t, { pulls: [botPull('99.0.0', { state })], branches: [botPull('99.0.0').head.ref] });
+    await same.select('--provider', 'claude');
+    assert.equal(same.outputs.lanes, '[]', state);
+    const newer = await world(t, { pulls: [botPull('98.0.0', { state })], branches: [EARLIER] });
+    await newer.select('--provider', 'claude');
+    newer.setJobs(lanesOf(newer).map(passed));
+    await newer.report();
+    assert.equal(newer.calls.at(-1)[0], 'gh pr create', state);
+    assert.equal(newer.calls.at(-1)[2].includes('#5'), state === 'open');
+  }
+});
+
+test('branches for a pinned release or of another name hold nothing back', async (t) => {
+  const run = await world(t, { branches: ['chore/provider-update-claude-0.0.1-5-1', 'chore/provider-update-claude-notes'] });
+  await run.select('--provider', 'claude');
+  run.setJobs(lanesOf(run).map(passed));
+  await run.report();
+  assert.equal(run.calls.at(-1)[0], 'gh pr create');
 });
 
 test('a branch that already exists is left as it is', async (t) => {

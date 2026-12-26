@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { compareStableVersions, isExactStableVersion, paseoPackages } from '../simulation/paseo-versions.mjs';
 import { installOf, movingInstalls, pinFiles, PINS, PROVIDERS, readPin, updateLanes } from './catalog.mjs';
-import { branchOf, branchVersion, failedVersions, failureText, failureTitle, githubReleases, isCreationDisabled, judgeLanes, npmReleases, prBody, proposedVersions, prTitle, selectCandidate, waitingText } from './update.mjs';
+import { branchOf, branchVersion, failedVersions, failureText, failureTitle, githubReleases, heldBackText, isCreationDisabled, judgeLanes, npmReleases, prBody, proposedVersions, prTitle, selectCandidate, unopenedText } from './update.mjs';
 
 const BASE = 'main';
 const LABEL = 'provider-update';
@@ -19,18 +19,19 @@ const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const pages = async (io, endpoint) => JSON.parse(await io.gh(['api', '--paginate', '--slurp', endpoint])).flat();
 const isBot = ({ user }) => user?.login === 'github-actions[bot]' && user.type === 'Bot';
 
-async function openPrs(io, provider) {
-  const pulls = await pages(io, `repos/{owner}/{repo}/pulls?state=open&base=${BASE}&per_page=100`);
-  return pulls.filter(isBot).map(({ number, body }) => ({ number, versions: proposedVersions(body ?? '', provider) })).filter(({ versions }) => versions.length);
+// The pull requests this update opened itself. One a person opened, or a branch alone, does not show that a release was checked.
+async function ownPrs(io, provider) {
+  const pulls = await pages(io, `repos/{owner}/{repo}/pulls?state=all&base=${BASE}&per_page=100`);
+  return pulls.filter(isBot).map(({ number, state, head, body }) => ({ number, state, branch: head.ref, versions: proposedVersions(body ?? '', provider) }))
+    .filter(({ versions }) => versions.length);
 }
 
-// The update's own branches for releases newer than the pin, and whether each ever had a pull request.
-async function openBranches(io, provider, pinned) {
+async function unverifiedBranch(io, provider, pinned, prs) {
   const refs = await pages(io, `repos/{owner}/{repo}/git/matching-refs/heads/chore/provider-update-${provider}-`);
-  const branches = refs.map(({ ref }) => ref.replace('refs/heads/', '')).map((branch) => ({ branch, version: branchVersion(branch, provider) }))
-    .filter(({ version }) => version && compareStableVersions(version, pinned) > 0);
-  return Promise.all(branches.map(async (each) =>
-    ({ ...each, waiting: !(await pages(io, `repos/{owner}/{repo}/pulls?state=all&head={owner}:${each.branch}&per_page=1`)).length })));
+  return refs.map(({ ref }) => ref.replace('refs/heads/', '')).find((branch) => {
+    const version = branchVersion(branch, provider);
+    return version && compareStableVersions(version, pinned) > 0 && !prs.some((pr) => pr.branch === branch);
+  });
 }
 
 async function failureIssue(io, provider) {
@@ -94,14 +95,9 @@ async function pinnedVersion(io, provider) {
   return (await readPin(install.id, io.pins)).version;
 }
 
-async function alreadyHandled(io, provider, candidate, pinned) {
-  const branches = await openBranches(io, provider, pinned);
-  const same = branches.filter(({ version }) => version === candidate);
-  const waiting = same.find((each) => each.waiting);
-  if (waiting) await io.summary(waitingText({ provider, branch: waiting.branch }, io.env));
-  if (same.length) return waiting ? `the branch ${waiting.branch} waits for a pull request` : `the branch ${same[0].branch} already had a pull request`;
-  const pr = (await openPrs(io, provider)).find(({ versions }) => versions.includes(candidate));
-  if (pr) return `pull request ${pr.number} proposes it`;
+async function alreadyHandled(io, provider, candidate) {
+  const pr = (await ownPrs(io, provider)).find(({ versions }) => versions.includes(candidate));
+  if (pr) return `pull request ${pr.number} (${pr.state}) proposes it`;
   const issue = await failureIssue(io, provider);
   if (issue?.versions.includes(candidate)) return `issue ${issue.number} reports it`;
 }
@@ -114,7 +110,7 @@ async function select(io, { provider: only, force, out, 'min-age-days': days = '
   for (const provider of only ? [only] : Object.keys(PROVIDERS)) {
     const pinned = await pinnedVersion(io, provider);
     const candidate = selectCandidate(await releasesOf(io, provider), pinned, io.now(), Number(days) * DAY_MS);
-    const handled = candidate && !force && await alreadyHandled(io, provider, candidate, pinned);
+    const handled = candidate && !force && await alreadyHandled(io, provider, candidate);
     io.log(`${provider}: pinned ${pinned}, ${candidate ? `candidate ${candidate}` : 'up to date'}${handled ? `; ${handled}` : ''}`);
     if (!candidate || handled) continue;
     const files = {};
@@ -152,13 +148,13 @@ async function remoteHeads(io, branch, tested) {
 
 async function propose(io, update, { dir, tested }) {
   const { provider, candidate } = update;
-  const open = await openPrs(io, provider);
+  const prs = await ownPrs(io, provider), open = prs.filter(({ state }) => state === 'open');
   const same = open.find(({ versions }) => versions.includes(candidate));
   if (same) { io.log(`${provider}: pull request ${same.number} already proposes ${candidate}`); return; }
-  const waiting = (await openBranches(io, provider, update.pinned)).find((each) => each.waiting);
-  if (waiting) {
-    await io.summary(waitingText({ provider, branch: waiting.branch, passed: update }, io.env));
-    throw new Error(`${provider} ${candidate} passed, but the branch ${waiting.branch} waits for a pull request; nothing was pushed`);
+  const existing = await unverifiedBranch(io, provider, update.pinned, prs);
+  if (existing) {
+    await io.summary(heldBackText(update, existing, io.env));
+    throw new Error(`${provider} ${candidate} passed, but the branch ${existing} is still there; nothing was pushed`);
   }
   const branch = branchOf(update, io.env), title = prTitle(update);
   if ((await remoteHeads(io, branch, tested)).has(`refs/heads/${branch}`)) throw new Error(`the branch ${branch} already exists`);
@@ -167,14 +163,15 @@ async function propose(io, update, { dir, tested }) {
   await apply(io, { dir, provider, sha256: update.sha256 });
   await io.git(['add', '--', ...folders]);
   await io.git(['-c', 'user.name=github-actions[bot]', '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com', 'commit', '-m', title]);
+  const commit = (await io.git(['rev-parse', 'HEAD'])).trim();
   await io.git(['push', 'origin', `HEAD:refs/heads/${branch}`]);
   await ensureLabel(io);
-  const body = prBody({ ...update, tested, older: open.map(({ number }) => number) });
+  const body = prBody({ ...update, tested, commit, older: open.map(({ number }) => number) });
   try {
     await io.gh(['pr', 'create', '--base', BASE, '--head', branch, '--title', title, '--label', LABEL, '--body-file', '-'], body);
   } catch (error) {
     if (!isCreationDisabled(error.message)) throw error;
-    await io.summary(waitingText({ provider, branch, title, body }, io.env));
+    await io.summary(unopenedText({ provider, branch, commit, title, body }, io.env));
     throw new Error(`${provider} ${candidate} passed and ${branch} is pushed, but no pull request was opened: this repository does not let GitHub Actions create one`, { cause: error });
   }
 }

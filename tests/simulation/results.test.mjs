@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { lanes } from './lanes.mjs';
 import { readOptions } from './options.mjs';
-import { createResult, failureKind, laneProblems, resultName, writeResult } from './results.mjs';
+import { concludeRun, createResult, failureKind, laneProblems, resultName, writeResult } from './results.mjs';
 import { expectedChecks } from './suites.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -91,4 +91,24 @@ test('a pull request runs the oldest and newest stable line, and the week runs e
   assert.deepEqual(weekly.filter((l) => l.platform === 'win32').map((l) => `${l.provider} ${l.paseo}`), ['codex 0.16.2', 'claude 0.22.4']);
   assert.equal(new Set(weekly.map(resultName)).size, weekly.length, 'two lanes would write one file');
   assert.throws(() => lanes('nightly', versions), /Unknown profile/);
+});
+
+test('a result is written though the logs or the run directory fail it, and keeps the first failure', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'uar-results-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const refuse = () => { throw Object.assign(new Error('EACCES: /home/someone/secret'), { code: 'EACCES' }); };
+  const conclude = async (options) => {
+    const recorder = createResult({ ...lane, sha: SHA, now: () => 0 });
+    for (const id of expectedChecks(lane)) recorder.passed(id, 1);
+    const returned = await concludeRun(dir, recorder, { evidence: { refused: () => 2 }, cleanup: async () => {}, ...options });
+    const text = await readFile(join(dir, resultName(lane)), 'utf8');
+    assert.deepEqual(JSON.parse(text), returned);
+    assert.doesNotMatch(text, /someone|EACCES/);
+    return [returned.result, returned.failure, returned.refusedConnections];
+  };
+  const interrupted = Object.assign(new Error('x'), { name: 'Interrupted' });
+  assert.deepEqual(await conclude({}), ['passed', undefined, 2]);
+  assert.deepEqual(await conclude({ cleanup: refuse }), ['failed', 'cleanup-failed', 2]);
+  assert.deepEqual(await conclude({ evidence: { refused: refuse } }), ['failed', 'log-unreadable', null]);
+  assert.deepEqual(await conclude({ error: interrupted, evidence: { refused: refuse }, cleanup: refuse }), ['failed', 'interrupted', null]);
 });

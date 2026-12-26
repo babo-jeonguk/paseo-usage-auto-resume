@@ -5,20 +5,21 @@ import { expectedChecks } from './suites.mjs';
 export const SCHEMA = 1;
 const APIS = ['claude', 'codex', 'agy', 'opencode', 'other'];
 const NOTES = ['limit-replayed-and-reserved-again'];
-// What can stop a run before its first check.
-const SETUP = ['cli-not-started', 'cli-version', 'paseo-not-installed', 'network-open', 'checkout-shallow', 'checkout-modified'];
+// What can stop a run before its first check, and what can go wrong after its last.
+const KNOWN = ['cli-not-started', 'cli-version', 'paseo-not-installed', 'network-open', 'checkout-shallow', 'checkout-modified', 'log-unreadable', 'cleanup-failed'];
 const only = (pattern, value) => pattern.exec(String(value ?? ''))?.[0] ?? null;
-const count = (value) => Number.isInteger(value) && value >= 0 ? value : 0;
+// `null` tells what could not be counted apart from none.
+const count = (value) => value === null ? null : Number.isInteger(value) && value >= 0 ? value : 0;
 
-export class SetupFailure extends Error {
-  name = 'SetupFailure';
+export class KnownFailure extends Error {
+  name = 'KnownFailure';
   constructor(kind, message, options) { super(message, options); this.kind = kind; }
 }
 
 // A result is published with the CI run, so a failure is told by its kind alone: messages can hold paths, prompts or
 // request bodies. The run prints the message to its own output.
 export function failureKind(error) {
-  if (error?.name === 'SetupFailure') return SETUP.includes(error.kind) ? error.kind : 'error';
+  if (error?.name === 'KnownFailure') return KNOWN.includes(error.kind) ? error.kind : 'error';
   if (error?.name === 'Interrupted') return 'interrupted';
   if (error?.name === 'DeadlinePassed') return 'deadline';
   if (error?.code === 'ERR_ASSERTION') return 'assertion';
@@ -48,7 +49,7 @@ export function createResult({ paseo, provider, suite, platform = process.platfo
         ...(error ? { failure: failureKind(error) } : {}),
         sha: only(/^[0-9a-f]{40}$/, sha), providerVersion: only(/\d+\.\d+\.\d+(?:-[\w.]+)?/, providerVersion), providerDigest: only(/^[0-9a-f]{64}$/, providerDigest),
         arch: process.arch, node: process.versions.node, network: network === 'loopback-only' ? network : 'open', durationMs: Math.round(now() - startedAt), checks,
-        requests: Object.fromEntries(APIS.map((api) => [api, count(requests?.[api])])), refusedConnections: count(refused), refusedRenames: count(refusedRenames),
+        requests: Object.fromEntries(APIS.map((api) => [api, requests === null ? null : count(requests?.[api])])), refusedConnections: count(refused), refusedRenames: count(refusedRenames),
       };
     },
   };
@@ -60,6 +61,25 @@ export async function writeResult(dir, result) {
   await writeFile(`${path}.tmp`, `${JSON.stringify(result, null, 2)}\n`);
   await rename(`${path}.tmp`, path);
   return path;
+}
+
+// Reads the counts in `evidence`, cleans up and writes the result. What fails on the way is told in the result, unless
+// the run had already failed.
+export async function concludeRun(dir, recorder, { error, evidence = {}, cleanup }) {
+  const attempt = async (kind, run) => {
+    try { return await run(); } catch (cause) {
+      console.error(`FAIL ${kind}: ${cause?.stack ?? cause}`);
+      error ??= new KnownFailure(kind, kind, { cause });
+      return null;
+    }
+  };
+  const counts = {};
+  for (const [name, read] of Object.entries(evidence)) counts[name] = await attempt('log-unreadable', read);
+  const passed = recorder.finish({ ...counts, error }).result === 'passed';
+  await attempt('cleanup-failed', () => cleanup(passed));
+  const result = recorder.finish({ ...counts, error });
+  console.log(`${result.result.toUpperCase()} ${await writeResult(dir, result)}`);
+  return result;
 }
 
 const same = (lane, result) => ['paseo', 'provider', 'suite', 'platform', 'upgradeFrom'].every((key) => lane[key] === result?.[key]);

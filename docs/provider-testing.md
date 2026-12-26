@@ -44,7 +44,7 @@ The [catalog](../tests/providers/catalog.mjs) lists the installs. `--root` must 
 
 The update never force-pushes and never writes to a branch that exists.
 
-A release already proposed or reported is not checked again until a manual run. `dry_run` checks the releases and writes nothing. To see what the next run would pick, with `gh` signed in, run
+A release that has the workflow's own pull request, open or closed, or its failure issue is not checked again until a manual run. `dry_run` checks the releases and writes nothing. To see what the next run would pick, with `gh` signed in, run
 
 ```sh
 GITHUB_REF=refs/heads/main node tests/providers/update-cli.mjs select --out /tmp/proposals
@@ -52,9 +52,9 @@ GITHUB_REF=refs/heads/main node tests/providers/update-cli.mjs select --out /tmp
 
 The jobs that start a new release have a read-only token and no secret. The job that can write starts no provider CLI and refuses pins that differ from the selected ones.
 
-Pull requests need **Allow GitHub Actions to create and approve pull requests** in the repository's Actions settings. Without it, a release that passed is pushed to its branch and the run fails. The run summary links to a prepared pull request for a maintainer to open.
+Pull requests need **Allow GitHub Actions to create and approve pull requests** in the repository's Actions settings. Without it, a release that passed is pushed to its branch and the run fails. The run summary names the pushed commit and links to a prepared pull request. Open it only while the branch is still at that commit.
 
-While such a branch waits, its own release is not checked again. Newer releases still are, and a failure still opens an issue. One that passes is named in the run summary with the link to the waiting branch, but it is not pushed and the run fails. Open the waiting pull request or delete its branch to have the newest release proposed. A branch that already had a pull request, open or closed, is not proposed again for the same release until a manual run.
+Only a pull request the workflow opened itself settles a release. A branch without one may have changed since its run, so its name counts for nothing, and neither does a pull request a person opened from it. The release is checked again each week and a failure still opens an issue. If it passes while such a branch exists, nothing is pushed. The run fails and links to the branch as unverified. Merge or delete the branch to have the newest release proposed.
 
 Checks on a pull request that GitHub Actions opened wait for a maintainer to select **Approve workflows to run**.
 

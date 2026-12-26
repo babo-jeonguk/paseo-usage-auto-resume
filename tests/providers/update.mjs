@@ -45,7 +45,7 @@ export const proposedVersions = (body, provider) => markedVersions([body], 'prov
 export const failedVersions = (texts, provider) => markedVersions(texts, 'provider-update-failure', provider);
 
 export const branchOf = ({ provider, candidate }, { GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt }) => `chore/provider-update-${provider}-${candidate}-${run}-${attempt}`;
-// The release a branch of `branchOf` proposes, or undefined for a branch of any other name.
+// The release a branch is named for, or undefined if `branchOf` does not give such names.
 export function branchVersion(branch, provider) {
   const [, name, version] = /^chore\/provider-update-([a-z]+)-(\d+\.\d+\.\d+)-\d+-\d+$/.exec(branch) ?? [];
   return name === provider ? version : undefined;
@@ -54,16 +54,18 @@ export function branchVersion(branch, provider) {
 // What `gh pr create` prints when the repository does not let Actions open pull requests.
 export const isCreationDisabled = (message) => message.includes('GitHub Actions is not permitted to create or approve pull requests');
 
-export function waitingText({ provider, branch, title, body, passed }, { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repository }) {
-  const query = new URLSearchParams({ expand: '1', ...(title && { title, body }) });
-  const { name } = PROVIDERS[provider];
-  return `### ${name}: branch waiting for a pull request
+const compareUrl = (branch, { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repository }, text = {}) =>
+  `${server}/${repository}/compare/main...${branch}?${new URLSearchParams({ expand: '1', ...text })}`;
 
-No pull request was opened. The branch \`${branch}\` holds the pins of a release that passed. [Open the pull request](${server}/${repository}/compare/main...${branch}?${query}), or delete the branch. Until then newer releases are checked but not pushed.
-${passed ? `
-${name} ${passed.candidate} passed in [this run](${passed.runUrl}) and was not pushed.
-` : ''}`;
-}
+export const unopenedText = ({ provider, branch, commit, title, body }, env) => `### ${PROVIDERS[provider].name}: open the pull request by hand
+
+No pull request was opened. This run pushed the pins that passed as commit \`${commit}\` on \`${branch}\`. If the branch is still at that commit, [open the pull request](${compareUrl(branch, env, { title, body })}). Otherwise delete the branch and run the update again.
+`;
+
+export const heldBackText = ({ provider, candidate, runUrl }, branch, env) => `### ${PROVIDERS[provider].name}: ${candidate} passed but was not pushed
+
+${PROVIDERS[provider].name} ${candidate} passed in [this run](${runUrl}). An earlier branch, \`${branch}\`, is still there, and what it holds now was not verified. [Compare it with main](${compareUrl(branch, env)}), then merge or delete it to have the newest release proposed.
+`;
 
 export const prTitle = ({ provider, candidate }) => `chore(providers): pin ${PROVIDERS[provider].name} ${candidate}`;
 export const failureTitle = (provider) => `${PROVIDERS[provider].name} update fails the provider checks`;
@@ -73,8 +75,8 @@ const facts = ({ provider, candidate, pinned, runUrl }) => `- Pinned: ${pinned}
 - Release notes: ${PROVIDERS[provider].notes(candidate)}
 - Run: ${runUrl}`;
 
-export const prBody = ({ tested, older = [], ...update }) => `${marker('provider-update', update)}
-Moves the test pin of ${PROVIDERS[update.provider].name} from \`${update.pinned}\` to \`${update.candidate}\`. The pins in this pull request are the ones the run installed.
+export const prBody = ({ tested, commit, older = [], ...update }) => `${marker('provider-update', update)}
+Moves the test pin of ${PROVIDERS[update.provider].name} from \`${update.pinned}\` to \`${update.candidate}\`. The run installed the pins of commit ${commit}; a later commit on this branch was not part of it.
 
 ${facts(update)}
 - Checked on: ${tested}

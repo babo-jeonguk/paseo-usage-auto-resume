@@ -9,8 +9,9 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { listeningPorts } from '../../e2e/support/daemon.mjs';
 import { endOwnedProcesses } from '../../e2e/support/processes.mjs';
-import { providerConfig } from '../../e2e/support/providers.mjs';
+import { providerConfig, SELF_UPDATE_OFF } from '../../e2e/support/providers.mjs';
 import { claimRoot, sandboxEnv } from '../../e2e/support/sandbox.mjs';
+import { PROVIDERS } from '../providers/catalog.mjs';
 import { DeadlinePassed, runResources } from '../../e2e/run-resources.mjs';
 
 const folder = async (t) => {
@@ -96,17 +97,24 @@ test('only a process started for this run is ended', linuxOnly, async (t) => {
   assert.deepEqual(others.map(({ pid }) => alive(pid)), [true, true, true]);
 });
 
-test('a process that cannot be ended fails the run, but does not hide why the scenario failed', async () => {
-  const stuck = () => runResources({ endOwnedProcesses: () => [4242], leftoverMs: 50 });
-  await assert.rejects(stuck().use(async () => {}), /4242/);
-  await assert.rejects(stuck().use(async () => { throw new Error('the scenario'); }), /the scenario/);
+test('a process of the run that the system refuses to end fails the run, but does not hide why the scenario failed', linuxOnly, async (t) => {
+  const mark = { UAR_E2E_RUN: await folder(t) }, own = await idle(mark);
+  t.after(() => own.kill('SIGKILL'));
+  const refusing = (code) => () => runResources({ leftoverMs: 50, endOwnedProcesses: () => endOwnedProcesses(mark, () => { throw Object.assign(new Error(code), { code }); }) });
+  const refused = refusing('EPERM'), alreadyGone = refusing('ESRCH');
+  await assert.rejects(refused().use(async () => {}), new RegExp(`processes ${own.pid} `));
+  await assert.rejects(refused().use(async () => { throw new Error('the scenario'); }), /the scenario/);
+  await alreadyGone().use(async () => {});
 });
 
-test('no pinned CLI replaces itself while a run uses it', async (t) => {
-  const suites = ['claude', 'antigravity', 'opencode'];
-  const providers = await providerConfig({ root: await folder(t), suites, binaries: {}, paseoVersion: '0.22.1', modelUrl: 'http://127.0.0.1:1', proxyUrl: 'http://127.0.0.1:2' });
-  assert.deepEqual(suites.map((name) => [providers[name].env.DISABLE_AUTOUPDATER, providers[name].env.AGY_CLI_DISABLE_AUTO_UPDATE, providers[name].env.OPENCODE_DISABLE_AUTOUPDATE].filter(Boolean)),
-    [['1'], ['true'], ['1']]);
+test('the daemon gives each CLI what keeps a pinned install from replacing itself', async (t) => {
+  const providers = await providerConfig({ root: await folder(t), suites: Object.keys(PROVIDERS), binaries: {}, paseoVersion: '0.22.1', modelUrl: 'http://127.0.0.1:1', proxyUrl: 'http://127.0.0.1:2' });
+  const given = (name, policy) => Object.fromEntries(Object.keys(policy).map((key) => [key, providers[name].env[key]]));
+  for (const [name, { selfUpdate }] of Object.entries(PROVIDERS)) {
+    assert.equal(selfUpdate, SELF_UPDATE_OFF[name], `${name}: the catalog and the daemon share one policy`);
+    assert.deepEqual(given(name, selfUpdate), selfUpdate, name);
+  }
+  assert.deepEqual(given('claude-sub', SELF_UPDATE_OFF.claude), SELF_UPDATE_OFF.claude);
 });
 
 test('a helper takes a free port and gives it up with the run', async () => {
