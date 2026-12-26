@@ -3,7 +3,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { DEFAULT_PROVIDER_SETTINGS } from "../../shared/settings";
 import { canceled, NEW_MESSAGE } from "./decisions";
 import { createHistoryStore, type HistoryRecord } from "./history";
 import type { Plan, Stop } from "./reservation";

@@ -702,6 +702,15 @@ test("reader: free reads only the agent's own session, latest idle record by seq
   assert.equal(f.calls.fetches, 0);
 });
 
+test("reader: a session OpenCode 1 created is judged by its records, not by that version", async (t) => {
+  const data = await openCodeData(t);
+  data.session(SESSION, "1.18.23");
+  data.message(SESSION, "idle", 10, LIVE_FREE_IDLE);
+  const read = createOpenCodeUsageReader(fakes());
+  assert.deepEqual((await read(launchFor(data.xdg), { id: "a", model: FREE_MODEL, sessionId: SESSION }, at, "usage")).windows,
+    [{ id: "opencode:free", usedPct: 100, resetAt: LIVE_FREE_RESET }]);
+});
+
 test("reader: records older OpenCode wrote without a dedicated free-limit type are never resumed as free", async (t) => {
   const data = await openCodeData(t);
   data.session(SESSION, "2.1.1");
@@ -727,6 +736,7 @@ test("reader: missing models and databases wait for verification", async (t) => 
   assert.deepEqual(await read(launchFor(data.xdg), { ...agent, model: undefined }, at, "usage"), unknown);
   assert.deepEqual(await read(launchFor(join(data.xdg, "missing")), agent, at, "usage"), unknown, "no database");
   assert.deepEqual(await read(launchFor(join(data.xdg, "missing")), { ...agent, model: FREE_MODEL }, at, "usage"), unknown);
+  assert.deepEqual(await read(launchFor(join(data.xdg, "missing")), { ...agent, model: "anthropic/claude-opus-5-5" }, at, "usage"), { auth: "api", status: "unknown" }, "another provider needs no database");
   assert.equal(f.calls.fetches, 0);
 });
 

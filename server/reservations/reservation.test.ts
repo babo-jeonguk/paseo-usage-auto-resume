@@ -1,7 +1,7 @@
 import { replanOverload } from "./reservation";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isSameJob, noted, pinned, planFor, postponed, replan, rescheduled, sent, switched, verified, type Plan, type Stop } from "./reservation";
+import { isSameJob, pinned, planFor, postponed, replan, sent, verified, type Plan, type Stop } from "./reservation";
 import type { SubscriptionCheck } from "../accounts/quota";
 import type { ResumeJob } from "./reservation-row";
 

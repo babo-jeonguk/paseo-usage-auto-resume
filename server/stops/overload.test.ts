@@ -72,3 +72,12 @@ test("Claude reads only the short final synthetic notice", () => {
   assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice), { type: "user_message", text: "Next task" }]), "claude"), false);
   assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice), assistant("Done")]), "claude"), false);
 });
+
+test("Claude's closing notice joins the chunks of one message, also with another plugin's row between them", () => {
+  const chunk = (text: string, messageId: string): AgentTimelineItem => ({ type: "assistant_message", text, messageId });
+  const row: AgentTimelineItem = { type: "plugin", id: "r1", pluginId: "stats", kind: "turn-stats", version: 1, data: {} };
+  for (const [last, stops] of [["m", true], ["other", false]] as const) {
+    const items: AgentTimelineItem[] = [chunk("API Error: 529 ", "m"), row, chunk("Overloaded.", last)];
+    assert.equal(detectOverloadStop(latestPromptEvidence({ kind: "completed" }, items), "claude"), stops, last);
+  }
+});

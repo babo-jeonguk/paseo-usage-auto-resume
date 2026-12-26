@@ -2,11 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { HistoryEntry } from "../../shared/rpc";
 import type { AgentRead } from "../paseo/paseo";
-import { createPaseoBinder } from "../paseo/paseo-adapter";
 import { createReservationLists } from "./reservation-lists";
 import type { PaseoAgent } from "../paseo/paseo-types";
 import type { ResumeJob } from "./reservation-row";
-import { rawPaseo, scriptedPaseo, unreadable } from "../paseo/test-paseo";
+import { scriptedPaseo, unreadable } from "../paseo/test-paseo";
 
 const DUE = "2026-10-06T05:02:00.000Z", LATER = "2026-10-06T09:00:00.000Z";
 const CLOSED = new Error("Daemon client closed");

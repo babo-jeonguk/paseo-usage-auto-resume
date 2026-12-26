@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { DaemonConfig } from "../paseo/paseo";
-import { cliFor } from "./provider-config";
 import { discoverProviders } from "./providers";
 import { scriptedPaseo } from "../paseo/test-paseo";
-import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, PROMPT_MAX_CHARS, providerSettings, ProviderSettingsSchema, ResumeSettingsSchema } from "../../shared/settings";
+import { DEFAULT_PROVIDER_SETTINGS, isProviderOn, PROMPT_MAX_CHARS, providerSettings, ProviderSettingsSchema, ResumeSettingsSchema } from "../../shared/settings";
 
 
 const migrate = (values: unknown, fromVersion: number) => providerSettings.migrate!(values, fromVersion);

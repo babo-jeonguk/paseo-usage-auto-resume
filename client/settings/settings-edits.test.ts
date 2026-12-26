@@ -163,7 +163,8 @@ test("a conflict offers Reload, which clears the note and resends nothing", asyn
   const reloaded = press(r.ready().labs.note);
   await r.doc.answer(true);
   await reloaded;
-  assert.equal(r.ready().labs.note, null);
+  r.doc.publish({ saveError: CONFLICT });
+  assert.equal(r.ready().labs.note, null, "a later error is not told beside the reloaded control");
   assert.deepEqual(r.doc.writes.map((write) => write.op), ["save", "reload"]);
 });
 
@@ -264,6 +265,8 @@ test("a failed reset stays readable once the settings cannot be read at all", as
     await d.doc.answer(false);
     d.doc.publish({ status: "error", saveError: CONFLICT });
     assert.equal(told(d.render().documentReset.note), "Settings changed elsewhere. Reload and try again.");
+    void d.render().retryRead();
+    assert.deepEqual(d.doc.writes.map((write) => write.op), ["reset", "reload"]);
   }
 });
 
