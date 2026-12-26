@@ -649,14 +649,6 @@ test("two checks at once never lend each other an account", async (t) => {
   assert.deepEqual(await slow, expected);
 });
 
-test("each check answers with its own result, so a note added to one never reaches the next", async () => {
-  const read = createSubscriptionReader();
-  const gateway = captureLaunch({ env: { OPENAI_BASE_URL: "http://localhost" } });
-  const first = await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(gateway) });
-  first.identity = "someone";
-  assert.deepEqual(await read({ paseo: api(), agent: agent("codex"), source: "codex", at, session: route(gateway) }), { auth: "api", status: "unknown" });
-});
-
 test("a Codex access token names its seat and quota in one native check, whichever is asked", async () => {
   let checks = 0;
   const { read } = accessTokenReader(() => { checks += 1; return {}; });

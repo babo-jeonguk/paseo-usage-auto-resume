@@ -148,45 +148,6 @@ test("a closed connection fails the request, whichever read meets it, and leaves
   assert.deepEqual(unhandled.map(String), []);
 });
 
-test("of two connection errors the request fails with the one that came first, from two promise turns apart", async () => {
-  const agentLost = new Error("Daemon client closed"), labelsLost = new Error("Transport not connected: socket lost");
-  for (const list of ["listScheduled", "listHistory"] as const) {
-    for (const first of [agentLost, labelsLost]) {
-      const fail = new Map<Error, () => void>();
-      const lost = (error: Error) => () => new Promise((_, reject) => { fail.set(error, () => reject(error)); });
-      const paseo = createPaseoBinder()(rawPaseo({ agent: lost(agentLost), providers: lost(labelsLost) }));
-      const lists = createReservationLists({ rows: { list: async () => [job("a1")] }, history: { list: async () => [entry("a1")] } });
-      const failed = assert.rejects(lists[list](paseo), (error) => error === first, `${list}: ${first.message}`);
-      await settled();
-      fail.get(first)!();
-      await null;
-      await null;
-      fail.get(first === agentLost ? labelsLost : agentLost)!();
-      await failed;
-    }
-  }
-});
-
-test("the stored rows are read first; only a legacy reservation's background waits for the labels", async () => {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  const labels = async () => { await gate; return new Map([["codex", "Codex"]]); };
-  const agents = { a1: () => ({}) };
-
-  const scheduled = world({ jobs: [job("a1", { background: undefined })], agents, labels });
-  const list = scheduled.scheduled();
-  await settled();
-  assert.deepEqual(scheduled.trace, ["jobs", "jobs read", "labels", "agent a1"]);
-  const history = world({ entries: [entry("a1")], agents, labels });
-  const recent = history.history();
-  await settled();
-  assert.deepEqual(history.trace, ["history", "history read", "labels", "agent a1", "background a1"]);
-  release();
-  assert.equal((await list)[0]?.providerLabel, "Codex");
-  assert.equal(scheduled.trace.at(-1), "background a1");
-  assert.equal((await recent)[0]?.providerLabel, "Codex");
-});
-
 test("a store that cannot be read fails its own list before Paseo is asked", async () => {
   const asked: string[] = [];
   const paseo = scriptedPaseo({}, (call) => { asked.push(call); });

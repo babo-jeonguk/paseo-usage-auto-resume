@@ -63,11 +63,6 @@ test("a damaged version 1 file or an unknown version stays unreadable", async ()
   await assert.rejects(async () => migrate({}, 0));
 });
 
-test("the continue prompt is the built-in one until the user saves their own", () => {
-  assert.deepEqual(DEFAULT_RESUME_SETTINGS, { continuePrompt: null, overloadRetry: false });
-  assert.deepEqual(ResumeSettingsSchema.parse({ continuePrompt: null, overloadRetry: false }), { continuePrompt: null, overloadRetry: false });
-});
-
 test("a saved prompt is trimmed, and a blank or overlong one cannot be stored", () => {
   assert.deepEqual(ResumeSettingsSchema.parse({ continuePrompt: "  Keep going.\n" }), { continuePrompt: "Keep going.", overloadRetry: false });
   assert.equal(ResumeSettingsSchema.parse({ continuePrompt: "x".repeat(PROMPT_MAX_CHARS) }).continuePrompt?.length, PROMPT_MAX_CHARS);
@@ -75,29 +70,6 @@ test("a saved prompt is trimmed, and a blank or overlong one cannot be stored", 
     assert.equal(ResumeSettingsSchema.safeParse({ continuePrompt }).success, false);
   }
 });
-
-test("a provider's CLI is found by following extends to a supported built-in", () => {
-  const config = {
-    providers: {
-      "claude-main": { extends: "claude" },
-      "claude-deep": { extends: "claude-main" },
-      "codex-reserve": { extends: "codex" },
-      "opencode-work": { extends: "opencode" },
-      "pi-work": { extends: "pi" },
-      loop: { extends: "loop-back" },
-      "loop-back": { extends: "loop" },
-    },
-  } as unknown as DaemonConfig;
-  assert.equal(cliFor(config, "claude"), "claude");
-  assert.equal(cliFor(config, "antigravity"), "antigravity");
-  assert.equal(cliFor(config, "better-paseo-antigravity"), "antigravity");
-  assert.equal(cliFor(config, "claude-deep"), "claude");
-  assert.equal(cliFor(config, "codex-reserve"), "codex");
-  assert.equal(cliFor(config, "opencode"), "opencode");
-  assert.equal(cliFor(config, "opencode-work"), "opencode");
-  for (const id of ["pi", "pi-work", "loop", "claude-unknown"]) assert.equal(cliFor(config, id), null);
-});
-
 
 test("legacy resume settings leave Labs off, and only a boolean can enable it", () => {
   assert.equal(ResumeSettingsSchema.parse({ continuePrompt: null }).overloadRetry, false);

@@ -56,6 +56,11 @@ function fixture(t: TestContext, seed?: ScheduledJob[]) {
   };
 }
 
+/** The steps in order, but the refreshes at the end sorted: they start together, so their order means nothing. */
+const steps = (log: string[]) => {
+  const at = log.findIndex((step) => step === "wake" || step.startsWith("invalidate "));
+  return [...log.slice(0, at), ...log.slice(at).sort()];
+};
 const unused = async (): Promise<never> => { throw new Error("unexpected RPC"); };
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -77,7 +82,7 @@ test("a list switch shows at once, sends the pin the row showed and ends without
   assert.deepEqual(sent, [{ ...pin(a), enabled: false }]);
   answer.resolve({ changed: true });
   await done;
-  assert.deepEqual(f.log, ["cancel", "rpc", "wake", "invalidate history", "invalidate jobs"]);
+  assert.deepEqual(steps(f.log), ["cancel", "rpc", "invalidate history", "invalidate jobs", "wake"]);
 });
 
 test("a list move closes its time editor first, turns the row on and sorts it, all before the answer", async (t) => {
@@ -93,7 +98,7 @@ test("a list move closes its time editor first, turns the row on and sorts it, a
   }).move, { job: a, dueAt: at(5) });
   assert.deepEqual(sent, [{ ...pin(a), newDueAt: at(5) }]);
   assert.deepEqual(f.events, [{ type: "moved", reservation: a.id }]);
-  assert.deepEqual(f.log, ["dispatch moved", "cancel", "rpc", "wake", "invalidate history", "invalidate jobs"]);
+  assert.deepEqual(steps(f.log), ["dispatch moved", "cancel", "rpc", "invalidate history", "invalidate jobs", "wake"]);
 });
 
 test("a list change waits for its jobs refresh but not for history", async (t) => {
@@ -128,7 +133,7 @@ test("a failed list change undoes only its own row, whatever else changed meanwh
     answer.reject(new Error("offline"));
     await assert.rejects(done, /offline/);
     assert.deepEqual(f.jobs(), [{ ...a, note: "later" }, { ...b, enabled: false }, added], name);
-    assert.deepEqual(f.log.slice(-4), ["toast error: offline", "wake", "invalidate history", "invalidate jobs"], name);
+    assert.deepEqual(steps(f.log).slice(-4), ["toast error: offline", "invalidate history", "invalidate jobs", "wake"], name);
   }
 });
 
@@ -193,7 +198,7 @@ test("a bulk switch sends the shown pins and reports the server's count, zero in
     await f.run(list(f, { setAllEnabled: async (input) => { sent.push(input); return { changed }; } }).bulk, { enabled: false, jobs: [a, off] });
     assert.deepEqual(sent, [{ enabled: false, jobs: [pin(a), pin(off)] }]);
     assert.deepEqual(f.jobs(), [{ ...a, enabled: false }, off, late]);
-    assert.deepEqual(f.log, ["cancel", `toast plain: ${message}`, "wake", "invalidate history", "invalidate jobs"]);
+    assert.deepEqual(steps(f.log), ["cancel", `toast plain: ${message}`, "invalidate history", "invalidate jobs", "wake"]);
   }
 });
 
@@ -270,12 +275,12 @@ test("a popover change waits for the answer, then updates the shared list and co
   await done;
   assert.deepEqual(sent, [{ ...pin(a), newDueAt: at(5) }]);
   assert.deepEqual(f.jobs(), [b, { ...a, dueAt: at(5), enabled: true }]);
-  assert.deepEqual(f.log, ["cancel", "dispatch moved", "toast plain: Resume time updated", "wake", "invalidate jobs"]);
+  assert.deepEqual(steps(f.log), ["cancel", "dispatch moved", "toast plain: Resume time updated", "invalidate jobs", "wake"]);
 
   const g = fixture(t, [a, b]);
   await g.run(controls(g, { setEnabled: async () => ({ changed: true }) }).action, { kind: "toggle", job: a, enabled: true });
   assert.deepEqual(g.jobs(), [{ ...a, enabled: true }, b]);
-  assert.deepEqual(g.log, ["cancel", "toast plain: Auto Resume turned on", "wake", "invalidate jobs"]);
+  assert.deepEqual(steps(g.log), ["cancel", "toast plain: Auto Resume turned on", "invalidate jobs", "wake"]);
 });
 
 test("an acknowledged popover change does not touch a row that moved or was replaced meanwhile", async (t) => {
@@ -295,7 +300,7 @@ test("a refused or failed popover change keeps the list and the open editor", as
   await assert.rejects(f.run(controls(f, { reschedule: async () => refusal }).action, { kind: "move", job: a, dueAt: at(5) }));
   assert.deepEqual(f.jobs(), [a]);
   assert.deepEqual(f.events, []);
-  assert.deepEqual(f.log, ["cancel", "toast error: This agent is continuing now.", "wake", "invalidate jobs"]);
+  assert.deepEqual(steps(f.log), ["cancel", "toast error: This agent is continuing now.", "invalidate jobs", "wake"]);
 });
 
 test("only a sent continue leaves the list and closes the popover, after its toast", async (t) => {
@@ -325,7 +330,7 @@ test("only a sent continue leaves the list and closes the popover, after its toa
     assert.deepEqual(answer, result);
     assert.deepEqual(sent, [pin(a)]);
     assert.equal(f.jobs()!.length, result.result === "sent" ? 1 : 2);
-    assert.deepEqual(f.log, ["cancel", `toast ${toast}`, ...(result.result === "sent" ? ["close"] : []), "wake", "invalidate jobs", "invalidate history"]);
+    assert.deepEqual(steps(f.log), ["cancel", `toast ${toast}`, ...(result.result === "sent" ? ["close"] : []), "invalidate history", "invalidate jobs", "wake"]);
   }
 });
 
@@ -355,7 +360,7 @@ test("a Resume now without an answer says so, refreshes both lists and waits for
     assert.equal(finished, false, `still waiting for ${last}`);
     refetches[last].resolve();
     await done;
-    assert.deepEqual(f.log, ["cancel", "toast error: Resume now didn’t finish. Refresh to see whether the continue was sent.", "wake", "invalidate jobs", "invalidate history"]);
+    assert.deepEqual(steps(f.log), ["cancel", "toast error: Resume now didn’t finish. Refresh to see whether the continue was sent.", "invalidate history", "invalidate jobs", "wake"]);
   }
 });
 
@@ -367,7 +372,7 @@ test("a saved note follows its reservation wherever it moved and answers its own
   await f.run(edit, { note: "  look at CI \n", reservation: a.id, opened });
   assert.deepEqual(sent, [{ agentId: "a", id: a.id, note: "  look at CI \n" }]);
   assert.deepEqual(f.jobs(), [{ ...a, dueAt: at(6), note: "look at CI" }]);
-  assert.deepEqual(f.log, ["cancel", "toast success: Extra instructions saved", "dispatch saved", "wake", "invalidate jobs"]);
+  assert.deepEqual(steps(f.log), ["cancel", "toast success: Extra instructions saved", "dispatch saved", "invalidate jobs", "wake"]);
   const last = f.events.at(-1)!;
   assert.ok(last.type === "saved" && last.opened === opened);
 
@@ -387,11 +392,11 @@ test("a refused or failed note keeps the list and tells the opening that sent it
     await f.run(noteEdit({ ...f.common, agentId: "a", setNote: async () => ({ changed: false, reason }) }), { note: "new", reservation: a.id, opened });
     assert.deepEqual(f.jobs(), [a]);
     assert.deepEqual(f.events, [{ type: "refused", opened, problem }]);
-    assert.deepEqual(f.log, ["cancel", "dispatch refused", "wake", "invalidate jobs"]);
+    assert.deepEqual(steps(f.log), ["cancel", "dispatch refused", "invalidate jobs", "wake"]);
   }
   const f = fixture(t, [a]);
   await assert.rejects(f.run(noteEdit({ ...f.common, agentId: "a", setNote: () => Promise.reject(new Error("offline")) }), { note: "new", reservation: a.id, opened }));
   assert.deepEqual(f.jobs(), [a]);
   assert.deepEqual(f.events, [{ type: "failed", opened, problem: "Couldn’t save the extra instructions. Try again." }]);
-  assert.deepEqual(f.log, ["cancel", "dispatch failed", "wake", "invalidate jobs"]);
+  assert.deepEqual(steps(f.log), ["cancel", "dispatch failed", "invalidate jobs", "wake"]);
 });

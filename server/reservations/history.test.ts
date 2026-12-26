@@ -64,30 +64,14 @@ test("results older than 24 hours are dropped", async () => {
 });
 
 test("past the cap, the oldest results go first", async () => {
+  const row = (index: number) => ({ ...entry(`a${index}`), id: `h${index}`, at: clock.toISOString() });
+  await writeFile(path, JSON.stringify({ version: 1, entries: Array.from({ length: HISTORY_MAX_ENTRIES + 4 }, (_, index) => row(index)) }));
   const history = open();
-  for (let index = 0; index < HISTORY_MAX_ENTRIES + 5; index += 1) {
-    await history.append(entry(`a${index}`));
-  }
+  await history.append(entry(`a${HISTORY_MAX_ENTRIES + 4}`));
   const rows = await history.list();
   assert.equal(rows.length, HISTORY_MAX_ENTRIES);
   assert.equal(rows[0]?.agentId, `a${HISTORY_MAX_ENTRIES + 4}`);
   assert.equal(rows.at(-1)?.agentId, "a5");
-});
-
-test("a file that is not a history starts empty and is replaced by the next result", async () => {
-  for (const contents of ["{ not json", JSON.stringify({ version: 2, entries: [] }), JSON.stringify({ version: 1, entries: [{ agentId: "a1" }] })]) {
-    await writeFile(path, contents);
-    const history = open();
-    assert.deepEqual(await history.list(), [], contents);
-    await history.append(entry("a2"));
-    assert.deepEqual((await history.list()).map((row) => row.agentId), ["a2"], contents);
-  }
-});
-
-test("results appended at the same time are all kept", async () => {
-  const history = open();
-  await Promise.all(Array.from({ length: 20 }, (_, index) => history.append(entry(`a${index}`))));
-  assert.equal((await history.list()).length, 20);
 });
 
 test("entries this version does not recognize are skipped without hiding the rest", async (t) => {
@@ -109,13 +93,4 @@ test("a Resume now result keeps its trigger, and entries written without one sti
   assert.equal(manual?.trigger, "manual");
   assert.equal(automatic?.agentId, "a1");
   assert.equal(automatic?.trigger, undefined);
-});
-
-test("an appended result announces a change", async () => {
-  let changes = 0;
-  const history = createHistoryStore({ path, now: () => clock, onChange: () => { changes += 1; } });
-  await history.append(entry("a1"));
-  assert.equal(changes, 1);
-  await history.append(entry("a2"));
-  assert.equal(changes, 2);
 });

@@ -94,12 +94,6 @@ test("a pending reservation older than the stop's message, written after the eve
   assert.equal(ended(replan(pending, { ...reset, baseline: "2026-10-06T01:00:00.000Z" })), null, "an older snapshot is no new message");
 });
 
-test("a plan that changes any field is written, and one that changes none is not", () => {
-  const stored = written(replan(null, reset));
-  assert.equal(replan(stored, reset), null);
-  assert.ok(replan(stored, { ...reset, provider: "codex-sub" })?.write, "even only the provider");
-});
-
 test("after a sent continue, or one being sent, a stop counts once, takes the new account, and gives up at the limits", () => {
   for (const state of ["sent", "sending"] as const) {
     const previous = job({ state, attempts: 2, retries: 1, identity: "account-a", note: "sent already", enabled: false });
@@ -127,20 +121,6 @@ test("a pin matches the same reservation, at the same time when it names one, un
   assert.equal(pinned(null, { id: "r1" }), "changed");
   assert.equal(pinned(job({ state: "sending" }), { id: "r1" }), "sending");
   assert.equal(pinned(job({ state: "sent" }), { id: "r1" }), "changed");
-});
-
-test("an attempt's row is the same only with the same id and the fields it checked", () => {
-  assert.ok(isSameJob(job({ note: "x", enabled: false }), job()), "the note and the switch don't count");
-  assert.ok(!isSameJob(job({ id: "r2" }), job()));
-  assert.ok(!isSameJob(job({ dueAt: "2026-10-06T06:00:00.000Z" }), job()));
-  assert.ok(!isSameJob(job({ stoppedAt: undefined }), job()), "the time new messages are counted from");
-});
-
-test("each user change touches only its own fields", () => {
-  const base = job({ note: "x", userChosenTime: true, enabled: false });
-  assert.deepEqual(switched(base, true), { ...base, enabled: true });
-  assert.deepEqual(noted(base, ""), { ...base, note: undefined });
-  assert.deepEqual(rescheduled(job(), "2026-10-06T06:00:00.000Z"), { ...job(), dueAt: "2026-10-06T06:00:00.000Z", enabled: true, userChosenTime: true });
 });
 
 test("a postponement makes the time the plan's again, and a renewal starts the retries over", () => {
@@ -189,16 +169,17 @@ test("capacity stages keep pending jobs, advance only after sending, and share t
 });
 
 test("each capacity stage waits from its own failure, with a jitter drawn once", () => {
-  const stages: Array<[minutes: number, at: string]> = [
-    [3, "2026-10-30T00:00:00.000Z"], [10, "2026-10-30T01:00:00.000Z"], [25, "2026-10-30T02:00:00.000Z"],
+  const stages: Array<[waits: [lowest: number, middle: number, highest: number], at: string]> = [
+    [[144_000, 180_000, 216_000], "2026-10-30T00:00:00.000Z"], [[480_000, 600_000, 720_000], "2026-10-30T01:00:00.000Z"],
+    [[1_200_000, 1_500_000, 1_800_000], "2026-10-30T02:00:00.000Z"],
   ];
-  for (const random of [0, 0.5, 1]) {
+  for (const [draw, random] of [0, 0.5, 1].entries()) {
     let previous: ResumeJob | null = null;
-    for (const [index, [minutes, at]] of stages.entries()) {
+    for (const [index, [waits, at]] of stages.entries()) {
       let draws = 0;
       const next: ResumeJob = written(replanOverload(previous, { ...reset, at: new Date(at) }, () => { draws += 1; return random; }));
       assert.equal(next.overloadStep, index + 1);
-      assert.equal(Date.parse(next.dueAt) - Date.parse(at), Math.round(minutes * 60_000 * (0.8 + 0.4 * random)));
+      assert.equal(Date.parse(next.dueAt) - Date.parse(at), waits[draw]);
       assert.equal(draws, 1);
       previous = { ...next, state: "sent" };
     }

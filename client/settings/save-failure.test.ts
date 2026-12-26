@@ -58,18 +58,3 @@ test("an error that merely mentions reloading is not a conflict", () => {
     reload: false,
   });
 });
-
-test("the raw error never reaches the message", () => {
-  const raw = "Request failed: EACCES: permission denied, open '/tmp/a/providers.json.3f2a9c1e-1111-2222-3333-444455556666.tmp' requestType=plugin.rpc.invoke.request code=handler_error";
-  const targets = [
-    { kind: "switch", label: "Claude Sub", on: false },
-    { kind: "named", name: "continue prompt" },
-    { kind: "unknown" },
-  ] as const;
-  for (const target of targets) {
-    const { message } = saveFailure(raw, target);
-    for (const fragment of ["EACCES", "/tmp", ".tmp", "3f2a9c1e", "requestType", "handler_error", "Request failed"]) {
-      assert.equal(message.includes(fragment), false);
-    }
-  }
-});

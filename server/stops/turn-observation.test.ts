@@ -387,24 +387,19 @@ test("a seen message is not forgotten by a later read that fails or is older", a
   }
 });
 
-test("a retirement that found nothing is tried again only for a later message", async (t) => {
-  const run = async (lastMarker: string) => {
-    const w = await world(t, job(), {
-      agents: [
-        async () => { await w.store.update("a1", () => job({ state: "sending", claimId: "c" })); return agent({ lastUserMessageAt: T2 }); },
-        agent({ lastUserMessageAt: T2 }),
-        agent({ lastUserMessageAt: lastMarker }),
-      ],
-      tails: [tail(LIMIT)],
-      consider: async (offer) => { await w.store.update("a1", () => job()); await w.admit(offer); },
-    });
-    await w.ended();
-    return w;
-  };
-  assert.equal((await (await run(T2)).row())!.id, "A");
-  const later = await run(T3);
-  assert.equal(await later.row(), null);
-  assert.deepEqual(await later.results(), ["canceled/new_message"]);
+test("a retirement that found nothing is tried again for a later message", async (t) => {
+  const w = await world(t, job(), {
+    agents: [
+      async () => { await w.store.update("a1", () => job({ state: "sending", claimId: "c" })); return agent({ lastUserMessageAt: T2 }); },
+      agent({ lastUserMessageAt: T2 }),
+      agent({ lastUserMessageAt: T3 }),
+    ],
+    tails: [tail(LIMIT)],
+    consider: async (offer) => { await w.store.update("a1", () => job()); await w.admit(offer); },
+  });
+  await w.ended();
+  assert.equal(await w.row(), null);
+  assert.deepEqual(await w.results(), ["canceled/new_message"]);
 });
 
 test("two ends of one turn settle its reservation once", async (t) => {

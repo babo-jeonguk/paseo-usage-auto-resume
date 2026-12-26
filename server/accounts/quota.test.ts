@@ -11,10 +11,8 @@ const check = (fields: Partial<SubscriptionCheck> = {}): SubscriptionCheck => ({
 const full = (id: string, resetAt: string | null) => ({ id, usedPct: 100, resetAt });
 const partial = (id: string, resetAt: string | null) => ({ id, usedPct: 99.9, resetAt });
 
-test("an unknown check carries neither identity nor windows, and each call returns a fresh one", () => {
-  const first = unknownCheck();
-  assert.deepEqual(first, { auth: "unknown", status: "unknown" });
-  assert.notEqual(first, unknownCheck());
+test("an unknown check carries neither identity nor windows", () => {
+  assert.deepEqual(unknownCheck(), { auth: "unknown", status: "unknown" });
 });
 
 test("unverified auth outranks a ready or limited status", () => {

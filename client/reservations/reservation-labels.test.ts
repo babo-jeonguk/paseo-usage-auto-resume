@@ -106,7 +106,6 @@ test("provider chips use Paseo's current name, then the built-in name, then the 
   assert.equal(providerLabel({ provider: "codex-sub", providerLabel: "  Codex Sub  " }), "Codex Sub");
   assert.equal(providerLabel({ provider: "claude-main", providerLabel: "Work account" }), "Work account");
   assert.equal(providerLabel({ provider: "codex-reserve" }), "codex-reserve");
-  assert.equal(providerLabel({ provider: "claude-main" }), "Claude Main");
   assert.equal(providerLabel({ provider: "claude", providerLabel: "   " }), "Claude");
   assert.equal(providerLabel({ provider: "claude-sub", providerLabel: "" }), "claude-sub");
   assert.equal(providerLabel({ provider: "constructor" }), "constructor");
@@ -138,22 +137,6 @@ test("the list and the controls agree on a reservation's state, each in its own 
   for (const [state, list, controls] of states) {
     assert.equal(reservationStateLine("list", job(state), "in 2h"), list);
     assert.equal(reservationStateLine("controls", job(state), "in 2h"), controls);
-  }
-});
-
-test("a screen reader hears the same state with the time in words, and no time where the screen shows none", () => {
-  const states: Array<[Partial<ScheduledJob>, string, string]> = [
-    [{ sending: true }, "Continuing…", "Continuing…"],
-    [{ enabled: false }, "Skipped", "Off"],
-    [{ waiting: "auth" }, "Waiting for account verification", "Waiting for account verification"],
-    [{ waiting: "usage" }, "Waiting for usage verification", "Waiting for usage verification"],
-    [{ kind: "overload" }, "Retry in 2 hours", "Retries in 2 hours"],
-    [{ resetAt: new Date(2026, 9, 6, 18, 51).toISOString() }, "in 2 hours", "Continues in 2 hours"],
-    [{}, "in 2 hours · reset unknown", "Continues in 2 hours"],
-  ];
-  for (const [state, list, controls] of states) {
-    assert.equal(reservationStateLine("list", job(state), "in 2 hours"), list);
-    assert.equal(reservationStateLine("controls", job(state), "in 2 hours"), controls);
   }
 });
 

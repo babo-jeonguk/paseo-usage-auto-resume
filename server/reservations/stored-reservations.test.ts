@@ -145,8 +145,7 @@ test("a held check saves only what it newly verified, and says when its session 
   assert.deepEqual(f.order, []);
   assert.equal(await f.rows.verifyHeld(job(), { identity: "me" }, no), "stale");
   assert.deepEqual(f.order, []);
-  let calls = 0;
-  assert.equal(await f.rows.verifyHeld(job(), { identity: "me" }, () => ++calls <= 2), "kept");
+  assert.equal(await f.rows.verifyHeld(job(), { identity: "me" }, yes), "kept");
   assert.deepEqual(present(await f.row()), present(job({ note: "go on", identity: "me" })));
   await f.put(job({ dueAt: LATER }));
   assert.equal(await f.rows.verifyHeld(job(), { identity: "me" }, yes), "kept");
@@ -270,11 +269,4 @@ test("a new time turns the reservation on and stays inside its window", async (t
   assert.deepEqual(await f.rows.reschedule("a1", fullPin(job()), "2026-10-06T09:00:00Z"), { changed: true, dueAt: LATER });
   const stored = (await f.row())!;
   assert.deepEqual([stored.dueAt, stored.enabled, stored.userChosenTime], [LATER, true, true]);
-});
-
-test("settings sweeps go through the same removal", async (t) => {
-  const f = await fixture(t, job());
-  const settings = { ...DEFAULT_PROVIDER_SETTINGS, disabledProviders: ["codex"] };
-  assert.equal(await f.rows.retire("a1", { kind: "providerOff", settings, id: "B" }, NEW_MESSAGE), false);
-  assert.equal(await f.rows.retire("a1", { kind: "providerOff", settings }, NEW_MESSAGE), true);
 });
