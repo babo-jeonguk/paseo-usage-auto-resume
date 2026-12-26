@@ -12,7 +12,8 @@ export interface ProviderTrust {
   readonly settings: ProviderSettings;
   unchanged(): boolean;
   removedAtRead(bound: BoundGateway): boolean;
-  use(check: SubscriptionCheck, bound?: BoundGateway): "current" | "bound-only" | "none";
+  useForRow(check: SubscriptionCheck, bound: BoundGateway): "current" | "bound-only" | "none";
+  checkIsCurrent(check: SubscriptionCheck): boolean;
 }
 
 export interface GatewayTrust {
@@ -78,10 +79,11 @@ export function createGatewayTrust(source: () => Promise<ProviderSettings | null
       settings,
       unchanged,
       removedAtRead: (bound) => trustRemoved({ ...bound, provider }, settings),
-      use: (check, bound) => {
-        if ((!onGateway(check) && !bound?.gatewayUrl) || unchanged()) return "current";
-        return bound?.gatewayUrl && !removedNow({ ...bound, provider }) ? "bound-only" : "none";
+      useForRow: (check, bound) => {
+        if ((!onGateway(check) && !bound.gatewayUrl) || unchanged()) return "current";
+        return bound.gatewayUrl && !removedNow({ ...bound, provider }) ? "bound-only" : "none";
       },
+      checkIsCurrent: (check) => !onGateway(check) || unchanged(),
     };
   }
   return { observe, read, removedNow };

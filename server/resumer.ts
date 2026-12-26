@@ -1,4 +1,4 @@
-import type { SubscriptionReader } from "./accounts/account-request";
+import { forGatewayCheck, type SubscriptionReader } from "./accounts/account-request";
 import type { Paseo } from "./paseo/paseo";
 import { subscriptionModel, titleOf, type AgentTimelineEntry, type AgentTimelineItem, type PaseoAgent } from "./paseo/paseo-types";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
@@ -163,6 +163,12 @@ export function createResumer(options: {
   ): Promise<void> {
     const { resetAt: stated, at: observedAt, overload } = seen;
     const observation = origin.kind === "live" ? origin.offer.session : origin.session;
+    const admitStop = async (): Promise<Admitted | null> => {
+      if (origin.kind === "live") return origin.offer.admit(source);
+      const latest = await paseo.agent(agent.id);
+      const guard = observation.admit(seen.provider, latest, "allow");
+      return guard && { guard, seen: null, baseline: origin.baseline };
+    };
     observation.bindFirst(agent);
     if (isSubagent(agent) || agent.provider !== seen.provider) return;
     if (overload && !(await overloadRetry())) return;
@@ -190,8 +196,8 @@ export function createResumer(options: {
     // A notice with a reset time, or an overload, already decides when to continue. The check then only has to identify
     // the account, so `mode` must be `identity`.
     const check = await readSubscription({
-      paseo, agent, source, at, session, mode: stated || overload ? "identity" : "usage", trustedGateways: settings.trustedGateways,
-      gatewayContext: { for: "planning", observed, holds: () => read.unchanged() && session.holds() },
+      paseo, agent, source, at, mode: stated || overload ? "identity" : "usage",
+      ...forGatewayCheck(read, session, { for: "planning", observed }),
     });
     // The provider was switched to another CLI during the check, so nothing may be planned: the reservation would name
     // the old CLI, and delivery cancels a reservation whose CLI the provider no longer runs. For a live stop the new
@@ -203,7 +209,7 @@ export function createResumer(options: {
     if (check.auth === "api") {
       // Only the reservation may be removed here, not what `sessions` knows: the session stays open, and its next stop
       // must be judged by the same route.
-      const admitted = await admitStop(paseo, agent, source, seen, origin, observation);
+      const admitted = await admitStop();
       if (!admitted) return;
       const request: Exclude<Retire, { kind: "turnSent" }> = admitted.seen
         ? { kind: "api", provider: seen.provider, seen: admitted.seen }
@@ -215,7 +221,7 @@ export function createResumer(options: {
     const background = await paseo.isBackground(agent);
     if (background && !settings.resumeBackground) return;
     if (overload && !(await overloadRetry())) return;
-    const admitted = await admitStop(paseo, agent, source, seen, origin, observation);
+    const admitted = await admitStop();
     if (!admitted) return;
     const resetAt = admitted.confirmed ? admitted.confirmed.resetAt : stated;
     if (stated && !resetAt) return;
@@ -230,7 +236,7 @@ export function createResumer(options: {
     // still prevent the reservation. After a change of the gateway's trust, the usage read before it must not set the
     // due time.
     const plan = (): Plan | null => {
-      const allowed = read.use(check, { cli: source, gatewayUrl });
+      const allowed = read.useForRow(check, { cli: source, gatewayUrl });
       if (allowed === "none") return null;
       return resetAt ? { kind: "reset", resetAt } : planFor(allowed === "current" ? check : { auth: check.auth, status: "unknown" }, at);
     };
@@ -248,21 +254,6 @@ export function createResumer(options: {
       titleOf(agent),
     );
     if (written) await settingsRetirement.afterPlan(written);
-  }
-
-  async function admitStop(
-    paseo: Paseo,
-    agent: PaseoAgent,
-    source: UsageSource,
-    seen: SeenStop,
-    origin: StopOrigin,
-    observation: Observation,
-  ): Promise<Admitted | null> {
-    if (origin.kind === "live") return origin.offer.admit(source);
-    const read = await paseo.agent(agent.id);
-    const guard = observation.admit(seen.provider, read, "allow");
-    if (!guard) return null;
-    return { guard, seen: null, baseline: origin.baseline };
   }
 
   async function considerLiveStop(paseo: Paseo, offer: LiveStopOpportunity): Promise<void> {

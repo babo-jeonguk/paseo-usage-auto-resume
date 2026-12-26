@@ -323,7 +323,8 @@ test("a turn proven ordinary late ends its own reservation once, whatever became
     const pending = await run(job(), done, agent(), (w) => w.sessions.closed("a1"));
     assert.equal(await pending.row(), null);
     assert.deepEqual(await pending.results(), ["canceled/turn_finished"]);
-    assert.equal(pending.trace.filter((read) => read === "tail").length, 2);
+    assert.deepEqual(pending.permits, asked ? [null] : []);
+    assert.deepEqual(pending.trace, [...FIRST, "tail", "labs", "agent", "jobs", "history"], "a permit that was refused is not followed by a second settlement");
     const sent = await run(job({ state: "sent" }), done);
     assert.equal(await sent.row(), null);
     assert.deepEqual(await sent.results(), []);
