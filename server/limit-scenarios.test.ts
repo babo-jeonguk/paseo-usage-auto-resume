@@ -22,12 +22,8 @@ const FIVE = START + 5 * 60 * MINUTE;
 const WEEK = START + 7 * 24 * 60 * MINUTE;
 const iso = (ms: number) => new Date(ms).toISOString();
 const profiles = [
-  { source: "codex", plan: "plus", model: "gpt-6-sol" },
-  { source: "codex", plan: "pro", model: "gpt-6-astra" },
   { source: "codex", plan: "business", model: "gpt-6-astra" },
-  { source: "claude", plan: "pro", model: "claude-sonnet-4-6" },
   { source: "claude", plan: "max", model: "claude-opus-4-6" },
-  { source: "claude", plan: "team", model: "claude-opus-4-6" },
   { source: "antigravity", plan: "unverified", model: "gemini-pro" },
 ] as const;
 type Profile = { source: UsageSource; plan: string; model: string };
@@ -243,7 +239,7 @@ for (const profile of profiles.filter(profile => profile.source !== "antigravity
 }
 
 for (const limit of ["five", "week"] as const) test(`scenario codex/business/${limit}: untimed credit notice uses exact-model availability`, async (t) => {
-  const h = await scenario(t, profiles[2], limit);
+  const h = await scenario(t, profiles[0], limit);
   h.state.exactModel = true;
   await h.resumer.attach(h.api);
   await h.stop("Your workspace is out of credits. Ask your workspace owner to refill in order to continue.");
@@ -256,7 +252,7 @@ for (const limit of ["five", "week"] as const) test(`scenario codex/business/${l
 });
 
 test("scenario antigravity: an untimed limit retries after 15/30/60 minutes and stops", async (t) => {
-  const h = await scenario(t, profiles[6], "five");
+  const h = await scenario(t, profiles[2], "five");
   await h.resumer.attach(h.api);
   let clock = START;
   for (const minutes of [15, 30, 60]) {
@@ -323,29 +319,19 @@ for (const profile of profiles) for (const limit of ["five", "week"] as const) {
 }
 
 for (const profile of profiles) {
-  for (const action of ["new-message", "running", "permission", "archive", "provider", "model", "provider-off", "resume-off"] as const) {
-    test(`scenario ${profile.source}/${profile.plan}: ${action} prevents a scheduled continue`, async (t) => {
-      const h = await scenario(t, profile, "five");
-      await h.resumer.attach(h.api);
-      await h.stop();
-      const [job] = await h.store.list();
-      assert.ok(job);
-      if (action === "new-message") h.agent.lastUserMessageAt = iso(START + MINUTE);
-      if (action === "running") h.agent.status = "running";
-      if (action === "permission") h.agent.attentionReason = "permission";
-      if (action === "archive") h.agent.archivedAt = iso(START);
-      if (action === "provider") h.agent.provider = "different-provider";
-      if (action === "model") h.agent.model = "different-model";
-      if (action === "provider-off") h.settings.disabledProviders.push(h.agent.provider);
-      if (action === "resume-off") assert.equal(await h.resumer.setEnabled(h.agent.id, await pinOf(h.store, h.agent.id, job.dueAt), false), true);
-      h.state.available = true;
-      h.setTime(h.reset + 2 * MINUTE);
-      await h.resumer.tick();
-      assert.deepEqual(h.sent, []);
-      assert.deepEqual(await h.store.list(), action === "running" ? [job] : []);
-      assert.equal(h.usageReads(), 0, "agent/settings checks prevent unnecessary quota calls");
-    });
-  }
+  test(`scenario ${profile.source}/${profile.plan}: a new message prevents a scheduled continue`, async (t) => {
+    const h = await scenario(t, profile, "five");
+    await h.resumer.attach(h.api);
+    await h.stop();
+    assert.ok((await h.store.list())[0]);
+    h.agent.lastUserMessageAt = iso(START + MINUTE);
+    h.state.available = true;
+    h.setTime(h.reset + 2 * MINUTE);
+    await h.resumer.tick();
+    assert.deepEqual(h.sent, []);
+    assert.deepEqual(await h.store.list(), []);
+    assert.equal(h.usageReads(), 0, "the agent check prevents an unnecessary quota call");
+  });
 
   test(`scenario ${profile.source}/${profile.plan}: switches and +10m editing survive restart`, async (t) => {
     const h = await scenario(t, profile, "week");

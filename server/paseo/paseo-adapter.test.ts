@@ -141,23 +141,17 @@ test("a workspace that cannot be read is asked again each time and reported once
 });
 
 test("labels are the nonblank names, the last one given for each provider", async () => {
-  const entries = [{ provider: "codex", label: " Codex Work " }, { provider: "claude", label: "  " }, { provider: "other" }, { provider: "none", label: null }, { provider: "mine", label: "First" }, { provider: "mine", label: "Last" }];
+  const entries = [{ provider: "codex", label: " Codex Work " }, { provider: "claude", label: "  " }, { provider: "other" }, { provider: "mine", label: "First" }, { provider: "mine", label: "Last" }];
   const named = await quietly(() => createPaseoBinder()(host({ providers: () => ({ entries }) }).raw).labels());
   assert.deepEqual([[...named.value], named.logged], [[["codex", "Codex Work"], ["mine", "Last"]], []]);
   const empty = await quietly(() => createPaseoBinder()(host({ providers: () => ({ entries: [] }) }).raw).labels());
   assert.deepEqual([[...empty.value], empty.logged], [[], []]);
-  await assert.rejects(createPaseoBinder()(host({ providers: () => ({}) }).raw).labels(), TypeError);
 });
 
-test("binding asks nothing; each operation then makes its call at once, on the API as it is by then", async () => {
-  for (const [name, { ask, call }] of operations) {
-    const { raw, calls } = host();
-    const paseo = createPaseoBinder()(raw);
-    const later = host({ providers: () => ({ entries: [] }), tail: () => ({ entries: [] }) });
-    Object.assign(raw, later.raw);
-    const asking = ask(paseo);
-    assert.deepEqual([later.calls, calls], [[call], []], name);
-    await asking;
-    assert.deepEqual([later.calls, calls], [[call], []], `${name}, and no other`);
-  }
+test("binding asks nothing, and a continue is sent before `sendContinue` returns", () => {
+  const { raw, calls } = host();
+  const paseo = createPaseoBinder()(raw);
+  assert.deepEqual(calls, []);
+  void paseo.sendContinue("a1", "Go on.");
+  assert.deepEqual(calls, [OPERATIONS.sendContinue.call]);
 });

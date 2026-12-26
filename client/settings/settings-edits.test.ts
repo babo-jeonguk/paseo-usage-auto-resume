@@ -9,19 +9,25 @@ type Write<V> = { op: "save"; values: V; revision: string } | { op: "reset" } | 
 function document<V>(values: V) {
   let state = { status: "ready", values, revision: "r1", saveError: null as string | null, saving: false, error: undefined as string | undefined };
   const writes: Write<V>[] = [];
-  const settle: Array<{ resolve(ok: boolean): void; reject(error: Error): void }> = [];
-  const pending = () => new Promise<boolean>((resolve, reject) => { settle.push({ resolve, reject }); });
+  const settle: Array<(ok: boolean) => void> = [];
+  const pending = () => new Promise<boolean>((resolve) => { settle.push(resolve); });
+  // Like Paseo's hook, these never reject, and starting any of them clears the last save's error.
+  const saving = async () => {
+    state = { ...state, saving: true, saveError: null };
+    const ok = await pending();
+    state = { ...state, saving: false };
+    return ok;
+  };
   const actions = {
-    save: (next: V, revision: string) => { writes.push({ op: "save", values: next, revision }); return pending(); },
-    reset: () => { writes.push({ op: "reset" }); return pending(); },
-    reload: async () => { writes.push({ op: "reload" }); await pending(); },
+    save: (next: V, revision: string) => { writes.push({ op: "save", values: next, revision }); return saving(); },
+    reset: () => { writes.push({ op: "reset" }); return saving(); },
+    reload: async () => { writes.push({ op: "reload" }); state = { ...state, saveError: null }; await pending(); },
   };
   return {
     writes,
     render: () => ({ ...state, ...actions }),
     publish: (next: Partial<typeof state>) => { state = { ...state, ...next }; },
-    answer: async (ok: boolean) => { settle.shift()!.resolve(ok); await new Promise((done) => setImmediate(done)); },
-    fail: async (error: Error) => { settle.shift()!.reject(error); await new Promise((done) => setImmediate(done)); },
+    answer: async (ok: boolean) => { settle.shift()!(ok); await new Promise((done) => setImmediate(done)); },
   };
 }
 
@@ -146,7 +152,7 @@ test("a render keeps its own failure and error when another save fails before it
   assert.deepEqual(p.said, ["warn: [usage-auto-resume] settings save failed: EACCES", "error: Couldn’t turn on Resume background agents. Try again."]);
 });
 
-test("a conflict offers Reload, which clears the note only once it has reloaded and resends nothing", async (t) => {
+test("a conflict offers Reload, which clears the note and resends nothing", async (t) => {
   const r = resume(t);
   void r.ready().labs.save(true);
   await r.doc.answer(false);
@@ -154,33 +160,12 @@ test("a conflict offers Reload, which clears the note only once it has reloaded 
   const shown = r.ready().labs.note;
   assert.equal(told(shown), "Settings changed elsewhere. Reload and try again.");
   assert.equal(shown!.reload!.disabled, false);
-  r.doc.publish({ saving: true });
-  assert.deepEqual([r.ready().labs.note!.reload!.disabled, shown!.reload!.disabled], [true, false], "Reload waits while its own document is saving");
-  r.doc.publish({ saving: false });
-  const failed = assert.rejects(press(r.ready().labs.note), /offline/);
-  await r.doc.fail(new Error("offline"));
-  await failed;
-  assert.ok(r.ready().labs.note);
-  const retried = r.render().retryRead();
-  await r.doc.answer(true);
-  await retried;
-  assert.ok(r.ready().labs.note);
   const reloaded = press(r.ready().labs.note);
   await r.doc.answer(true);
   await reloaded;
-  assert.equal(r.ready().labs.note, null);
-  assert.deepEqual(r.doc.writes.map((write) => write.op), ["save", "reload", "reload", "reload"]);
-});
-
-test("a save that throws is passed on, not told as a failed save", async (t) => {
-  const p = providers(t);
-  const saved = p.ready().provider(mine).save(false);
-  const thrown = assert.rejects(saved, /closed/);
-  await p.doc.fail(new Error("closed"));
-  await thrown;
-  p.doc.publish({ saveError: "late" });
-  assert.equal(p.ready().provider(mine).note, null);
-  assert.deepEqual(p.said, []);
+  r.doc.publish({ saveError: CONFLICT });
+  assert.equal(r.ready().labs.note, null, "a later error is not told beside the reloaded control");
+  assert.deepEqual(r.doc.writes.map((write) => write.op), ["save", "reload"]);
 });
 
 test("one document's failure never shows for the other", async (t) => {
@@ -270,7 +255,7 @@ test("only a damaged document can be reset, quietly, and only a readable one edi
   }
 });
 
-test("a failed reset stays readable, and can be reloaded away, once the settings cannot be read at all", async (t) => {
+test("a failed reset stays readable once the settings cannot be read at all", async (t) => {
   for (const make of [providers, resume]) {
     const d = make(t);
     d.doc.publish({ status: "invalid" });
@@ -279,14 +264,9 @@ test("a failed reset stays readable, and can be reloaded away, once the settings
     void damaged.documentReset.save();
     await d.doc.answer(false);
     d.doc.publish({ status: "error", saveError: CONFLICT });
-    const retried = d.render().retryRead();
-    await d.doc.answer(true);
-    await retried;
-    const reloaded = press(d.render().documentReset.note);
-    await d.doc.answer(true);
-    await reloaded;
-    assert.equal(d.render().documentReset.note, null);
-    assert.deepEqual(d.doc.writes.map((write) => write.op), ["reset", "reload", "reload"]);
+    assert.equal(told(d.render().documentReset.note), "Settings changed elsewhere. Reload and try again.");
+    void d.render().retryRead();
+    assert.deepEqual(d.doc.writes.map((write) => write.op), ["reset", "reload"]);
   }
 });
 

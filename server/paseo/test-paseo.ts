@@ -37,53 +37,15 @@ export function scriptedPaseo(script: PaseoScript, note: (call: string, agentId?
 
 export type RawAnswers = Partial<Record<"list" | "agent" | "tail" | "send" | "workspace" | "config" | "providers", (...args: unknown[]) => unknown>>;
 
-class Requests {
-  constructor(readonly answers: RawAnswers, readonly note: (request: string, args: unknown[]) => void) {}
-  async ask(kind: keyof RawAnswers, id: string | null, ...args: unknown[]): Promise<unknown> {
-    this.note(id === null ? kind : `${kind} ${id}`, args);
-    return this.answers[kind]?.(...(id === null ? [] : [id]), ...args);
-  }
-}
-class Timeline {
-  #requests; #id;
-  constructor(requests: Requests, id: string) { this.#requests = requests; this.#id = id; }
-  refetch(query: unknown) { return this.#requests.ask("tail", this.#id, query); }
-}
-class AgentHandle {
-  #requests; #id;
-  constructor(requests: Requests, id: string) { this.#requests = requests; this.#id = id; }
-  get timeline() { return new Timeline(this.#requests, this.#id); }
-  refresh() { return this.#requests.ask("agent", this.#id); }
-  send(...args: unknown[]) { return this.#requests.ask("send", this.#id, ...args); }
-}
-class Agents {
-  #requests;
-  constructor(requests: Requests) { this.#requests = requests; }
-  list(query: unknown) { return this.#requests.ask("list", null, query); }
-  ref(id: string) { return new AgentHandle(this.#requests, id); }
-}
-class WorkspaceHandle {
-  #requests; #id;
-  constructor(requests: Requests, id: string) { this.#requests = requests; this.#id = id; }
-  refresh() { return this.#requests.ask("workspace", this.#id); }
-}
-class Workspaces {
-  #requests;
-  constructor(requests: Requests) { this.#requests = requests; }
-  ref(id: string) { return new WorkspaceHandle(this.#requests, id); }
-}
-class Config {
-  #requests;
-  constructor(requests: Requests) { this.#requests = requests; }
-  get() { return this.#requests.ask("config", null); }
-}
-class Providers {
-  #requests;
-  constructor(requests: Requests) { this.#requests = requests; }
-  snapshot() { return this.#requests.ask("providers", null); }
-}
-
 export function rawPaseo(answers: RawAnswers, note: (request: string, args: unknown[]) => void = () => {}): RawPaseo {
-  const requests = new Requests(answers, note);
-  return { agents: new Agents(requests), workspaces: new Workspaces(requests), config: new Config(requests), providers: new Providers(requests) } as unknown as RawPaseo;
+  const ask = (kind: keyof RawAnswers, id: string | null) => async (...args: unknown[]): Promise<unknown> => {
+    note(id === null ? kind : `${kind} ${id}`, args);
+    return answers[kind]?.(...(id === null ? [] : [id]), ...args);
+  };
+  return {
+    agents: { list: ask("list", null), ref: (id: string) => ({ refresh: ask("agent", id), send: ask("send", id), timeline: { refetch: ask("tail", id) } }) },
+    workspaces: { ref: (id: string) => ({ refresh: ask("workspace", id) }) },
+    config: { get: ask("config", null) },
+    providers: { snapshot: ask("providers", null) },
+  } as unknown as RawPaseo;
 }

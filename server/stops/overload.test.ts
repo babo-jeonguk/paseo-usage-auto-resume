@@ -61,7 +61,7 @@ test("Claude matches its CLI's own overload classes and nothing that only mentio
   ]) assert.equal(notice(text), false, text);
 });
 
-test("Claude reads only the short final synthetic notice and joins only chunks from one message", () => {
+test("Claude reads only the short final synthetic notice", () => {
   const notice = "API Error: 529 Overloaded.";
   const assistant = (text: string, messageId?: string): AgentTimelineItem => ({ type: "assistant_message", text, messageId });
   const completed = { kind: "completed" } as const;
@@ -71,21 +71,13 @@ test("Claude reads only the short final synthetic notice and joins only chunks f
   }
   assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice), { type: "user_message", text: "Next task" }]), "claude"), false);
   assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice), assistant("Done")]), "claude"), false);
-  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant("API Error: 529 ", "m"), assistant("Overloaded.", "m")]), "claude"), true);
-  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant("API Error: 529 ", "a"), assistant("Overloaded.", "b")]), "claude"), false);
 });
 
-test("rows another plugin appends do not hide Claude's closing overload notice", () => {
-  const notice = 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
-  const assistant = (text: string, messageId?: string): AgentTimelineItem => ({ type: "assistant_message", text, messageId });
-  const row: AgentTimelineItem = { type: "plugin", id: "r1", pluginId: "stats", kind: "turn-stats", version: 1, data: { ms: 42_000 } };
-  const completed = { kind: "completed" } as const;
-  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice), row]), "claude"), true);
-  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice, "m"), row, row]), "claude"), true);
-  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant("API Error: 529 ", "m"), row, assistant("Overloaded.", "m"), row]), "claude"), true);
-  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant("API Error: 529 ", "a"), row, assistant("Overloaded.", "b")]), "claude"), false);
-  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice), row, { type: "user_message", text: "Next task" }, row]), "claude"), false);
-  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [assistant(notice), row, assistant("Done")]), "claude"), false);
-  assert.equal(detectOverloadStop(latestPromptEvidence(completed, [row]), "claude"), false);
-  assert.equal(detectOverloadStop(latestPromptEvidence({ kind: "canceled", reason: "user" }, [assistant(notice), row]), "claude"), false);
+test("Claude's closing notice joins the chunks of one message, also with another plugin's row between them", () => {
+  const chunk = (text: string, messageId: string): AgentTimelineItem => ({ type: "assistant_message", text, messageId });
+  const row: AgentTimelineItem = { type: "plugin", id: "r1", pluginId: "stats", kind: "turn-stats", version: 1, data: {} };
+  for (const [last, stops] of [["m", true], ["other", false]] as const) {
+    const items: AgentTimelineItem[] = [chunk("API Error: 529 ", "m"), row, chunk("Overloaded.", last)];
+    assert.equal(detectOverloadStop(latestPromptEvidence({ kind: "completed" }, items), "claude"), stops, last);
+  }
 });

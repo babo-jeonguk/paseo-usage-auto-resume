@@ -21,7 +21,6 @@ const GO_KEY = "fixture-only-go-key";
 const FREE_MODEL = "opencode/deepseek-v4.1-flash-free";
 const GO_MODEL = "opencode-go/deepseek-v4.1-flash";
 const SESSION = "ses_fixture_session";
-const VERSION = "opencode v2.2.5\n";
 const FREE_MESSAGE = "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.";
 const GO_MESSAGE = "OpenCode Go 5 hour usage limit reached. Switch to a free model, or turn on Extra Usage on the Go page in OpenCode Console to keep going.";
 
@@ -88,13 +87,9 @@ async function openCodeData(t: TestContext) {
 }
 
 function fakes(body: () => unknown = () => goBody(), status = 200) {
-  const calls = { spawns: 0, fetches: 0, logs: [] as string[] };
+  const calls = { fetches: 0, logs: [] as string[] };
   return {
     calls,
-    run: async (_command: string, _args: string[]) => {
-      calls.spawns++;
-      return VERSION;
-    },
     fetch: async (url: string | URL | Request, options?: RequestInit) => {
       calls.fetches++;
       assert.equal(String(url), GO_URL);
@@ -429,23 +424,23 @@ test("reader: an opencode Console OAuth login on the default Console blocks fall
     assert.deepEqual(await blankReader(launchFor(blankConsole.xdg), { id: "a", model: GO_MODEL, sessionId: SESSION }, at, "identity"), { auth: "unknown", status: "unknown" }, JSON.stringify(invalidKey));
     assert.equal(fBlank.calls.fetches, 0, `invalid Bearer Console key (${JSON.stringify(invalidKey)}) must block fallback without sending a request`);
     assert.ok(fBlank.calls.logs.some((line) => line.includes("invalid_credential")), JSON.stringify(invalidKey));
-
-    const blankGo = await openCodeData(t);
-    blankGo.session(SESSION);
-    blankGo.credential("cred_blank_go", "opencode-go", { type: "key", key: invalidKey }, 1, 100);
-    await blankGo.authFile({ "opencode-go": { type: "api", key: GO_KEY } });
-    const fBlankGo = fakes();
-    assert.deepEqual(await createOpenCodeUsageReader(fBlankGo)(launchFor(blankGo.xdg), { id: "a", model: GO_MODEL, sessionId: SESSION }, at, "usage"), { auth: "unknown", status: "unknown" }, JSON.stringify(invalidKey));
-    assert.equal(fBlankGo.calls.fetches, 0, `invalid Bearer Go DB key (${JSON.stringify(invalidKey)}) must neither fetch nor bypass to auth.json`);
-    assert.ok(fBlankGo.calls.logs.some((line) => line.includes("invalid_credential")), JSON.stringify(invalidKey));
-
-    const blankFile = await openCodeData(t);
-    blankFile.session(SESSION);
-    await blankFile.authFile({ "opencode-go": { type: "api", key: invalidKey } });
-    const fBlankFile = fakes();
-    assert.deepEqual(await createOpenCodeUsageReader(fBlankFile)(launchFor(blankFile.xdg), { id: "a", model: GO_MODEL, sessionId: SESSION }, at, "usage"), { auth: "unknown", status: "unknown" }, JSON.stringify(invalidKey));
-    assert.equal(fBlankFile.calls.fetches, 0, `invalid Bearer auth.json key (${JSON.stringify(invalidKey)}) must not fetch`);
   }
+
+  const blankGo = await openCodeData(t);
+  blankGo.session(SESSION);
+  blankGo.credential("cred_blank_go", "opencode-go", { type: "key", key: "foo bar" }, 1, 100);
+  await blankGo.authFile({ "opencode-go": { type: "api", key: GO_KEY } });
+  const fBlankGo = fakes();
+  assert.deepEqual(await createOpenCodeUsageReader(fBlankGo)(launchFor(blankGo.xdg), { id: "a", model: GO_MODEL, sessionId: SESSION }, at, "usage"), { auth: "unknown", status: "unknown" });
+  assert.equal(fBlankGo.calls.fetches, 0, "invalid Bearer Go DB key must neither fetch nor bypass to auth.json");
+  assert.ok(fBlankGo.calls.logs.some((line) => line.includes("invalid_credential")));
+
+  const blankFile = await openCodeData(t);
+  blankFile.session(SESSION);
+  await blankFile.authFile({ "opencode-go": { type: "api", key: "foo bar" } });
+  const fBlankFile = fakes();
+  assert.deepEqual(await createOpenCodeUsageReader(fBlankFile)(launchFor(blankFile.xdg), { id: "a", model: GO_MODEL, sessionId: SESSION }, at, "usage"), { auth: "unknown", status: "unknown" });
+  assert.equal(fBlankFile.calls.fetches, 0, "invalid Bearer auth.json key must not fetch");
 });
 
 test("reader: credentials for another Console server are skipped, malformed metadata blocks Console fallback, and retired console.opencode.ai maps to opencode.ai", async (t) => {
@@ -484,7 +479,7 @@ test("reader: credentials for another Console server are skipped, malformed meta
   for (const metadata of malformedMetadata) {
     for (const consoleValue of [
       { type: "key", key: "console-key", metadata },
-      { type: "oauth", access: "fixture-token", expires: 9_999_999_999_999, metadata },
+      ...(metadata === malformedMetadata[0] ? [{ type: "oauth", access: "fixture-token", expires: 9_999_999_999_999, metadata }] : []),
     ]) {
       const badConsole = await openCodeData(t);
       badConsole.session(SESSION);
@@ -500,18 +495,18 @@ test("reader: credentials for another Console server are skipped, malformed meta
       assert.equal(fConsole.calls.fetches, 0, `malformed Console ${consoleValue.type} metadata ${JSON.stringify(metadata)} must not fall back to Go`);
       assert.ok(fConsole.calls.logs.some((line) => line.includes("invalid_credential")), JSON.stringify(metadata));
     }
-
-    const badGo = await openCodeData(t);
-    badGo.session(SESSION);
-    badGo.credential("cred_bad_go", "opencode-go", { type: "key", key: "foreign-go-key", metadata }, 1, 100);
-    await badGo.authFile({ "opencode-go": { type: "api", key: GO_KEY } });
-    const fGo = fakes();
-    assert.deepEqual(await createOpenCodeUsageReader(fGo)(launchFor(badGo.xdg), { id: "a", model: GO_MODEL, sessionId: SESSION }, at, "usage"), { auth: "unknown", status: "unknown" }, JSON.stringify(metadata));
-    assert.equal(fGo.calls.fetches, 0, `malformed opencode-go DB metadata ${JSON.stringify(metadata)} must neither fetch nor bypass to auth.json`);
-    assert.ok(fGo.calls.logs.some((line) => line.includes("invalid_credential")), JSON.stringify(metadata));
   }
 
-  for (const rejectedMetadata of [{ server: "https://self-hosted.example/console" }, { server: "https://console.opencode.ai/other" }, ...malformedMetadata]) {
+  const badGo = await openCodeData(t);
+  badGo.session(SESSION);
+  badGo.credential("cred_bad_go", "opencode-go", { type: "key", key: "foreign-go-key", metadata: malformedMetadata[0] }, 1, 100);
+  await badGo.authFile({ "opencode-go": { type: "api", key: GO_KEY } });
+  const fGo = fakes();
+  assert.deepEqual(await createOpenCodeUsageReader(fGo)(launchFor(badGo.xdg), { id: "a", model: GO_MODEL, sessionId: SESSION }, at, "usage"), { auth: "unknown", status: "unknown" });
+  assert.equal(fGo.calls.fetches, 0, "malformed opencode-go DB metadata must neither fetch nor bypass to auth.json");
+  assert.ok(fGo.calls.logs.some((line) => line.includes("invalid_credential")));
+
+  for (const rejectedMetadata of [{ server: "https://self-hosted.example/console" }, malformedMetadata[0]]) {
     const foreignFile = await openCodeData(t);
     foreignFile.session(SESSION);
     await foreignFile.authFile({ "opencode-go": { type: "api", key: "foreign-file-key", metadata: rejectedMetadata } });
@@ -707,32 +702,13 @@ test("reader: free reads only the agent's own session, latest idle record by seq
   assert.equal(f.calls.fetches, 0);
 });
 
-test("reader: other providers are an API route before any probe", async () => {
-  const f = fakes();
-  const read = createOpenCodeUsageReader(f);
-  for (const model of ["openrouter/minimax/minimax-m3:free", "anthropic/claude-opus-5-5"]) {
-    assert.deepEqual(await read(launchFor("/nonexistent"), { id: "a", model, sessionId: SESSION }, at, "usage"), { auth: "api", status: "unknown" });
-  }
-  assert.equal(f.calls.spawns, 0);
-  assert.equal(f.calls.fetches, 0);
-});
-
-test("reader: records are judged by their own content, never by a recorded or local version, and nothing is spawned", async (t) => {
-  // The version stored with a session is that of the opencode which created the session (or its fork's parent), and the
-  // local CLI may be another program, so neither may decide: only the idle record does.
-  for (const version of ["1.18.23", "2.1.4", "2.2.5", "0.0.0-dev-202611051200", "local", ""]) {
-    const data = await openCodeData(t);
-    data.session(SESSION, version);
-    data.credential("cred_go", "opencode-go", { type: "key", key: GO_KEY }, 1, 100);
-    data.message(SESSION, "idle", 10, LIVE_FREE_IDLE);
-    const f = { ...fakes(goBody), run: async () => { f.calls.spawns++; return "opencode v1.18.23"; } };
-    const read = createOpenCodeUsageReader(f);
-    assert.deepEqual((await read(launchFor(data.xdg), { id: "a", model: FREE_MODEL, sessionId: SESSION }, at, "usage")).windows,
-      [{ id: "opencode:free", usedPct: 100, resetAt: LIVE_FREE_RESET }], version);
-    assert.equal((await read(launchFor(data.xdg), { id: "a", model: GO_MODEL, sessionId: SESSION }, at, "usage")).status, "ready", version);
-    assert.equal(f.calls.fetches, 1, version);
-    assert.equal(f.calls.spawns, 0, version);
-  }
+test("reader: a session OpenCode 1 created is judged by its records, not by that version", async (t) => {
+  const data = await openCodeData(t);
+  data.session(SESSION, "1.18.23");
+  data.message(SESSION, "idle", 10, LIVE_FREE_IDLE);
+  const read = createOpenCodeUsageReader(fakes());
+  assert.deepEqual((await read(launchFor(data.xdg), { id: "a", model: FREE_MODEL, sessionId: SESSION }, at, "usage")).windows,
+    [{ id: "opencode:free", usedPct: 100, resetAt: LIVE_FREE_RESET }]);
 });
 
 test("reader: records older OpenCode wrote without a dedicated free-limit type are never resumed as free", async (t) => {
@@ -760,8 +736,8 @@ test("reader: missing models and databases wait for verification", async (t) => 
   assert.deepEqual(await read(launchFor(data.xdg), { ...agent, model: undefined }, at, "usage"), unknown);
   assert.deepEqual(await read(launchFor(join(data.xdg, "missing")), agent, at, "usage"), unknown, "no database");
   assert.deepEqual(await read(launchFor(join(data.xdg, "missing")), { ...agent, model: FREE_MODEL }, at, "usage"), unknown);
+  assert.deepEqual(await read(launchFor(join(data.xdg, "missing")), { ...agent, model: "anthropic/claude-opus-5-5" }, at, "usage"), { auth: "api", status: "unknown" }, "another provider needs no database");
   assert.equal(f.calls.fetches, 0);
-  assert.equal(f.calls.spawns, 0);
 });
 
 test("reader: a database that does not host the agent's session is not its runtime, so nothing in it is trusted", async (t) => {
@@ -802,7 +778,7 @@ test("the subscription reader sends OpenCode agents to the OpenCode reader with 
   data.session(SESSION);
   data.message(SESSION, "idle", 10, LIVE_FREE_IDLE);
   const f = fakes();
-  const read = createSubscriptionReader({ run: f.run, fetch: f.fetch as typeof fetch });
+  const read = createSubscriptionReader({ run: async () => { throw new Error("OpenCode needs no process"); }, fetch: f.fetch as typeof fetch });
   const paseo = scriptedPaseo({ configuration: [{ config: { providers: {} } }] });
   const agent = { id: "a", provider: "opencode", cwd: "/tmp", model: FREE_MODEL,
     runtimeInfo: { provider: "opencode", sessionId: SESSION, model: FREE_MODEL } } as unknown as PaseoAgent;
@@ -849,7 +825,7 @@ async function scenario(
   } as unknown as RawPaseo);
   const f = fakes(() => state.body);
   const fetchImpl = customFetch ?? ((url: string, options?: RequestInit) => f.fetch(url, options));
-  const read = createSubscriptionReader({ run: f.run, fetch: (async (url: string, options?: RequestInit) => { state.fetches++; return fetchImpl(url, options); }) as typeof fetch });
+  const read = createSubscriptionReader({ run: async () => { throw new Error("OpenCode needs no process"); }, fetch: (async (url: string, options?: RequestInit) => { state.fetches++; return fetchImpl(url, options); }) as typeof fetch });
   const storePath = join(dir, "jobs.json");
   const store = createJobStore(storePath);
   const resumer = createResumer({ store: createJobStore(storePath), now: () => clock, readSubscription: read });

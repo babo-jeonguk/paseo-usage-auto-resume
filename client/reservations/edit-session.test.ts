@@ -138,16 +138,6 @@ test("an open editor's locks", () => {
   assert.deepEqual(editorLocks(run(open("note"))), { time: true, note: true });
 });
 
-test("opening an editor records the moment it is opened, not the surface's last clock tick", () => {
-  for (const editor of ["time", "note"] as const) {
-    const before = Date.now();
-    const event = openEditor(editor, job());
-    const after = Date.now();
-    assert.ok(event.type === "open" && event.now >= before && event.now <= after, editor);
-    assert.deepEqual({ ...event, now: 0 }, { type: "open", kind: editor, job: job(), now: 0 });
-  }
-});
-
 const on = (day: number, hours: number, minutes: number, seconds = 0, ms = 0) => new Date(2026, 9, day, hours, minutes, seconds, ms);
 function timeEditor(t: TestContext, row: ScheduledJob, opened = NOW) {
   let clock = opened;

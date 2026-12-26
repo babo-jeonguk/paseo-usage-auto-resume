@@ -43,8 +43,10 @@ function fixture() {
       options?: { onClosed?: (closed: { error?: Error }) => void },
     ) => {
       let resolveReady!: () => void;
-      let rejectReady!: (error: Error) => void;
-      const ready = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+      let refuse!: (error: Error) => void;
+      const ready = new Promise<void>((resolve, reject) => { resolveReady = resolve; refuse = reject; });
+      // Paseo reports a refused subscription as closed too.
+      const rejectReady = (error: Error) => { refuse(error); options?.onClosed?.({ error }); };
       const item: FakeSubscription = { onEvent, onClosed: options?.onClosed, released: false, ready, resolveReady, rejectReady };
       subscriptions.push(item);
       return Object.assign(() => { item.released = true; }, {
@@ -291,12 +293,11 @@ test("polls during a read do not repeat it; any number of changes during a read 
   } finally { f.stop(); }
 });
 
-test("a refused subscription retries without a read, backing off until one is accepted", async (t) => {
+test("a refused subscription is tried again, backing off until one is accepted", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture();
   try {
     await setImmediate();
-    const reads = f.readCount();
     for (const delay of [5_000, 15_000, 60_000, 60_000]) {
       const count = f.subscriptions.length;
       f.subscriptions.at(-1)!.rejectReady(new Error("refused"));
@@ -306,7 +307,7 @@ test("a refused subscription retries without a read, backing off until one is ac
       t.mock.timers.tick(1);
       assert.equal(f.subscriptions.length, count + 1);
     }
-    assert.equal(f.readCount(), reads);
+    const reads = f.readCount();
     f.subscriptions.at(-1)!.resolveReady();
     await setImmediate();
     assert.equal(f.readCount(), reads + 1);

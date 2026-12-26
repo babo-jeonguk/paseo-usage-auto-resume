@@ -6,15 +6,16 @@ import { accountDirectoryOverride, cliFor, providerLaunch } from "./provider-con
 const config = (providers: Record<string, unknown>) => ({ providers }) as unknown as DaemonConfig;
 
 test("a provider runs the CLI its chain ends at, whatever else its entries hold", () => {
-  const untouched = { get env() { throw new Error("read"); }, get command() { throw new Error("read"); } };
   const providers = config({
-    child: Object.defineProperties({ extends: "middle" }, Object.getOwnPropertyDescriptors(untouched)),
+    child: { extends: "middle", env: { A: "1" }, command: ["other"] },
     middle: { extends: "better-paseo-antigravity" },
     codex: { extends: "claude" },
+    work: { extends: "opencode" },
+    unsupported: { extends: "pi" },
     lookalike: { extends: "better-paseo-antigravity-2" },
   });
-  assert.deepEqual(["child", "codex", "claude", "lookalike", "missing"].map((id) => cliFor(providers, id)),
-    ["antigravity", "claude", "claude", null, null]);
+  assert.deepEqual(["child", "codex", "claude", "work", "opencode", "unsupported", "pi", "lookalike", "missing"].map((id) => cliFor(providers, id)),
+    ["antigravity", "claude", "claude", "opencode", "opencode", null, null, null, null]);
 });
 
 test("a launch takes each variable and the whole command from the nearest provider that sets it", () => {

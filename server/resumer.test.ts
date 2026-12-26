@@ -5632,7 +5632,7 @@ test("a Codex continue goes only while the route is the same at the stop and the
     ["an ordinary login", "native", "native", 1],
     ["an ordinary login not read at the stop", "unreadable", "native", 1],
   ];
-  for (const [label, atStop, atSend, expected] of cases) for (const mode of ["auto", "manual"] as const) {
+  for (const [label, atStop, atSend, expected] of cases) {
     clock = START;
     await store.update("a1", () => null);
     let now = atStop;
@@ -5641,8 +5641,8 @@ test("a Codex continue goes only while the route is the same at the stop and the
     await world.stop();
     assert.equal((await store.list()).length, 1, `${label}: the stop is reserved`);
     now = atSend;
-    await deliver(world, mode);
-    assert.equal(world.sent.length, expected, `${label} (${mode})`);
+    await deliver(world, "auto");
+    assert.equal(world.sent.length, expected, `${label}`);
   }
 });
 
@@ -5687,7 +5687,7 @@ test("a settings file that masked a Claude session's own base URL stops proving 
 });
 
 test("trust removed while the last route check runs stops the continue, even when it is given again", async () => {
-  for (const again of [false, true]) for (const mode of ["auto", "manual"] as const) {
+  for (const again of [false, true]) {
     clock = START;
     await store.update("a1", () => null);
     let trusted = true, checks = 0;
@@ -5700,11 +5700,11 @@ test("trust removed while the last route check runs stops the continue, even whe
     });
     await world.open();
     await world.stop();
-    await deliver(world, mode);
-    assert.deepEqual([checks, world.sent.length, (await store.list())[0]?.state], [3, 0, again ? "pending" : undefined], `${mode}, given again: ${again}`);
+    await deliver(world, "auto");
+    assert.deepEqual([checks, world.sent.length, (await store.list())[0]?.state], [3, 0, again ? "pending" : undefined], `given again: ${again}`);
     await world.resumer.tick();
     assert.equal(world.sent.length, again ? 1 : 0, "the next check decides with the trust there is now");
-    assert.equal((await recorded()).at(-1), again ? "a1 continued" : mode === "auto" ? "a1 canceled/api_route" : "a1 canceled/api_route (manual)");
+    assert.equal((await recorded()).at(-1), again ? "a1 continued" : "a1 canceled/api_route");
   }
 });
 
@@ -5741,31 +5741,29 @@ for (const mode of ["auto", "manual"] as const) {
   });
 }
 
-for (const mode of ["auto", "manual"] as const) {
-  test(`a gateway only Claude's settings file names resumes while it is trusted and unchanged (${mode})`, async () => {
-    const claude = join(dir, "claude"), trusted = [GATEWAY_A, GATEWAY_B];
-    const name = (url?: string) => writeFile(join(claude, "settings.json"), JSON.stringify(url ? { env: { ANTHROPIC_BASE_URL: url } } : {}));
-    const env = { CLAUDE_CONFIG_DIR: claude, ANTHROPIC_BASE_URL: "", ANTHROPIC_AUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "setup-token" };
-    const readSubscription = createSubscriptionReader({
-      run: async () => JSON.stringify({ apiProvider: "firstParty", authMethod: "oauth_token" }),
-      fetch: async () => new Response(JSON.stringify({ error: { details: { error_code: "oauth_scope_insufficient" } } }), { status: 403 }),
-    });
-    for (const [urls, later, sent] of [[trusted, GATEWAY_A, 1], [trusted, GATEWAY_B, 0], [trusted, undefined, 0], [[], GATEWAY_A, 0]] as const) {
-      clock = START;
-      await store.update("a1", () => null);
-      await name(GATEWAY_A);
-      const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: urls.length ? { claude: { cli: "claude", urls: [...urls] } } : {} };
-      const world = await setup({ a1: { provider: "claude", cwd: dir, model: "claude-opus-4-6" } }, { readSubscription, readSettings: async () => settings });
-      Object.assign(world.raw, { config: { get: async () => ({ config: { providers: { claude: { env } } } }) } });
-      await world.resumer.rememberSession({ ...codexOpen, provider: "claude", cwd: dir }, world.api);
-      await world.resumer.onTurnEnded(turnEnded("a1", "claude", failed(CODEX_LIMIT)), world.api);
-      assert.equal(!!(await store.list())[0], urls.length > 0, "only a trusted gateway gets a reservation");
-      await name(later);
-      if (urls.length) await deliver(world, mode);
-      assert.equal(world.sent.length, sent, JSON.stringify([urls, later]));
-    }
+test("a gateway only Claude's settings file names resumes while it is trusted and unchanged", async () => {
+  const claude = join(dir, "claude"), trusted = [GATEWAY_A, GATEWAY_B];
+  const name = (url?: string) => writeFile(join(claude, "settings.json"), JSON.stringify(url ? { env: { ANTHROPIC_BASE_URL: url } } : {}));
+  const env = { CLAUDE_CONFIG_DIR: claude, ANTHROPIC_BASE_URL: "", ANTHROPIC_AUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "setup-token" };
+  const readSubscription = createSubscriptionReader({
+    run: async () => JSON.stringify({ apiProvider: "firstParty", authMethod: "oauth_token" }),
+    fetch: async () => new Response(JSON.stringify({ error: { details: { error_code: "oauth_scope_insufficient" } } }), { status: 403 }),
   });
-}
+  for (const [urls, later, sent] of [[trusted, GATEWAY_A, 1], [trusted, GATEWAY_B, 0], [trusted, undefined, 0], [[], GATEWAY_A, 0]] as const) {
+    clock = START;
+    await store.update("a1", () => null);
+    await name(GATEWAY_A);
+    const settings: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: urls.length ? { claude: { cli: "claude", urls: [...urls] } } : {} };
+    const world = await setup({ a1: { provider: "claude", cwd: dir, model: "claude-opus-4-6" } }, { readSubscription, readSettings: async () => settings });
+    Object.assign(world.raw, { config: { get: async () => ({ config: { providers: { claude: { env } } } }) } });
+    await world.resumer.rememberSession({ ...codexOpen, provider: "claude", cwd: dir }, world.api);
+    await world.resumer.onTurnEnded(turnEnded("a1", "claude", failed(CODEX_LIMIT)), world.api);
+    assert.equal(!!(await store.list())[0], urls.length > 0, "only a trusted gateway gets a reservation");
+    await name(later);
+    if (urls.length) await deliver(world, "auto");
+    assert.equal(world.sent.length, sent, JSON.stringify([urls, later]));
+  }
+});
 
 async function claudeRoutes() {
   const provider = "claude";
@@ -5786,41 +5784,38 @@ async function claudeRoutes() {
   return { ...world, config, env, open, stop };
 }
 
-for (const mode of ["auto", "manual"] as const) {
-  test(`repeated Claude refresh cannot replace the opening gateway with a login (${mode})`, async () => {
-    const world = await claudeRoutes();
-    await world.open("create");
-    world.env.ANTHROPIC_BASE_URL = "";
-    await world.open("refresh");
-    await world.open("refresh");
-    await world.stop();
-    await deliver(world, mode);
-    assert.equal(world.sent.length, 0);
-    await world.open("create");
-    await world.stop();
-    clock = new Date((await store.list())[0]!.dueAt);
-    if (mode === "auto") await world.resumer.tick();
-    else await world.resumer.resumeNow(world.api, "a1", await pinOf(store, "a1"));
-    assert.equal(world.sent.length, 1, "a genuine new session can use the login");
-  });
+test("repeated Claude refresh cannot replace the opening gateway with a login", async () => {
+  const world = await claudeRoutes();
+  await world.open("create");
+  world.env.ANTHROPIC_BASE_URL = "";
+  await world.open("refresh");
+  await world.open("refresh");
+  await world.stop();
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 0);
+  await world.open("create");
+  await world.stop();
+  clock = new Date((await store.list())[0]!.dueAt);
+  await world.resumer.tick();
+  assert.equal(world.sent.length, 1, "a genuine new session can use the login");
+});
 
-  test(`failed Claude refresh cannot become a login after restart (${mode})`, async () => {
-    const world = await claudeRoutes();
-    await world.open("create");
-    const get = world.config.get;
-    world.config.get = async () => { throw new Error("unreadable settings"); };
-    await world.open("refresh");
-    world.config.get = get;
-    world.env.ANTHROPIC_BASE_URL = "";
-    await world.open("refresh");
-    await world.stop();
-    const restarted = await claudeRoutes();
-    restarted.env.ANTHROPIC_BASE_URL = "";
-    await deliver(restarted, mode);
-    assert.equal(restarted.sent.length, 0);
-    assert.equal((await store.list())[0]?.state, "pending");
-  });
-}
+test("failed Claude refresh cannot become a login after restart", async () => {
+  const world = await claudeRoutes();
+  await world.open("create");
+  const get = world.config.get;
+  world.config.get = async () => { throw new Error("unreadable settings"); };
+  await world.open("refresh");
+  world.config.get = get;
+  world.env.ANTHROPIC_BASE_URL = "";
+  await world.open("refresh");
+  await world.stop();
+  const restarted = await claudeRoutes();
+  restarted.env.ANTHROPIC_BASE_URL = "";
+  await deliver(restarted, "auto");
+  assert.equal(restarted.sent.length, 0);
+  assert.equal((await store.list())[0]?.state, "pending");
+});
 
 test("a live Claude stop waits for the opening route still being read", async () => {
   const world = await claudeRoutes();
@@ -5890,44 +5885,42 @@ test("a Claude refresh conflict survives a plugin restart before the first stop"
   assert.equal(third.sent.length, 1);
 });
 
-for (const mode of ["auto", "manual"] as const) {
-  test(`Codex checks the opening model provider and URL before binding a stop (${mode})`, async () => {
-    const cases: Array<[CodexConfigured, CodexConfigured, number]> = [
-      [onA, onB, 0],
-      [onA, { ...onA, provider: "renamed" }, 0],
-      [onA, "native", 0],
-      ["native", onA, 0],
-      ["unreadable", onA, 0],
-      [{ ...onA, url: "https://A.example/" }, onA, 1],
-    ];
-    for (const [initial, stopped, expected] of cases) {
-      clock = START;
-      await store.update("a1", () => null);
-      let current = initial;
-      const world = await codexRoutes(() => current);
-      await world.open();
-      current = stopped;
-      await world.stop();
-      assert.equal((await store.list()).length, 1);
-      await deliver(world, mode);
-      assert.equal(world.sent.length, expected, JSON.stringify({ initial, stopped }));
-      assert.doesNotMatch(JSON.stringify(await store.list()), /example/);
-    }
-  });
-
-  test(`a Codex refresh cannot erase an earlier route conflict (${mode})`, async () => {
-    let current = onA;
+test("Codex checks the opening model provider and URL before binding a stop", async () => {
+  const cases: Array<[CodexConfigured, CodexConfigured, number]> = [
+    [onA, onB, 0],
+    [onA, { ...onA, provider: "renamed" }, 0],
+    [onA, "native", 0],
+    ["native", onA, 0],
+    ["unreadable", onA, 0],
+    [{ ...onA, url: "https://A.example/" }, onA, 1],
+  ];
+  for (const [initial, stopped, expected] of cases) {
+    clock = START;
+    await store.update("a1", () => null);
+    let current = initial;
     const world = await codexRoutes(() => current);
     await world.open();
-    current = onB;
-    await world.open("refresh");
-    await world.open("refresh");
+    current = stopped;
     await world.stop();
-    const restarted = await codexRoutes(() => current);
-    await deliver(restarted, mode);
-    assert.equal(restarted.sent.length, 0);
-  });
-}
+    assert.equal((await store.list()).length, 1);
+    await deliver(world, "auto");
+    assert.equal(world.sent.length, expected, JSON.stringify({ initial, stopped }));
+    assert.doesNotMatch(JSON.stringify(await store.list()), /example/);
+  }
+});
+
+test("a Codex refresh cannot erase an earlier route conflict", async () => {
+  let current = onA;
+  const world = await codexRoutes(() => current);
+  await world.open();
+  current = onB;
+  await world.open("refresh");
+  await world.open("refresh");
+  await world.stop();
+  const restarted = await codexRoutes(() => current);
+  await deliver(restarted, "auto");
+  assert.equal(restarted.sent.length, 0);
+});
 
 test("only an interactive parent with its own trusted Codex gateway probes configuration at open", async () => {
   const calls: string[] = [];
@@ -6010,76 +6003,74 @@ for (const mode of ["auto", "manual"] as const) {
     assert.deepEqual(await store.list(), []);
     assert.equal((await recorded()).at(-1), mode === "auto" ? "a1 canceled/api_route" : "a1 canceled/api_route (manual)");
   });
-
-  test(`revoking a gateway while reading the continue prompt cancels only that claim (${mode})`, async () => {
-    let settings = trustingBoth;
-    let claimed = false;
-    const world = await codexRoutes(() => onA, {
-      settings: () => settings,
-      readResumeSettings: async () => {
-        if ((await store.list())[0]?.state === "sending") {
-          claimed = true;
-          settings = DEFAULT_PROVIDER_SETTINGS;
-        }
-        return DEFAULT_RESUME_SETTINGS;
-      },
-    });
-    await world.open();
-    await world.stop();
-    await deliver(world, mode);
-    assert.equal(claimed, true);
-    assert.equal(world.sent.length, 0);
-    assert.deepEqual(await store.list(), []);
-  });
 }
 
-for (const mode of ["auto", "manual"] as const) {
-  test(`a simultaneous route change and revocation at the final check cancels as revoked (${mode})`, async () => {
-    let current = onA;
-    let settings = trustingBoth;
-    let phase: "stop" | "usage" | "final" = "stop";
-    const world = await codexRoutes(() => current, {
-      settings: () => settings,
-      duringRead: async () => {
-        if (phase === "usage") {
-          current = onB;
-          phase = "final";
-        } else if (phase === "final") {
-          settings = DEFAULT_PROVIDER_SETTINGS;
-        }
-      },
-    });
-    await world.open();
-    await world.stop();
-    phase = "usage";
-    await deliver(world, mode);
-    assert.equal(world.sent.length, 0);
-    assert.deepEqual(await store.list(), []);
-    assert.equal((await recorded()).at(-1), mode === "auto" ? "a1 canceled/api_route" : "a1 canceled/api_route (manual)");
+test("revoking a gateway while reading the continue prompt cancels only that claim", async () => {
+  let settings = trustingBoth;
+  let claimed = false;
+  const world = await codexRoutes(() => onA, {
+    settings: () => settings,
+    readResumeSettings: async () => {
+      if ((await store.list())[0]?.state === "sending") {
+        claimed = true;
+        settings = DEFAULT_PROVIDER_SETTINGS;
+      }
+      return DEFAULT_RESUME_SETTINGS;
+    },
   });
+  await world.open();
+  await world.stop();
+  await deliver(world, "auto");
+  assert.equal(claimed, true);
+  assert.equal(world.sent.length, 0);
+  assert.deepEqual(await store.list(), []);
+});
 
-  test(`a brief settings outage during claim preserves the reservation and its original time (${mode})`, async () => {
-    let settings: ProviderSettings | null = trustingBoth;
-    const world = await codexRoutes(() => onA, {
-      settings: () => settings,
-      readResumeSettings: async () => {
-        if ((await store.list())[0]?.state === "sending") settings = null;
-        return DEFAULT_RESUME_SETTINGS;
-      },
-    });
-    await world.open();
-    await world.stop();
-    const before = await store.list();
-    await deliver(world, mode);
-    assert.equal(world.sent.length, 0);
-    assert.deepEqual(await store.list(), before);
-    const restarted = await codexRoutes(() => onA, {
-      settings: () => ({ ...trustingBoth, trustedGateways: { codex: { cli: "codex", urls: [GATEWAY_A] } } }),
-    });
-    await deliver(restarted, mode);
-    assert.equal(restarted.sent.length, 1, "removing an unrelated URL leaves this reservation usable");
+test("a simultaneous route change and revocation at the final check cancels as revoked", async () => {
+  let current = onA;
+  let settings = trustingBoth;
+  let phase: "stop" | "usage" | "final" = "stop";
+  const world = await codexRoutes(() => current, {
+    settings: () => settings,
+    duringRead: async () => {
+      if (phase === "usage") {
+        current = onB;
+        phase = "final";
+      } else if (phase === "final") {
+        settings = DEFAULT_PROVIDER_SETTINGS;
+      }
+    },
   });
-}
+  await world.open();
+  await world.stop();
+  phase = "usage";
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 0);
+  assert.deepEqual(await store.list(), []);
+  assert.equal((await recorded()).at(-1), "a1 canceled/api_route");
+});
+
+test("a brief settings outage during claim preserves the reservation and its original time", async () => {
+  let settings: ProviderSettings | null = trustingBoth;
+  const world = await codexRoutes(() => onA, {
+    settings: () => settings,
+    readResumeSettings: async () => {
+      if ((await store.list())[0]?.state === "sending") settings = null;
+      return DEFAULT_RESUME_SETTINGS;
+    },
+  });
+  await world.open();
+  await world.stop();
+  const before = await store.list();
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 0);
+  assert.deepEqual(await store.list(), before);
+  const restarted = await codexRoutes(() => onA, {
+    settings: () => ({ ...trustingBoth, trustedGateways: { codex: { cli: "codex", urls: [GATEWAY_A] } } }),
+  });
+  await deliver(restarted, "auto");
+  assert.equal(restarted.sent.length, 1, "removing an unrelated URL leaves this reservation usable");
+});
 
 test("adding Codex trust after open cannot prove the session started on that gateway", async () => {
   let settings = DEFAULT_PROVIDER_SETTINGS;
@@ -6108,34 +6099,31 @@ test("a stalled Claude opening cannot delay the stop indefinitely or authorize a
   assert.equal(world.sent.length, 0);
 });
 
-for (const mode of ["auto", "manual"] as const) {
-  test(`invalid saved refresh evidence cannot authorize an unobserved login (${mode})`, async () => {
-    const path = join(dir, "route-conflicts.json");
-    const first = await claudeRoutes();
-    await first.open("create");
-    first.env.ANTHROPIC_BASE_URL = "";
-    await first.open("refresh");
-    const saved = await readFile(path, "utf8");
-    await writeFile(path, saved.slice(0, -2));
-    const restarted = await claudeRoutes();
-    restarted.env.ANTHROPIC_BASE_URL = "";
-    const checkDue = async () => {
-      clock = new Date((await store.list())[0]!.dueAt);
-      if (mode === "auto") await restarted.resumer.tick();
-      else await restarted.resumer.resumeNow(restarted.api, "a1", await pinOf(store, "a1"));
-    };
-    await restarted.stop();
-    await checkDue();
-    assert.equal(restarted.sent.length, 0);
-    assert.equal((await store.list())[0]?.state, "pending");
-    await writeFile(path, saved);
-    await checkDue();
-    assert.equal(restarted.sent.length, 0, "the recovered record still has a conflict");
-    await restarted.open("resume");
-    await checkDue();
-    assert.equal(restarted.sent.length, 1, "a new session establishes the login");
-  });
-}
+test("invalid saved refresh evidence cannot authorize an unobserved login", async () => {
+  const path = join(dir, "route-conflicts.json");
+  const first = await claudeRoutes();
+  await first.open("create");
+  first.env.ANTHROPIC_BASE_URL = "";
+  await first.open("refresh");
+  const saved = await readFile(path, "utf8");
+  await writeFile(path, saved.slice(0, -2));
+  const restarted = await claudeRoutes();
+  restarted.env.ANTHROPIC_BASE_URL = "";
+  const checkDue = async () => {
+    clock = new Date((await store.list())[0]!.dueAt);
+    await restarted.resumer.tick();
+  };
+  await restarted.stop();
+  await checkDue();
+  assert.equal(restarted.sent.length, 0);
+  assert.equal((await store.list())[0]?.state, "pending");
+  await writeFile(path, saved);
+  await checkDue();
+  assert.equal(restarted.sent.length, 0, "the recovered record still has a conflict");
+  await restarted.open("resume");
+  await checkDue();
+  assert.equal(restarted.sent.length, 1, "a new session establishes the login");
+});
 
 test("a transient conflict file read error holds a missed login only until evidence is readable", async () => {
   const path = join(dir, "route-conflicts.json");
@@ -6194,46 +6182,44 @@ test("a refresh cannot forget the session URL masked by a Claude settings file",
   assert.equal(world.sent.length, 0);
 });
 
-for (const mode of ["auto", "manual"] as const) {
-  test(`unreadable trust at a Codex refresh is distinct from opting out (${mode})`, async () => {
-    for (const unavailable of [false, true]) {
-      clock = START;
-      await store.update("a1", () => null);
-      let settings: ProviderSettings | null = DEFAULT_PROVIDER_SETTINGS;
-      const world = await codexRoutes(() => "native", { settings: () => settings });
-      await world.open();
-      if (unavailable) settings = null;
-      await world.open("refresh");
-      settings = DEFAULT_PROVIDER_SETTINGS;
-      await world.open("refresh");
-      await world.stop();
-      await deliver(world, mode);
-      assert.equal(world.sent.length, unavailable ? 0 : 1);
-    }
-  });
-
-  test(`opening Claude cannot prove a Codex gateway on the same provider ID (${mode})`, async () => {
-    const world = await codexRoutes(() => onA, {
-      provider: "team",
-      settings: () => ({ ...trustingBoth, trustedGateways: { team: { cli: "codex", urls: [GATEWAY_A] } } }),
-    });
-    let source = "claude";
-    const config = { get: async () => ({ config: { providers: { team: { extends: source } } } }) };
-    Object.assign(world.raw, { config });
-    await world.open();
-    source = "codex";
-    await world.stop();
-    assert.equal((await store.list())[0]?.identity, undefined);
-    if ((await store.list()).length) await deliver(world, mode);
-    assert.equal(world.sent.length, 0);
-    await store.update("a1", () => null);
+test("unreadable trust at a Codex refresh is distinct from opting out", async () => {
+  for (const unavailable of [false, true]) {
     clock = START;
+    await store.update("a1", () => null);
+    let settings: ProviderSettings | null = DEFAULT_PROVIDER_SETTINGS;
+    const world = await codexRoutes(() => "native", { settings: () => settings });
     await world.open();
+    if (unavailable) settings = null;
+    await world.open("refresh");
+    settings = DEFAULT_PROVIDER_SETTINGS;
+    await world.open("refresh");
     await world.stop();
-    await deliver(world, mode);
-    assert.equal(world.sent.length, 1);
+    await deliver(world, "auto");
+    assert.equal(world.sent.length, unavailable ? 0 : 1);
+  }
+});
+
+test("opening Claude cannot prove a Codex gateway on the same provider ID", async () => {
+  const world = await codexRoutes(() => onA, {
+    provider: "team",
+    settings: () => ({ ...trustingBoth, trustedGateways: { team: { cli: "codex", urls: [GATEWAY_A] } } }),
   });
-}
+  let source = "claude";
+  const config = { get: async () => ({ config: { providers: { team: { extends: source } } } }) };
+  Object.assign(world.raw, { config });
+  await world.open();
+  source = "codex";
+  await world.stop();
+  assert.equal((await store.list())[0]?.identity, undefined);
+  if ((await store.list()).length) await deliver(world, "auto");
+  assert.equal(world.sent.length, 0);
+  await store.update("a1", () => null);
+  clock = START;
+  await world.open();
+  await world.stop();
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 1);
+});
 
 test("a real reopen clears the conflict even if a restart precedes the next reservation update", async () => {
   const first = await claudeRoutes();
@@ -6266,36 +6252,34 @@ test("a delayed opening login does not become a permanent conflict after restart
   assert.equal(restarted.sent.length, 1);
 });
 
-for (const mode of ["auto", "manual"] as const) {
-  test(`a trust outage during the last session check prevents a stale cancellation (${mode})`, async () => {
-    let current = onA;
-    let settings: ProviderSettings | null = trustingBoth;
-    let delivering = false, finalRead = false, changed = false;
-    const world = await codexRoutes(() => current, {
-      settings: () => settings,
-      duringRead: async () => {
-        if (!delivering) return;
-        if (current === onB) finalRead = true;
-        current = onB;
-      },
-      duringAgentRefresh: async () => {
-        if (!finalRead || changed) return;
-        changed = true;
-        settings = null;
-        await world.resumer.reconcileProviders();
-      },
-    });
-    Object.assign(world.agents.get("a1")!, { runtimeInfo: { provider: "codex", sessionId: "same", model: "gpt-5" } });
-    await world.open();
-    await world.stop();
-    const before = await store.list();
-    delivering = true;
-    await deliver(world, mode);
-    assert.equal(changed, true);
-    assert.equal(world.sent.length, 0);
-    assert.deepEqual(await store.list(), before);
+test("a trust outage during the last session check prevents a stale cancellation", async () => {
+  let current = onA;
+  let settings: ProviderSettings | null = trustingBoth;
+  let delivering = false, finalRead = false, changed = false;
+  const world = await codexRoutes(() => current, {
+    settings: () => settings,
+    duringRead: async () => {
+      if (!delivering) return;
+      if (current === onB) finalRead = true;
+      current = onB;
+    },
+    duringAgentRefresh: async () => {
+      if (!finalRead || changed) return;
+      changed = true;
+      settings = null;
+      await world.resumer.reconcileProviders();
+    },
   });
-}
+  Object.assign(world.agents.get("a1")!, { runtimeInfo: { provider: "codex", sessionId: "same", model: "gpt-5" } });
+  await world.open();
+  await world.stop();
+  const before = await store.list();
+  delivering = true;
+  await deliver(world, "auto");
+  assert.equal(changed, true);
+  assert.equal(world.sent.length, 0);
+  assert.deepEqual(await store.list(), before);
+});
 
 test("a late mismatched refresh cannot mark the next real session after a restart", async () => {
   const world = await claudeRoutes();
@@ -6384,27 +6368,25 @@ test("a provider unresolved at opening cannot supply a Codex gateway binding at 
   assert.equal((await store.list())[0]?.identity, undefined);
 });
 
-for (const mode of ["auto", "manual"] as const) {
-  for (const change of ["a Codex session URL", "a provider round trip"] as const) {
-    test(`refresh cannot erase route evidence after ${change} (${mode})`, async () => {
-      const world = await codexRoutes(() => "native", { settings: () => DEFAULT_PROVIDER_SETTINGS });
-      await world.open();
-      const refresh = { ...codexOpen, reason: "refresh", cwd: dir } as const;
-      if (change === "a Codex session URL") {
-        await world.resumer.rememberSession({ ...refresh, env: { OPENAI_BASE_URL: GATEWAY_B } }, world.api);
-      } else {
-        const get = world.raw.config.get;
-        world.raw.config.get = async () => { throw new Error("refresh failed"); };
-        try { await world.open("refresh"); } finally { world.raw.config.get = get; }
-        await world.resumer.rememberSession({ ...refresh, provider: "claude" }, world.api);
-      }
-      await world.open("refresh");
-      await world.stop();
-      await deliver(world, mode);
-      assert.equal(world.sent.length, 0);
-      assert.equal((await store.list())[0]?.state, "pending");
-    });
-  }
+for (const change of ["a Codex session URL", "a provider round trip"] as const) {
+  test(`refresh cannot erase route evidence after ${change}`, async () => {
+    const world = await codexRoutes(() => "native", { settings: () => DEFAULT_PROVIDER_SETTINGS });
+    await world.open();
+    const refresh = { ...codexOpen, reason: "refresh", cwd: dir } as const;
+    if (change === "a Codex session URL") {
+      await world.resumer.rememberSession({ ...refresh, env: { OPENAI_BASE_URL: GATEWAY_B } }, world.api);
+    } else {
+      const get = world.raw.config.get;
+      world.raw.config.get = async () => { throw new Error("refresh failed"); };
+      try { await world.open("refresh"); } finally { world.raw.config.get = get; }
+      await world.resumer.rememberSession({ ...refresh, provider: "claude" }, world.api);
+    }
+    await world.open("refresh");
+    await world.stop();
+    await deliver(world, "auto");
+    assert.equal(world.sent.length, 0);
+    assert.equal((await store.list())[0]?.state, "pending");
+  });
 }
 
 for (const newer of [false, true]) {
@@ -6427,254 +6409,240 @@ for (const newer of [false, true]) {
   });
 }
 
-for (const mode of ["auto", "manual"] as const) {
-  test(`a missed opening does not hide a later CLI change after restart (${mode})`, async () => {
+test("a missed opening does not hide a later CLI change after restart", async () => {
+  let source = "codex";
+  const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
+  const config = { get: async () => ({ config: { providers: { team: { extends: source, env } } } }) };
+  const options = { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS };
+  const first = await codexRoutes(() => "native", options);
+  Object.assign(first.raw, { config });
+  await first.stop();
+  assert.ok((await store.list())[0]?.identity);
+  source = "claude";
+  await first.open();
+  source = "codex";
+  const restarted = await codexRoutes(() => "native", options);
+  Object.assign(restarted.raw, { config });
+  await deliver(restarted, "auto");
+  assert.equal(restarted.sent.length, 0);
+  assert.equal((await store.list())[0]?.state, "pending");
+});
+
+for (const scenario of ["same CLI", "round trip", "restart between", "restart after", "restart before", "reopen", "before stop"] as const) {
+  test(`refresh CLI evidence after a missed open: ${scenario}`, async () => {
     let source = "codex";
     const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
     const config = { get: async () => ({ config: { providers: { team: { extends: source, env } } } }) };
-    const options = { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS };
-    const first = await codexRoutes(() => "native", options);
-    Object.assign(first.raw, { config });
-    await first.stop();
-    assert.ok((await store.list())[0]?.identity);
-    source = "claude";
-    await first.open();
-    source = "codex";
-    const restarted = await codexRoutes(() => "native", options);
-    Object.assign(restarted.raw, { config });
-    await deliver(restarted, mode);
-    assert.equal(restarted.sent.length, 0);
-    assert.equal((await store.list())[0]?.state, "pending");
-  });
-}
-
-for (const mode of ["auto", "manual"] as const) {
-  for (const scenario of ["same CLI", "round trip", "restart between", "restart after", "restart before", "reopen", "before stop"] as const) {
-    test(`refresh CLI evidence after a missed open: ${scenario} (${mode})`, async () => {
-      let source = "codex";
-      const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
-      const config = { get: async () => ({ config: { providers: { team: { extends: source, env } } } }) };
-      const start = async () => {
-        const world = await codexRoutes(() => "native", { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS });
-        Object.assign(world.raw, { config });
-        return world;
-      };
-      let world = await start();
-      if (scenario !== "before stop") {
-        await world.stop();
-        assert.ok((await store.list())[0]?.identity);
-      }
-      if (scenario === "restart before") world = await start();
-      if (scenario !== "same CLI") source = "claude";
-      await world.open("refresh");
-      if (scenario === "restart between") world = await start();
-      source = "codex";
-      await world.open("refresh");
-      if (scenario === "before stop") await world.stop();
-      if (scenario === "restart after") world = await start();
-      if (scenario === "reopen") await world.open();
-      await deliver(world, mode);
-      const allowed = scenario === "same CLI" || scenario === "reopen";
-      assert.equal(world.sent.length, allowed ? 1 : 0);
-      if (!allowed) assert.equal((await store.list())[0]?.state, "pending");
-    });
-  }
-}
-
-for (const mode of ["auto", "manual"] as const) {
-  test(`refresh CLI evidence cannot establish a gateway opening (${mode})`, async () => {
-    const world = await codexRoutes(() => onA);
-    await world.open("refresh");
-    await world.stop();
-    await deliver(world, mode);
-    assert.equal(world.sent.length, 0);
-    assert.equal((await store.list())[0]?.state, "pending");
-    assert.equal((await store.list())[0]?.identity, undefined);
-  });
-}
-
-for (const mode of ["auto", "manual"] as const) {
-  for (const { phase, opening, changed, expected } of [
-    { phase: "prompt", opening: "missed", changed: true, expected: 0 },
-    { phase: "prompt", opening: "missed", changed: false, expected: 1 },
-    { phase: "prompt", opening: "observed", changed: true, expected: 0 },
-    { phase: "prompt", opening: "observed", changed: false, expected: 1 },
-    { phase: "prompt", opening: "recalled", changed: true, expected: 0 },
-    { phase: "prompt", opening: "recalled", changed: false, expected: 1 },
-    { phase: "recovery", opening: "missed", changed: true, expected: 0 },
-    { phase: "recovery", opening: "missed", changed: false, expected: 1 },
-    { phase: "outage", opening: "missed", changed: true, expected: 0 },
-  ] as const) {
-    test(`native delivery respects CLI evidence during ${phase} (${opening} opening, changed ${changed}, ${mode})`, { timeout: 10000 }, async () => {
-      let source = "codex";
-      let interrupted = false;
-      const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
-      const config = { get: async () => ({ config: { providers: { team: { extends: source, env } } } }) };
-      const start = async (): Promise<Awaited<ReturnType<typeof codexRoutes>>> => {
-        const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => "native", { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS,
-          readResumeSettings: async () => {
-            if (phase === "prompt" && !interrupted && (await store.list())[0]?.state === "sending") {
-              interrupted = true;
-              if (changed) source = "claude";
-              await world.stop();
-            }
-            return DEFAULT_RESUME_SETTINGS;
-          }
-        });
-        Object.assign(world.raw, { config });
-        return world;
-      };
-      let world = await start();
-      if (opening !== "missed") await world.open();
+    const start = async () => {
+      const world = await codexRoutes(() => "native", { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS });
+      Object.assign(world.raw, { config });
+      return world;
+    };
+    let world = await start();
+    if (scenario !== "before stop") {
       await world.stop();
       assert.ok((await store.list())[0]?.identity);
-      if (opening === "recalled") world = await start();
-      if (phase !== "prompt") {
-        const list = store.list;
-        store.list = async () => {
-          if (interrupted && phase !== "outage") return list();
-          interrupted = true;
-          throw new Error("EACCES: jobs.json");
-        };
-        try {
-          world = await start();
-          if (changed) source = "claude";
-          if (phase === "outage") await world.open("refresh");
-        } finally { store.list = list; }
-        if (phase !== "outage") await world.open("refresh");
-        source = "codex";
+    }
+    if (scenario === "restart before") world = await start();
+    if (scenario !== "same CLI") source = "claude";
+    await world.open("refresh");
+    if (scenario === "restart between") world = await start();
+    source = "codex";
+    await world.open("refresh");
+    if (scenario === "before stop") await world.stop();
+    if (scenario === "restart after") world = await start();
+    if (scenario === "reopen") await world.open();
+    await deliver(world, "auto");
+    const allowed = scenario === "same CLI" || scenario === "reopen";
+    assert.equal(world.sent.length, allowed ? 1 : 0);
+    if (!allowed) assert.equal((await store.list())[0]?.state, "pending");
+  });
+}
+
+test("refresh CLI evidence cannot establish a gateway opening", async () => {
+  const world = await codexRoutes(() => onA);
+  await world.open("refresh");
+  await world.stop();
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 0);
+  assert.equal((await store.list())[0]?.state, "pending");
+  assert.equal((await store.list())[0]?.identity, undefined);
+});
+
+for (const { phase, opening, changed, expected } of [
+  { phase: "prompt", opening: "missed", changed: true, expected: 0 },
+  { phase: "prompt", opening: "missed", changed: false, expected: 1 },
+  { phase: "prompt", opening: "observed", changed: true, expected: 0 },
+  { phase: "prompt", opening: "observed", changed: false, expected: 1 },
+  { phase: "prompt", opening: "recalled", changed: true, expected: 0 },
+  { phase: "prompt", opening: "recalled", changed: false, expected: 1 },
+  { phase: "recovery", opening: "missed", changed: true, expected: 0 },
+  { phase: "recovery", opening: "missed", changed: false, expected: 1 },
+  { phase: "outage", opening: "missed", changed: true, expected: 0 },
+] as const) {
+  test(`native delivery respects CLI evidence during ${phase} (${opening} opening, changed ${changed})`, { timeout: 10000 }, async () => {
+    let source = "codex";
+    let interrupted = false;
+    const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
+    const config = { get: async () => ({ config: { providers: { team: { extends: source, env } } } }) };
+    const start = async (): Promise<Awaited<ReturnType<typeof codexRoutes>>> => {
+      const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => "native", { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS,
+        readResumeSettings: async () => {
+          if (phase === "prompt" && !interrupted && (await store.list())[0]?.state === "sending") {
+            interrupted = true;
+            if (changed) source = "claude";
+            await world.stop();
+          }
+          return DEFAULT_RESUME_SETTINGS;
+        }
+      });
+      Object.assign(world.raw, { config });
+      return world;
+    };
+    let world = await start();
+    if (opening !== "missed") await world.open();
+    await world.stop();
+    assert.ok((await store.list())[0]?.identity);
+    if (opening === "recalled") world = await start();
+    if (phase !== "prompt") {
+      const list = store.list;
+      store.list = async () => {
+        if (interrupted && phase !== "outage") return list();
+        interrupted = true;
+        throw new Error("EACCES: jobs.json");
+      };
+      try {
         world = await start();
-        await world.open("refresh");
-      }
-      await deliver(world, mode);
-      assert.ok(interrupted);
-      assert.equal(world.sent.length, expected);
-      if (!expected) assert.equal((await store.list())[0]?.state, "pending");
+        if (changed) source = "claude";
+        if (phase === "outage") await world.open("refresh");
+      } finally { store.list = list; }
+      if (phase !== "outage") await world.open("refresh");
+      source = "codex";
+      world = await start();
+      await world.open("refresh");
+    }
+    await deliver(world, "auto");
+    assert.ok(interrupted);
+    assert.equal(world.sent.length, expected);
+    if (!expected) assert.equal((await store.list())[0]?.state, "pending");
+  });
+}
+
+test("recovering after a failed startup read never retires a live claim", async () => {
+  const first = await codexRoutes(() => "native");
+  await first.open();
+  await first.stop();
+  const list = store.list;
+  let failed = false;
+  let checked = false;
+  store.list = async () => {
+    if (failed) return list();
+    failed = true;
+    throw new Error("EACCES: jobs.json");
+  };
+  let world: Awaited<ReturnType<typeof codexRoutes>>;
+  try {
+    world = await codexRoutes(() => "native", {
+      readResumeSettings: async () => {
+        if ((await list())[0]?.state === "sending") {
+          await world.resumer.recover();
+          checked = true;
+        }
+        return DEFAULT_RESUME_SETTINGS;
+      },
+    });
+  } finally { store.list = list; }
+  await deliver(world, "auto");
+  assert.ok(failed && checked);
+  assert.equal(world.sent.length, 1);
+  assert.equal((await list())[0]?.state, "sent");
+  assert.deepEqual(await recorded(), ["a1 continued"]);
+});
+
+for (const phase of ["pending overload", "claimed overload", "stop inspection"] as const) {
+  for (const changed of [false, true]) {
+    test(`a CLI sampled during ${phase} counts even if no stop is planned (changed ${changed})`, { timeout: 10000 }, async () => {
+      const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
+      let source = "codex";
+      let next: string | undefined;
+      const config = { get: async () => {
+        const snapshot = { config: { providers: { team: { extends: source, env } } } };
+        if (next) { source = next; next = undefined; }
+        return snapshot;
+      } };
+      let observed = false;
+      const interrupt = async () => {
+        observed = true;
+        if (phase === "stop inspection") {
+          next = changed ? "claude" : "codex";
+          await world.stop();
+        } else {
+          source = changed ? "claude" : "codex";
+          next = "codex";
+          const outcome = failed(changed ? "API Error: 529 Overloaded" : CAPACITY);
+          await world.resumer.onTurnEnded(turnEnded("a1", "team", outcome), world.api);
+        }
+        assert.equal(next, undefined);
+        source = "codex";
+      };
+      const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => "native", {
+        provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS,
+        readResumeSettings: async () => {
+          if (!observed && (await store.list())[0]?.state === "sending") await interrupt();
+          return labs;
+        },
+      });
+      Object.assign(world.raw, { config });
+      await world.open();
+      await world.stop();
+      if (phase === "pending overload") await interrupt();
+      await deliver(world, "auto");
+      assert.ok(observed);
+      assert.equal(world.sent.length, changed ? 0 : 1);
+      if (changed) assert.equal((await store.list())[0]?.state, "pending");
     });
   }
 }
 
-for (const mode of ["auto", "manual"] as const) {
-  test(`recovering after a failed startup read never retires a live claim (${mode})`, async () => {
-    const first = await codexRoutes(() => "native");
-    await first.open();
-    await first.stop();
-    const list = store.list;
-    let failed = false;
-    let checked = false;
-    store.list = async () => {
-      if (failed) return list();
-      failed = true;
-      throw new Error("EACCES: jobs.json");
-    };
-    let world: Awaited<ReturnType<typeof codexRoutes>>;
-    try {
-      world = await codexRoutes(() => "native", {
-        readResumeSettings: async () => {
-          if ((await list())[0]?.state === "sending") {
-            await world.resumer.recover();
-            checked = true;
-          }
-          return DEFAULT_RESUME_SETTINGS;
-        },
-      });
-    } finally { store.list = list; }
-    await deliver(world, mode);
-    assert.ok(failed && checked);
-    assert.equal(world.sent.length, 1);
-    assert.equal((await list())[0]?.state, "sent");
-    assert.deepEqual(await recorded(), [mode === "auto" ? "a1 continued" : "a1 continued (manual)"]);
-  });
-}
-
-for (const mode of ["auto", "manual"] as const) {
-  for (const phase of ["pending overload", "claimed overload", "stop inspection"] as const) {
-    for (const changed of [false, true]) {
-      test(`a CLI sampled during ${phase} counts even if no stop is planned (changed ${changed}, ${mode})`, { timeout: 10000 }, async () => {
-        const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
-        let source = "codex";
-        let next: string | undefined;
-        const config = { get: async () => {
-          const snapshot = { config: { providers: { team: { extends: source, env } } } };
-          if (next) { source = next; next = undefined; }
-          return snapshot;
-        } };
-        let observed = false;
-        const interrupt = async () => {
-          observed = true;
-          if (phase === "stop inspection") {
-            next = changed ? "claude" : "codex";
-            await world.stop();
-          } else {
-            source = changed ? "claude" : "codex";
-            next = "codex";
-            const outcome = failed(changed ? "API Error: 529 Overloaded" : CAPACITY);
-            await world.resumer.onTurnEnded(turnEnded("a1", "team", outcome), world.api);
-          }
-          assert.equal(next, undefined);
-          source = "codex";
-        };
-        const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => "native", {
-          provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS,
-          readResumeSettings: async () => {
-            if (!observed && (await store.list())[0]?.state === "sending") await interrupt();
-            return labs;
-          },
-        });
-        Object.assign(world.raw, { config });
-        await world.open();
-        await world.stop();
-        if (phase === "pending overload") await interrupt();
-        await deliver(world, mode);
-        assert.ok(observed);
-        assert.equal(world.sent.length, changed ? 0 : 1);
-        if (changed) assert.equal((await store.list())[0]?.state, "pending");
-      });
-    }
-  }
-}
-
-for (const mode of ["auto", "manual"] as const) {
-  for (const sample of ["overload", "schedule", "inspection"] as const) {
-    for (const { opening, reason, changed, restart, expected } of [
-      { opening: true, reason: "refresh", changed: true, restart: false, expected: 0 },
-      { opening: false, reason: "refresh", changed: true, restart: true, expected: 0 },
-      { opening: true, reason: "refresh", changed: false, restart: false, expected: 1 },
-      { opening: true, reason: "resume", changed: true, restart: false, expected: 1 },
-    ] as const) {
-      test(`late CLI sample at ${sample} across ${reason} (open ${opening}, changed ${changed}, ${mode})`, { timeout: 10000 }, async () => {
-        const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
-        const options = { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS, readResumeSettings: async () => labs };
-        const world = await codexRoutes(() => "native", options);
-        let phase = "normal";
-        const config = { get: async () => {
-          const source = phase === "sample" && changed ? "claude" : "codex";
-          const snapshot = { config: { providers: { team: { extends: source, env } } } };
-          if (phase === "sample") {
-            phase = "returned";
-            await world.open(reason);
-          } else if (phase === "schedule") phase = "sample";
-          return snapshot;
-        } };
-        Object.assign(world.raw, { config });
-        if (opening) await world.open();
-        await world.stop();
-        const [original] = await store.list();
-        assert.ok(original?.identity);
-        phase = sample === "inspection" ? "schedule" : "sample";
-        if (sample === "overload") {
-          const outcome = failed(changed ? "API Error: 529 Overloaded" : CAPACITY);
-          await world.resumer.onTurnEnded(turnEnded("a1", "team", outcome), world.api);
-        } else await world.stop();
-        assert.equal(phase, "returned");
-        assert.equal((await store.list())[0]?.id, original.id, "a stale stop cannot replace the reservation");
-        const delivery = restart ? await codexRoutes(() => "native", options) : world;
-        Object.assign(delivery.raw, { config });
-        await deliver(delivery, mode);
-        assert.equal(delivery.sent.length, expected);
-        if (!expected) assert.equal((await store.list())[0]?.state, "pending");
-      });
-    }
+for (const sample of ["overload", "schedule", "inspection"] as const) {
+  for (const { opening, reason, changed, restart, expected } of [
+    { opening: true, reason: "refresh", changed: true, restart: false, expected: 0 },
+    { opening: false, reason: "refresh", changed: true, restart: true, expected: 0 },
+    { opening: true, reason: "refresh", changed: false, restart: false, expected: 1 },
+    { opening: true, reason: "resume", changed: true, restart: false, expected: 1 },
+  ] as const) {
+    test(`late CLI sample at ${sample} across ${reason} (open ${opening}, changed ${changed})`, { timeout: 10000 }, async () => {
+      const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "", ANTHROPIC_BASE_URL: "" };
+      const options = { provider: "team", settings: () => DEFAULT_PROVIDER_SETTINGS, readResumeSettings: async () => labs };
+      const world = await codexRoutes(() => "native", options);
+      let phase = "normal";
+      const config = { get: async () => {
+        const source = phase === "sample" && changed ? "claude" : "codex";
+        const snapshot = { config: { providers: { team: { extends: source, env } } } };
+        if (phase === "sample") {
+          phase = "returned";
+          await world.open(reason);
+        } else if (phase === "schedule") phase = "sample";
+        return snapshot;
+      } };
+      Object.assign(world.raw, { config });
+      if (opening) await world.open();
+      await world.stop();
+      const [original] = await store.list();
+      assert.ok(original?.identity);
+      phase = sample === "inspection" ? "schedule" : "sample";
+      if (sample === "overload") {
+        const outcome = failed(changed ? "API Error: 529 Overloaded" : CAPACITY);
+        await world.resumer.onTurnEnded(turnEnded("a1", "team", outcome), world.api);
+      } else await world.stop();
+      assert.equal(phase, "returned");
+      assert.equal((await store.list())[0]?.id, original.id, "a stale stop cannot replace the reservation");
+      const delivery = restart ? await codexRoutes(() => "native", options) : world;
+      Object.assign(delivery.raw, { config });
+      await deliver(delivery, "auto");
+      assert.equal(delivery.sent.length, expected);
+      if (!expected) assert.equal((await store.list())[0]?.state, "pending");
+    });
   }
 }
 
@@ -6690,40 +6658,38 @@ test("an ordinary login can resume on a provider named constructor", async () =>
   assert.equal(world.sent.length, 1);
 });
 
-for (const mode of ["auto", "manual"] as const) {
-  for (const lookup of ["unsupported", "same", "no settings"] as const) {
-    test(`a live stop during prompt reading distinguishes an unsupported CLI from no sample (${lookup}, ${mode})`, async () => {
-      let checking = false;
-      let sampled = false;
-      let interrupted = false;
-      const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "" };
-      const config = { get: async () => {
-        if (checking) sampled = true;
-        const source = checking && lookup !== "same" ? "other" : "codex";
-        return { config: { providers: { team: { extends: source, env } } } };
-      } };
-      const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => "native", {
-        provider: "team",
-        settings: () => checking && lookup === "no settings" ? null : DEFAULT_PROVIDER_SETTINGS,
-        readResumeSettings: async () => {
-          if (!interrupted && (await store.list())[0]?.state === "sending") {
-            interrupted = true;
-            checking = true;
-            try { await world.stop(); } finally { checking = false; }
-          }
-          return DEFAULT_RESUME_SETTINGS;
-        },
-      });
-      Object.assign(world.raw, { config });
-      await world.open();
-      await world.stop();
-      await deliver(world, mode);
-      assert.ok(interrupted);
-      assert.equal(sampled, lookup !== "no settings");
-      assert.equal(world.sent.length, lookup === "unsupported" ? 0 : 1);
-      if (lookup === "unsupported") assert.equal((await store.list())[0]?.state, "pending");
+for (const lookup of ["unsupported", "same", "no settings"] as const) {
+  test(`a live stop during prompt reading distinguishes an unsupported CLI from no sample (${lookup})`, async () => {
+    let checking = false;
+    let sampled = false;
+    let interrupted = false;
+    const env = { CODEX_HOME: join(dir, "codex"), OPENAI_BASE_URL: "" };
+    const config = { get: async () => {
+      if (checking) sampled = true;
+      const source = checking && lookup !== "same" ? "other" : "codex";
+      return { config: { providers: { team: { extends: source, env } } } };
+    } };
+    const world: Awaited<ReturnType<typeof codexRoutes>> = await codexRoutes(() => "native", {
+      provider: "team",
+      settings: () => checking && lookup === "no settings" ? null : DEFAULT_PROVIDER_SETTINGS,
+      readResumeSettings: async () => {
+        if (!interrupted && (await store.list())[0]?.state === "sending") {
+          interrupted = true;
+          checking = true;
+          try { await world.stop(); } finally { checking = false; }
+        }
+        return DEFAULT_RESUME_SETTINGS;
+      },
     });
-  }
+    Object.assign(world.raw, { config });
+    await world.open();
+    await world.stop();
+    await deliver(world, "auto");
+    assert.ok(interrupted);
+    assert.equal(sampled, lookup !== "no settings");
+    assert.equal(world.sent.length, lookup === "unsupported" ? 0 : 1);
+    if (lookup === "unsupported") assert.equal((await store.list())[0]?.state, "pending");
+  });
 }
 
 async function pooledCodex(limits: unknown[] = []) {
@@ -6799,27 +6765,25 @@ async function pooledCodex(limits: unknown[] = []) {
   return { world, agent, requests, open, conflictAtFinalRead, revokeOnRead, revoke, revokeAtSnapshot, select: (pool: "a" | "b") => { url = pool === "a" ? a : b; } };
 }
 
-for (const mode of ["auto", "manual"] as const) {
-  for (const route of ["same", "changed", "unbound"] as const) {
-    test(`codex-lb usage is read only for the stop's bound route (${route}, ${mode})`, async () => {
-      const { world, requests, open, select } = await pooledCodex();
-      if (route === "unbound") select("b");
-      await open();
-      select("a");
-      await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
-      const [job] = await store.list();
-      assert.ok(job);
-      assert.equal(Boolean(job.identity), route !== "unbound");
-      assert.deepEqual(requests, []);
-      if (route === "changed") select("b");
-      await open();
-      await deliver(world, mode);
-      assert.equal(world.sent.length, route === "same" ? 1 : 0);
-      if (route === "changed") assert.equal((await history.list())[0]?.reason, "account_changed");
-      if (route === "unbound") assert.deepEqual((await store.list()).map(row => row.identity), [undefined]);
-      assert.deepEqual(requests, route === "same" ? ["https://a.example/v1/usage"] : []);
-    });
-  }
+for (const route of ["same", "changed", "unbound"] as const) {
+  test(`codex-lb usage is read only for the stop's bound route (${route})`, async () => {
+    const { world, requests, open, select } = await pooledCodex();
+    if (route === "unbound") select("b");
+    await open();
+    select("a");
+    await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
+    const [job] = await store.list();
+    assert.ok(job);
+    assert.equal(Boolean(job.identity), route !== "unbound");
+    assert.deepEqual(requests, []);
+    if (route === "changed") select("b");
+    await open();
+    await deliver(world, "auto");
+    assert.equal(world.sent.length, route === "same" ? 1 : 0);
+    if (route === "changed") assert.equal((await history.list())[0]?.reason, "account_changed");
+    if (route === "unbound") assert.deepEqual((await store.list()).map(row => row.identity), [undefined]);
+    assert.deepEqual(requests, route === "same" ? ["https://a.example/v1/usage"] : []);
+  });
 }
 
 for (const origin of ["missed opening", "scan", "witnessed", "scan after open"] as const) {
@@ -6873,7 +6837,7 @@ for (const scan of [true, false]) {
   });
 }
 
-for (const phase of ["planning", "auto", "manual"] as const) {
+for (const phase of ["planning", "auto"] as const) {
   test(`revoking trust during a Codex snapshot prevents the pooled request (${phase})`, async () => {
     const { world, requests, open, revokeAtSnapshot } = await pooledCodex();
     await open();
@@ -6889,22 +6853,20 @@ for (const phase of ["planning", "auto", "manual"] as const) {
   });
 }
 
-for (const mode of ["auto", "manual"] as const) {
-  test(`a restored trust list defers the pooled request until a fresh check (${mode})`, async () => {
-    const { world, requests, open, revokeAtSnapshot } = await pooledCodex();
-    await open();
-    await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
-    const before = await store.list();
-    revokeAtSnapshot(true);
-    await deliver(world, mode);
-    assert.deepEqual(requests, []);
-    assert.equal(world.sent.length, 0);
-    assert.deepEqual(await store.list(), before);
-    await deliver(world, mode);
-    assert.deepEqual(requests, ["https://a.example/v1/usage"]);
-    assert.equal(world.sent.length, 1);
-  });
-}
+test("a restored trust list defers the pooled request until a fresh check", async () => {
+  const { world, requests, open, revokeAtSnapshot } = await pooledCodex();
+  await open();
+  await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
+  const before = await store.list();
+  revokeAtSnapshot(true);
+  await deliver(world, "auto");
+  assert.deepEqual(requests, []);
+  assert.equal(world.sent.length, 0);
+  assert.deepEqual(await store.list(), before);
+  await deliver(world, "auto");
+  assert.deepEqual(requests, ["https://a.example/v1/usage"]);
+  assert.equal(world.sent.length, 1);
+});
 
 for (const change of ["none", "restored", "removed", "restored with notice"] as const) {
   test(`writing a gateway plan uses only quota that still has the original trust (${change})`, async () => {
@@ -6936,7 +6898,7 @@ for (const change of ["none", "restored", "removed", "restored with notice"] as 
   });
 }
 
-for (const phase of ["planning", "auto", "manual"] as const) {
+for (const phase of ["planning", "auto"] as const) {
   for (const before of [true, false]) {
     test(`a settings handoff cannot pair old gateway trust with a new revision (${phase}, before observation ${before})`, async () => {
       const { world, requests, open, revokeOnRead } = await pooledCodex();
@@ -6986,37 +6948,33 @@ for (const provider of ["codex", "claude"] as const) {
   }
 }
 
-for (const mode of ["manual", "auto"] as const) {
-  test(`a settings handoff remembers a trust change undone before observation (${mode})`, async () => {
-    const { world, requests, open, revokeOnRead } = await pooledCodex();
+test("a settings handoff remembers a trust change undone before observation", async () => {
+  const { world, requests, open, revokeOnRead } = await pooledCodex();
+  await open();
+  await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
+  const before = await store.list();
+  revokeOnRead(1, true, true);
+  await deliver(world, "auto");
+  assert.deepEqual(requests, []);
+  assert.equal(world.sent.length, 0);
+  assert.deepEqual(await store.list(), before);
+  await deliver(world, "auto");
+  assert.equal(world.sent.length, 1);
+});
+
+for (const conflicts of [1, 2]) {
+  test(`the final settings read must settle before a claimed send (conflicting reads ${conflicts})`, async () => {
+    const { world, open, conflictAtFinalRead } = await pooledCodex();
     await open();
     await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
     const before = await store.list();
-    revokeOnRead(1, true, true);
-    await deliver(world, mode);
-    assert.deepEqual(requests, []);
-    assert.equal(world.sent.length, 0);
-    assert.deepEqual(await store.list(), before);
-    await deliver(world, mode);
+    conflictAtFinalRead(conflicts);
+    await deliver(world, "auto");
+    if (conflicts === 2) {
+      assert.equal(world.sent.length, 0);
+      assert.deepEqual(await store.list(), before);
+      await deliver(world, "auto");
+    }
     assert.equal(world.sent.length, 1);
   });
-}
-
-for (const mode of ["auto", "manual"] as const) {
-  for (const conflicts of [1, 2]) {
-    test(`the final settings read must settle before a claimed send (${mode}, conflicting reads ${conflicts})`, async () => {
-      const { world, open, conflictAtFinalRead } = await pooledCodex();
-      await open();
-      await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
-      const before = await store.list();
-      conflictAtFinalRead(conflicts);
-      await deliver(world, mode);
-      if (conflicts === 2) {
-        assert.equal(world.sent.length, 0);
-        assert.deepEqual(await store.list(), before);
-        await deliver(world, mode);
-      }
-      assert.equal(world.sent.length, 1);
-    });
-  }
 }

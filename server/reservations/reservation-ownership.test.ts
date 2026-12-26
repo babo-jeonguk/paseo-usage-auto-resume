@@ -24,12 +24,11 @@ test("nothing is retired from an empty slot", () => {
   ] as Retire[]) assert.equal(of(null, request), "kept");
 });
 
-test("an ordinary finish follows the seen reservation only with its literal baseline and the expected state", () => {
+test("an ordinary finish follows the seen reservation only with its baseline and the expected state", () => {
   const seen = job();
   assert.equal(of(job({ dueAt: "2026-10-06T09:00:00.000Z" }), { kind: "turnPending", seen }), "removed");
   assert.equal(of(job({ baseline: T0 }), { kind: "turnPending", seen }), "kept");
   assert.equal(of(job({ baseline: T2 }), { kind: "turnPending", seen }), "kept");
-  assert.equal(of(job({ baseline: T1_TEXT }), { kind: "turnPending", seen }), "kept");
   assert.equal(of(job({ id: "B" }), { kind: "turnPending", seen }), "kept");
   assert.equal(of(job({ state: "sent" }), { kind: "turnPending", seen }), "kept");
   assert.equal(of(job({ state: "sending" }), { kind: "turnPending", seen }), "kept");

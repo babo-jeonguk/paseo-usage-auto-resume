@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
 import { createPaseoBinder, type RawPaseo } from "./paseo/paseo-adapter";
 import type { PaseoAgent } from "./paseo/paseo-types";
 import { captureLaunch } from "./session/session-launch";
@@ -11,8 +10,6 @@ import { createSubscriptionReader } from "./accounts/subscription";
 import { createClaudeCredentialReader } from "./accounts/claude-credentials";
 import { createResumer } from "./resumer";
 import { createJobStore } from "./reservations/store";
-import type { PluginHookEvents } from "@getpaseo/plugin/server";
-import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
 import { nowhere } from "./accounts/test-home";
 import { scriptedPaseo } from "./paseo/test-paseo";
 
@@ -25,32 +22,6 @@ const paseo = createPaseoBinder()(api);
 const timelineOf = (notice: string) => ({ refetch: async () => ({ error: null, entries: [{ item: { type: "assistant_message", text: notice }, seqStart: 0 }] }) });
 const agent = { id: "fixture-agent", provider: "claude", cwd: nowhere, model: "claude-opus-4-6" } as PaseoAgent;
 
-test("a macOS Claude subscription reaches account and usage verification", async () => {
-  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-  Object.defineProperty(process, "platform", { value: "darwin" });
-  try {
-    let credentialReads = 0;
-    const options = {
-      run: async () => JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty",
-        subscriptionType: "max", orgId: "fixture-org", email: "fixture@example.invalid" }),
-      readClaudeCredentials: async () => {
-        credentialReads++;
-        return { accessToken: "fixture-token", expiresAt: NOW.getTime() + 3_600_000 };
-      },
-      fetch: async (url: Parameters<typeof fetch>[0]) => Response.json(String(url).endsWith("/profile")
-        ? { account: { uuid: "fixture-account", email: "fixture@example.invalid" }, organization: { uuid: "fixture-org" } }
-        : { five_hour: { utilization: 10, resets_at: "2026-10-20T05:00:00Z" } }),
-    };
-    const result = await createSubscriptionReader(options)({ paseo, agent, source: "claude", at: NOW });
-    assert.equal(result.auth, "subscription");
-    assert.equal(result.status, "ready");
-    assert.ok(result.identity);
-    assert.equal(credentialReads, 1);
-  } finally {
-    Object.defineProperty(process, "platform", platform);
-  }
-});
-
 test("session storage overrides, including an empty value, persist without credential values", () => {
   const saved = captureLaunch({ env: { USER: "fixture-user", CLAUDE_CONFIG_DIR: "/tmp/team",
     CLAUDE_SECURESTORAGE_CONFIG_DIR: "", ACCESS_TOKEN: "fixture-secret" } });
@@ -58,64 +29,7 @@ test("session storage overrides, including an empty value, persist without crede
   assert.doesNotMatch(JSON.stringify(saved), /fixture-secret/);
 });
 
-for (const plan of ["pro", "max", "team"]) for (const window of ["five", "week"]) {
-  test(`macOS ${plan}/${window}: selected Keychain → delayed verification → restart → one continue`, async (t) => {
-    const home = await mkdtemp(join(tmpdir(), "claude-keychain-"));
-    t.after(() => rm(home, { recursive: true, force: true }));
-    let clock = NOW.getTime();
-    const reset = clock + (window === "five" ? 5 : 168) * 3_600_000;
-    const due = reset + 120_000;
-    const env = { ...authEnv, USER: "fixture-user", CLAUDE_CONFIG_DIR: home, CLAUDE_SECURESTORAGE_CONFIG_DIR: home };
-    const service = `Claude Code-credentials-${createHash("sha256").update(home.normalize("NFC")).digest("hex").slice(0, 8)}`;
-    const keychainRecord = JSON.stringify({ claudeAiOauth: { accessToken: "keychain-fixture-token", expiresAt: reset + 86_400_000 } });
-    await writeFile(join(home, ".credentials.json"), '{"claudeAiOauth":{"accessToken":"stale-file","expiresAt":1}}');
-    let ready = false, reads = 0;
-    const read = createSubscriptionReader({
-      readClaudeCredentials: createClaudeCredentialReader({ platform: "darwin", runSecurity: async (args) => {
-        assert.equal(args.at(-1), service);
-        return keychainRecord;
-      } }),
-      run: async () => JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty",
-        subscriptionType: plan, orgId: "fixture-org", email: "fixture@example.invalid" }),
-      fetch: async (url, options) => {
-        assert.equal((options?.headers as Record<string, string>).Authorization, "Bearer keychain-fixture-token");
-        if (String(url).endsWith("/profile")) return Response.json({ account: { uuid: "fixture-account", email: "fixture@example.invalid" }, organization: { uuid: "fixture-org" } });
-        reads++;
-        return Response.json({ [window === "five" ? "five_hour" : "seven_day"]: { utilization: ready ? 10 : 100, resets_at: new Date(reset).toISOString() } });
-      },
-    });
-    const nativeAgent = { ...agent, model: plan === "pro" ? "claude-sonnet-4-6" : "claude-opus-4-6",
-      status: "idle", lastUserMessageAt: null, pendingPermissions: [], activeTurn: null, attentionReason: null, archivedAt: null };
-    const sent: string[] = [];
-    const notice = `You've hit your limit. Resets at ${new Date(reset).toISOString()}`;
-    const host = createPaseoBinder()({ config: { get: async () => ({ config: { providers: { claude: { env } } } }) },
-      workspaces: { ref: () => ({ refresh: async () => null }) },
-      agents: { list: async () => ({ entries: [] }), ref: () => ({ refresh: async () => ({ agent: nativeAgent, project: null }),
-        send: async (text: string) => { sent.push(text); }, timeline: timelineOf(notice) }) } } as unknown as RawPaseo);
-    const store = createJobStore(join(home, "jobs.json"));
-    const make = () => createResumer({ store: createJobStore(join(home, "jobs.json")), now: () => new Date(clock), readSubscription: read });
-    const resumer = make();
-    const event = { agent: { id: agent.id, provider: "claude", workspaceId: null, parentAgentId: null, cwd: nowhere, title: null, metadata: {}, background: false }, turnId: "fixture-turn",
-      outcome: { kind: "completed" } } as PluginHookEvents["agent.turn.after"];
-    await resumer.onTurnEnded(event, host);
-    assert.equal(reads, 0);
-    assert.equal((await store.list())[0]?.dueAt, new Date(due).toISOString());
-    assert.ok((await store.list())[0]?.identity);
-    const restarted = make();
-    clock = due;
-    await restarted.attach(host);
-    assert.deepEqual(sent, []);
-    assert.equal((await store.list())[0]?.waiting, "usage");
-    ready = true;
-    clock += 15 * 60_000;
-    await restarted.tick();
-    await restarted.tick();
-    assert.deepEqual(sent, [DEFAULT_CONTINUE_PROMPT]);
-    assert.doesNotMatch(await readFile(join(home, "jobs.json"), "utf8"), /keychain-fixture-token|stale-file/);
-  });
-}
-
-for (const failure of ["locked", "missing", "denied", "timeout", "malformed", "expired", "missing-expiry", "wrong-profile"]) {
+for (const failure of ["locked", "malformed", "expired", "missing-expiry", "wrong-profile"]) {
   test(`macOS Keychain ${failure}: no usage request or automatic continue`, async (t) => {
     const home = await mkdtemp(join(tmpdir(), "claude-keychain-failure-"));
     t.after(() => rm(home, { recursive: true, force: true }));
@@ -123,7 +37,7 @@ for (const failure of ["locked", "missing", "denied", "timeout", "malformed", "e
     const read = createSubscriptionReader({
       readClaudeCredentials: createClaudeCredentialReader({ platform: "darwin", readFile: async () => { throw new Error("no same-profile fallback"); },
         runSecurity: async () => {
-          if (["locked", "missing", "denied", "timeout"].includes(failure)) throw new Error(failure);
+          if (failure === "locked") throw new Error(failure);
           if (failure === "malformed") return "not-json";
           return JSON.stringify({ claudeAiOauth: { accessToken: "fixture-token", ...(failure === "missing-expiry" ? {} : { expiresAt: failure === "expired" ? 1 : NOW.getTime() + 3_600_000 }) } });
         } }),

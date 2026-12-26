@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
-import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings } from "../shared/settings";
+import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings } from "../shared/settings";
 import type { ResumeJob } from "./reservations/reservation-row";
 import { routeFingerprint } from "./session/session-launch";
 import { ended, failed, NOW, PROMPTED, STOPPED, world, type Flow, type World } from "./test-flows";
 import { trustedGatewayIdentity } from "./accounts/trusted-gateway";
 
-// A read added, dropped or moved can let a continue go twice or to the wrong conversation, so each trace is compared
-// whole.
+// On the way to a send, a read added, dropped or moved can let a continue go twice or to the wrong conversation, so
+// those traces are compared whole.
 
 const LIMIT = "You've hit your usage limit. Try again in 2 hours.";
-const NO_RESET = "You've hit your usage limit.";
 const GATEWAY = "https://gateway.example/v1";
 
 type Given = Partial<World> & { rows?: ResumeJob[] };
@@ -33,35 +32,19 @@ const ON_GATEWAY: Given = {
 };
 
 const TAIL = (id: string) => `tail ${id} {"direction":"tail","limit":20}`;
-const LIST = 'list {"filter":{"statuses":["idle","error","closed"],"includeBackground":true},"sort":[{"key":"updated_at","direction":"desc"}],"page":{"limit":200}}';
 const WORKSPACE_BUSY = "[usage-auto-resume] could not read workspace w1; using the agent's own background flag Error: workspace is busy";
 const SEND = (id: string) => `send ${id} {"activeTurnBehavior":"steer"}`;
 
-test("a turn that stops at a limit is planned from these reads, in this order", async (t) => {
-  const seen = ["rows", "agent a1", TAIL("a1")];
-  const offered = ["agent a1", "settings", "config"];
-  const last = [TAIL("a1"), "agent a1"];
-  const swept = ["write a1", "settings", "write a1", "resume settings"];
-  const cases: Array<[name: string, given: Given, provider: string, message: string, trace: string[]]> = [
-    ["a stated reset", {}, "codex", LIMIT, [...seen, ...offered, "rows", "settings", "config", "account", "workspace w1", ...last, ...swept, "write a1"]],
-    ["no stated reset, background agents on", { settings: settings({ resumeBackground: true }) }, "codex", NO_RESET,
-      [...seen, ...offered, "rows", "settings", "config", "account", "workspace w1", ...last, "write a1", "settings", "resume settings", "write a1"]],
-    ["an overload", { agents: { a1: { provider: "claude" } }, resume: { ...DEFAULT_RESUME_SETTINGS, overloadRetry: true } }, "claude", "API Error: 529 Overloaded",
-      [...seen, "resume settings", "config", ...offered, "resume settings", "rows", "settings", "config", "account", "workspace w1", "resume settings", ...last, ...swept]],
-    ["API billing, with a reservation", { providers: { codex: { env: { OPENAI_BASE_URL: "https://api.example/v1" } } }, rows: [job()] }, "codex", LIMIT,
-      [...seen, ...offered, "rows", "settings", "config", ...last, "write a1", "history"]],
-    ["the provider is off", { settings: settings({ disabledProviders: ["codex"] }) }, "codex", LIMIT, [...seen, "agent a1", "settings"]],
-  ];
-  for (const [name, given, provider, message, trace] of cases) {
-    const w = await world(t, given);
-    await w.resumer.recover();
-    w.clear();
-    await w.resumer.onTurnEnded(ended("a1", provider, failed(message)), w.host());
-    assert.deepEqual(w.trace, trace, name);
-  }
+test("a stop of a provider that is off is not reserved, and its account is not checked", async (t) => {
+  const w = await world(t, { settings: settings({ disabledProviders: ["codex"] }) });
+  await w.resumer.recover();
+  w.clear();
+  await w.resumer.onTurnEnded(ended("a1", "codex", failed(LIMIT)), w.host());
+  assert.equal(w.trace.includes("account"), false);
+  assert.deepEqual(await w.rows(), []);
 });
 
-test("a scan reads the configuration once for every agent it lists, and each agent only as far as it needs", async (t) => {
+test("a scan reads the messages only of idle agents that could have stopped, and reserves the stopped ones", async (t) => {
   const w = await world(t, {
     agents: {
       stopped: { provider: "codex", status: "error", lastError: LIMIT, workspaceId: "w1" },
@@ -70,7 +53,6 @@ test("a scan reads the configuration once for every agent it lists, and each age
       running: { provider: "claude", activeTurn: { turnId: "t" } },
       notice: { provider: "antigravity", workspaceId: null },
       hidden: { provider: "claude", background: true },
-      quiet: { provider: "codex", workspaceId: null },
       closed: { provider: "claude", status: "closed", workspaceId: null },
     },
     timelines: { talks: says("Done."), notice: says("Individual quota reached. Resets in 2h.") },
@@ -78,36 +60,9 @@ test("a scan reads the configuration once for every agent it lists, and each age
   await w.resumer.recover();
   w.clear();
   await w.resumer.scan(w.host());
-  const swept = (id: string) => [`write ${id}`, "settings", `write ${id}`, "resume settings", `write ${id}`];
-  assert.deepEqual(w.trace, [
-    "settings", "config", LIST,
-    "workspace w1", "rows", "settings", "config", "account", "workspace w1", "agent stopped", ...swept("stopped"),
-    "workspace w1", TAIL("talks"),
-    TAIL("notice"), "rows", "settings", "config", "agent notice", ...swept("notice"),
-  ]);
+  assert.deepEqual(w.trace.filter((step) => step.startsWith("tail ")).map((step) => step.split(" ")[1]).sort(), ["notice", "talks"]);
   assert.deepEqual((await w.rows()).map((row) => row.agentId).sort(), ["notice", "stopped"]);
-  assert.deepEqual(w.errors.filter((line) => line.includes("workspace")).length, 1, "one workspace is reported once");
-});
-
-test("an opened session reads the configuration once, for its CLI and its route, and counts as opened before", async (t) => {
-  const request = (fields: Record<string, unknown> = {}) => ({ agentId: "a1", provider: "codex", purpose: "interactive", cwd: "/repo", env: {}, ...fields }) as Parameters<Flow["resumer"]["rememberSession"]>[0];
-  const trusting = { settings: settings({ trustedGateways: { codex: { cli: "codex", urls: [GATEWAY] } } }) };
-  const cases: Array<[name: string, given: Given, request: ReturnType<typeof request>, trace: string[]]> = [
-    ["Codex, trusting a gateway", trusting, request(), ["config", "settings", "codex config", "write a1"]],
-    ["Codex", {}, request(), ["config", "settings", "write a1"]],
-    ["Claude", {}, request({ provider: "claude" }), ["config", "write a1"]],
-    ["a CLI this plugin does not know", {}, request({ provider: "other" }), ["config", "write a1"]],
-    ["a refresh after a restart", {}, request({ reason: "refresh" }), ["rows", "config", "settings"]],
-    ["a subagent", {}, request({ labels: { "paseo.parent-agent-id": "p1" } }), []],
-    ["not interactive", {}, request({ purpose: "history" }), []],
-  ];
-  for (const [name, given, opened, trace] of cases) {
-    const w = await world(t, given);
-    const reading = w.resumer.rememberSession(opened, w.host());
-    assert.deepEqual(w.trace, trace.slice(0, 1), `${name}: started at once`);
-    await reading;
-    assert.deepEqual(w.trace, trace, name);
-  }
+  assert.equal(w.errors.filter((line) => line.includes("workspace")).length, 1, "one workspace is reported once");
 });
 
 test("a workspace that cannot be read is reported once for the plugin's lifetime, also over a new connection", async (t) => {

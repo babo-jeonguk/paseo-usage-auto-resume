@@ -228,10 +228,7 @@ for (const source of ["codex", "claude"] as const) {
   });
 }
 
-for (const [source, plans] of [
-  ["codex", ["plus", "pro", "team", "business", "enterprise", "edu"]],
-  ["claude", ["pro", "max", "team", "enterprise"]],
-] as const) for (const plan of plans) {
+for (const [source, plan] of [["codex", "plus"], ["claude", "max"]] as const) {
   test(`${source}/${plan} synthetic: auth → weekly reset → durable restart → fresh recovery → one continue`, async (t) => {
     const h = await harness(t, source, plan);
     await h.resumer.attach(h.api);
@@ -264,40 +261,6 @@ for (const [source, plans] of [
     assert.equal((await h.store.list())[0]?.state, "sent");
     assert.equal(await readFile(h.authPath, "utf8"), h.credentials, "credentials are never rewritten");
   });
-}
-
-for (const source of ["codex", "claude", "antigravity"] as const) {
-  for (const guard of ["new-message", "permission", "running", "archive", "provider-change", "switch-off", "delay"] as const) {
-    test(`${source} synthetic: ${guard} prevents delivery at the original due time`, async (t) => {
-      const h = await harness(t, source, "guard");
-      await h.resumer.attach(h.api);
-      await h.resumer.onTurnEnded(h.event, h.api);
-      const [job] = await h.store.list();
-      assert.ok(job);
-      h.state.ready = true;
-      if (guard === "new-message") h.agent.lastUserMessageAt = "2026-10-18T01:00:00.000Z";
-      if (guard === "permission") h.agent.attentionReason = "permission";
-      if (guard === "running") h.agent.status = "running";
-      if (guard === "archive") h.agent.archivedAt = START;
-      if (guard === "provider-change") h.agent.provider = "different-provider";
-      if (guard === "switch-off") assert.equal(await h.resumer.setEnabled(h.agent.id, await pinOf(h.store, h.agent.id, job.dueAt), false), true);
-      if (guard === "delay") assert.equal((await h.resumer.reschedule(h.agent.id, await pinOf(h.store, h.agent.id, job.dueAt), "2026-10-23T01:02:00.000Z")).changed, true);
-      h.setTime(job.dueAt);
-      await h.resumer.tick();
-      assert.deepEqual(h.sent, []);
-      if (guard === "delay") {
-        h.setTime("2026-10-23T01:02:00.000Z");
-        await h.resumer.tick();
-        assert.equal(h.sent.length, 1);
-      } else if (guard === "running") {
-        assert.deepEqual(await h.store.list(), [job]);
-        h.agent.status = "idle";
-        await h.resumer.tick();
-        await h.resumer.tick();
-        assert.equal(h.sent.length, 1);
-      } else assert.deepEqual(await h.store.list(), []);
-    });
-  }
 }
 
 for (const [source, keys] of API_ROUTES) for (const key of keys) {

@@ -22,17 +22,17 @@ test("server entry registers all lifecycle hooks through addHook and removes the
 
   const cleanup = contribute(server);
   try {
-    assert.deepEqual(hooks, [
-      "agent.open.before",
-      "agent.turn.before",
-      "agent.turn.after",
+    assert.deepEqual([...hooks].sort(), [
       "agent.archive.after",
-      "agent.permission.before",
-      "agent.create.after",
       "agent.close.after",
+      "agent.create.after",
+      "agent.open.before",
+      "agent.permission.before",
+      "agent.turn.after",
+      "agent.turn.before",
     ]);
   } finally {
     if (typeof cleanup === "function") cleanup();
   }
-  assert.deepEqual(stopped, hooks);
+  assert.deepEqual([...stopped].sort(), [...hooks].sort());
 });
