@@ -114,9 +114,13 @@ test("a stop is planned on a gateway's usage only while its trust and its sessio
   }
 });
 
+// Both ways share one delivery; the tick alone also schedules the next check after the usage check.
+const TICK_PLACES: ReadonlyArray<keyof typeof DELIVERY> = ["the usage check", "the last settings read"];
+
 test("a gateway's usage is asked, and a continue sent, only while its trust and its session hold", async (t) => {
   for (const mode of ["the tick", "Resume now"] as const) {
     for (const [place, step] of Object.entries(DELIVERY) as Array<[keyof typeof DELIVERY, readonly [string, number]]>) {
+      if (mode === "the tick" && !TICK_PLACES.includes(place)) continue;
       for (const [name, loss] of [["nothing happens", null], ...losses] as Array<[string, Loss | null]>) {
         const w = await onGateway(t);
         const row = await w.due();
