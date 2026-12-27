@@ -2,3 +2,5 @@
 /package.json text eol=lf
 /package-lock.json text eol=lf
 /tests/ci/sdk-locks/*.patch text eol=lf
+# Tests match text across their lines.
+/.github/workflows/*.yml text eol=lf
