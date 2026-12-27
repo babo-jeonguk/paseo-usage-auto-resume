@@ -26,7 +26,7 @@ for await (const line of createInterface({ input: process.stdin })) { ready = li
 process.exit(ready && await readFile('value', 'utf8') === 'before' ? 7 : 2);
 `;
 // Two versions keep the lanes few.
-const VERSIONS = ['0.16.0', '0.22.1'];
+const VERSIONS = ['0.16.0', '0.22.4'];
 const PASEO_VERSIONS = `export * from './every-paseo-version.mjs';
 export const paseoPackages = new Map(${JSON.stringify(VERSIONS.map((version) => [version, version]))});`;
 // The weekly plan has no lane for some hosts these tests run on, so the fixture says where its lanes run.
@@ -71,7 +71,7 @@ async function repository(t, { check = PASSING, places = HERE } = {}) {
   await writeFile(join(root, 'gitconfig'), '[user]\nname = Test\nemail = test@example.invalid\n');
   const env = { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp, GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', SNAPSHOT_CANARY: 'canary-secret' };
   const put = async (path, text) => { await mkdir(dirname(join(repo, path)), { recursive: true }); await writeFile(join(repo, path), text); };
-  for (const path of ['tests/snapshot.mjs', 'tests/native-app/signoff.mjs', 'e2e/support/providers.mjs',
+  for (const path of ['tests/snapshot.mjs', 'tests/ci/placement.mjs', 'tests/native-app/signoff.mjs', 'e2e/support/providers.mjs',
     ...['options', 'results', 'suites'].map((name) => `tests/simulation/${name}.mjs`)]) await cp(join(project, path), join(repo, path));
   for (const [name, copy] of [['paseo-versions', 'every-paseo-version'], ['lanes', 'every-lane']]) await cp(join(project, `tests/simulation/${name}.mjs`), join(repo, `tests/simulation/${copy}.mjs`));
   const files = {

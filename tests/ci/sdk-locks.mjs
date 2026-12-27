@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, promisify } from 'node:util';
-import { compareStableVersions, isExactStableVersion, paseoPackages } from '../simulation/paseo-versions.mjs';
+import { isExactStableVersion, paseoPackages } from '../simulation/paseo-versions.mjs';
+import { placement } from './placement.mjs';
 import { writeEvidence } from './evidence.mjs';
 
 const plugin = fileURLToPath(new URL('../..', import.meta.url));
@@ -70,8 +71,6 @@ export function sdkPins({ packages, aliases, devDependencies }) {
 
 const PROFILES = ['pr', 'weekly'];
 
-// A pull request checks the oldest and newest version, and `weekly` every one. macOS runners are few, so only the newest
-// runs there.
 export function lanes(pins, files, profile) {
   if (!PROFILES.includes(profile)) throw new TypeError(`${profile} is not one of ${PROFILES.join(', ')}`);
   const needed = new Set(pins.others.map(version => version + PATCH));
@@ -80,12 +79,11 @@ export function lanes(pins, files, profile) {
     ...difference(present, needed).map(item => ({ file: LOCKS, item, wrong: isLock(item)
       ? 'is of no tested version: run npm run sdk-locks:generate' : 'is no SDK lock: move it elsewhere' }))];
   if (problems.length) throw new LanesDisagree(problems);
-  const sorted = [...pins.versions].sort(compareStableVersions), oldest = sorted[0], newest = sorted.at(-1);
-  const versions = profile === 'weekly' ? pins.versions : pins.versions.filter(version => version === oldest || version === newest);
-  const lane = (platform, os, version) => ({ lane: `sdk-${version}-${platform}`, os, platform, 'paseo-sdk': version,
-    patch: version === pins.root ? '' : `${LOCKS}/${version}${PATCH}` });
-  return [...versions.flatMap(version => [lane('linux', 'ubuntu-24.04', version), lane('win32', 'windows-latest', version)]),
-    lane('darwin', 'macos-latest', newest)];
+  const { jobs, newest } = placement(pins.versions);
+  return jobs.map(({ platform, os, paseo }) => ({
+    lane: `sdk-${paseo}-${platform}`, os, platform, 'paseo-sdk': paseo, bundle: paseo === newest,
+    patch: paseo === pins.root ? '' : `${LOCKS}/${paseo}${PATCH}`,
+  }));
 }
 
 // Every installed package must be the locked one. Optional packages of another platform are in the lock and not

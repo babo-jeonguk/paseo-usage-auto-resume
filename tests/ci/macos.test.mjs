@@ -7,7 +7,7 @@ import { fakeTimers } from './timers.ts';
 import { gate, retry, githubApi, GitHubRequestTimedOut, InvalidEvidence, runCommand } from './macos.mjs';
 
 // GitHub reports a matrix whose job no runner picked up as abandoned.
-const needs = { plan: 'success', check: 'abandoned', bundle: 'success', simulation: 'success' };
+const needs = { plan: 'success', check: 'abandoned', native: 'success' };
 function fixture() {
   const run = { id: 42, run_number: 7, run_attempt: 1, status: 'completed', conclusion: 'failure',
     workflow_id: 9, head_branch: 'topic/a', event: 'pull_request', path: '.github/workflows/check.yml' };
@@ -47,7 +47,7 @@ test('only two matching unassigned attempts can leave macOS unverified', async (
   assert.equal(await gate(api, 42, 1, { ...needs, check: 'success' }), 'pass');
   assert.equal(await gate(api, 42, 1, needs), 'fail');
   assert.equal(await gate(api, 42, 2, needs), 'unverified');
-  assert.equal(await gate(api, 42, 2, { ...needs, simulation: 'failure' }), 'fail');
+  assert.equal(await gate(api, 42, 2, { ...needs, native: 'failure' }), 'fail');
   second.name = 'check (macos-latest, 0.20.3)';
   assert.equal(await gate(api, 42, 2, needs), 'fail');
 });
@@ -266,7 +266,7 @@ test('only a gate proceeding without coverage sends a warning and a job summary'
   for (const [attempt, check, code, warns] of [['1', 'success', 0, false], ['1', 'cancelled', 1, false],
     ['2', 'cancelled', 0, true]]) {
     const env = { GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: attempt, PLAN: 'success', CHECK: check,
-      SIMULATION: 'success', BUNDLE: 'success' };
+      NATIVE: 'success' };
     const logs = [];
     const summaries = [];
     assert.equal(await runCommand('gate', env, fixture().api, line => logs.push(line),

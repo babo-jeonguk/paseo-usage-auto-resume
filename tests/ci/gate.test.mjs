@@ -4,10 +4,10 @@ import { gateProblems } from './gate.mjs';
 
 const expected = [
   { lane: 'sdk-0.16.0-linux', platform: 'linux', paseo: ['0.16.0'] },
-  { lane: 'bundle', platform: 'linux', paseo: ['0.16.0', '0.22.1'] },
+  { lane: 'bundle-linux', platform: 'linux', paseo: ['0.16.0', '0.22.4'] },
 ];
 const run = () => ({
-  needs: { plan: { result: 'success' }, check: { result: 'success' }, bundle: { result: 'success' } },
+  needs: { plan: { result: 'success' }, check: { result: 'success' }, 'native-cli': { result: 'success' } },
   expected,
   evidence: expected.map(item => ({ ...item, sha: 'head' })),
   sha: 'head',
@@ -25,12 +25,12 @@ for (const result of ['failure', 'cancelled', 'skipped'])
   });
 
 for (const [name, change, problems] of [
-  ['a lane without evidence', ({ evidence }) => evidence.pop(), ['bundle: no evidence']],
+  ['a lane without evidence', ({ evidence }) => evidence.pop(), ['bundle-linux: no evidence']],
   ['evidence of a lane the plan does not have', ({ evidence }) => evidence.push({ lane: 'other', sha: 'head' }), ['other: unexpected evidence']],
   ['the same lane twice', ({ evidence }) => evidence.push(evidence[0]), ['sdk-0.16.0-linux: duplicate evidence']],
   ['evidence of another commit', ({ evidence }) => { evidence[0].sha = 'older'; }, ['sdk-0.16.0-linux: evidence differs in sha']],
   ['evidence of another platform', ({ evidence }) => { evidence[0].platform = 'win32'; }, ['sdk-0.16.0-linux: evidence differs in platform']],
-  ['evidence that lacks a Paseo version', ({ evidence }) => { evidence[1].paseo = ['0.16.0']; }, ['bundle: evidence differs in paseo']],
+  ['evidence that lacks a Paseo version', ({ evidence }) => { evidence[1].paseo = ['0.16.0']; }, ['bundle-linux: evidence differs in paseo']],
 ])
   test(`${name} blocks`, () => {
     const changed = run();
@@ -40,18 +40,22 @@ for (const [name, change, problems] of [
 
 function withoutMacos(check, macosGate) {
   const changed = run();
-  changed.expected = [...expected, { lane: 'sdk-0.22.1-darwin', platform: 'darwin', paseo: ['0.22.1'] }];
+  changed.expected = [...expected, { lane: 'sdk-0.22.4-darwin', platform: 'darwin', paseo: ['0.22.4'] }];
   changed.needs.check.result = check;
   return { ...changed, macosGate };
 }
 
 test('a macOS lane without a runner may be missing once the macOS decision passed', () => {
-  assert.deepEqual(gateProblems(withoutMacos('abandoned', 'success')), []);
+  const changed = withoutMacos('abandoned', 'success');
+  changed.expected.push({ lane: 'bundle-darwin', platform: 'darwin', paseo: ['0.16.0', '0.22.4'] });
+  assert.deepEqual(gateProblems(changed), []);
+  changed.needs.check.result = 'success';
+  assert.deepEqual(gateProblems(changed), ['sdk-0.22.4-darwin: no evidence', 'bundle-darwin: no evidence']);
 });
 
 for (const [name, changed, problems] of [
-  ['the macOS decision failed', withoutMacos('abandoned', 'failure'), ['check: abandoned', 'sdk-0.22.1-darwin: no evidence']],
-  ['every check job passed', withoutMacos('success', 'success'), ['sdk-0.22.1-darwin: no evidence']],
+  ['the macOS decision failed', withoutMacos('abandoned', 'failure'), ['check: abandoned', 'sdk-0.22.4-darwin: no evidence']],
+  ['every check job passed', withoutMacos('success', 'success'), ['sdk-0.22.4-darwin: no evidence']],
 ])
   test(`a missing macOS lane blocks when ${name}`, () => assert.deepEqual(gateProblems(changed), problems));
 

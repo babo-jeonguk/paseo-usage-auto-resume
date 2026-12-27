@@ -67,7 +67,8 @@ const PIN_FILES = {
       const { browser_download_url: url, digest } = assets.find(({ name }) => name === file);
       return { url, sha256: digest?.replace(/^sha256:/, '') };
     };
-    return [json({ version, artifacts: { 'linux-x64': artifact('agy_cli_linux_x64.tar.gz'), 'win32-x64': artifact('agy_cli_windows_x64.zip') } })];
+    return [json({ version, artifacts: { 'linux-x64': artifact('agy_cli_linux_x64.tar.gz'), 'win32-x64': artifact('agy_cli_windows_x64.zip'),
+      'darwin-arm64': artifact('agy_cli_mac_arm64.tar.gz'), 'darwin-x64': artifact('agy_cli_mac_x64.tar.gz') } })];
   },
 };
 

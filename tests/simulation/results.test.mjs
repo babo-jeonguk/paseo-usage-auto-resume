@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { lanes } from './lanes.mjs';
 import { readOptions } from './options.mjs';
@@ -78,17 +79,20 @@ test('a run that fails outside its checks is a failed result', () => {
   assert.deepEqual([result.result, result.failure], ['failed', 'interrupted']);
 });
 
-test('a pull request runs the oldest and newest stable line, and the week runs every provider on every line', () => {
+test('each SDK job simulates all providers and weekly Linux jobs extend coverage', () => {
   const versions = ['0.22.4', '0.17.0-beta.1', '0.16.2', '0.17.6', '0.18.2'];
   const pr = lanes('pr', versions);
-  assert.deepEqual(pr.map(({ os, paseo, provider, suite }) => [os, paseo, provider, suite]),
-    [['ubuntu-24.04', '0.16.2', 'claude', 'smoke'], ['ubuntu-24.04', '0.22.4', 'codex', 'smoke']]);
+  const expected = ['linux', 'win32', 'darwin'].flatMap(platform =>
+    (platform === 'darwin' ? ['0.22.4'] : ['0.16.2', '0.17.6', '0.18.2', '0.22.4']).flatMap(version =>
+      ['claude', 'codex', 'antigravity', 'opencode'].map(provider => [platform, version, provider, 'smoke'])));
+  const smoke = list => list.map(({ platform, paseo, provider, suite }) => [platform, paseo, provider, suite]).sort();
+  assert.deepEqual(smoke(pr), expected.sort());
   const weekly = lanes('weekly', versions);
   const linux = weekly.filter((l) => l.platform === 'linux' && !l.upgradeFrom).map((l) => `${l.provider} ${l.paseo} ${l.suite}`);
   assert.deepEqual(linux.sort(), ['claude', 'codex', 'antigravity', 'opencode'].flatMap((provider) =>
     [`${provider} 0.16.2 full`, `${provider} 0.17.6 smoke`, `${provider} 0.18.2 smoke`, `${provider} 0.22.4 full`]).sort());
   assert.deepEqual(weekly.filter((l) => l.upgradeFrom).map((l) => [l.provider, l.upgradeFrom, l.paseo]), [['codex', '0.16.2', '0.17.6'], ['antigravity', '0.16.2', '0.17.6']]);
-  assert.deepEqual(weekly.filter((l) => l.platform === 'win32').map((l) => `${l.provider} ${l.paseo}`), ['codex 0.16.2', 'claude 0.22.4']);
+  assert.deepEqual(smoke(weekly.filter(l => l.platform !== 'linux')), expected.filter(([platform]) => platform !== 'linux'));
   assert.equal(new Set(weekly.map(resultName)).size, weekly.length, 'two lanes would write one file');
   assert.throws(() => lanes('nightly', versions), /Unknown profile/);
 });
@@ -111,4 +115,19 @@ test('a result is written though the logs or the run directory fail it, and keep
   assert.deepEqual(await conclude({ cleanup: refuse }), ['failed', 'cleanup-failed', 2]);
   assert.deepEqual(await conclude({ evidence: { refused: refuse } }), ['failed', 'log-unreadable', null]);
   assert.deepEqual(await conclude({ error: interrupted, evidence: { refused: refuse }, cleanup: refuse }), ['failed', 'interrupted', null]);
+});
+
+test('only the confirmed macOS exception permits missing Mac simulations and still requires Windows', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'uar-gate-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const verify = (check, macosGate) => promisify(execFile)(process.execPath,
+    [fileURLToPath(new URL('./verify.mjs', import.meta.url)), 'pr', dir, SHA],
+    { env: { ...process.env, CHECK: check, MACOS_GATE: macosGate } });
+  const plan = lanes('pr');
+  for (const item of plan.filter(item => item.platform !== 'darwin')) await writeResult(dir, passing(item));
+  await assert.rejects(verify('success', 'success'), /darwin-.*no result/);
+  await assert.rejects(verify('abandoned', 'failure'), /darwin-.*no result/);
+  await verify('abandoned', 'success');
+  await rm(join(dir, resultName(plan.find(item => item.platform === 'win32'))));
+  await assert.rejects(verify('abandoned', 'success'), /win32-.*no result/);
 });
