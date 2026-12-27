@@ -22,8 +22,6 @@ test('Check groups simulations by SDK and native probes by OS', () => {
   assert.deepEqual(jobs.gate.needs, ['plan', 'check', 'native-cli']);
   const simulations = scripts(jobs.check, 'simulate'), probes = scripts(jobs['native-cli'], 'native');
   assert.deepEqual(simulations.map(step => step.run.split(' ').at(-1)), simulationInstalls().map(({ provider }) => provider));
-  for (const step of [...simulations, ...probes]) assert.match(step.if, /!cancelled\(\)/);
-  assert.match(jobs.check.steps.find(step => step.run === 'npm run test:bundle').if, /matrix.bundle/);
   assert.deepEqual(jobs['native-cli'].strategy.matrix.os.flatMap(os => probes.map(step => [os, step.run.split(' ').at(-1)])),
     nativeLanes().map(({ os, id }) => [os, id]));
 });
@@ -33,4 +31,21 @@ for (const profile of ['pr', 'weekly']) test(`every ${profile} simulation belong
   assert.deepEqual(plan.filter(job => job.bundle).map(job => job.platform).sort(), ['darwin', 'linux', 'win32']);
   for (const lane of lanes(profile))
     assert.equal(plan.filter(job => job.os === lane.os && job.platform === lane.platform && job['paseo-sdk'] === lane.paseo).length, 1);
+});
+
+// GitHub implicitly requires success unless the condition includes a status function.
+// Check the complete conjunction so an extra success() cannot skip later providers.
+function requiresOnly(step, ...requirements) {
+  const condition = step.if.replace(/^\$\{\{|\}\}$/g, '').trim();
+  assert.deepEqual(condition.split(/\s*&&\s*/).sort(), ['!cancelled()', ...requirements].sort(), step.name);
+  assert.ok(!step['continue-on-error'], step.name);
+}
+
+test('prior failures do not skip independent checks, but cancellation and failed prerequisites do', () => {
+  const tools = jobs.check.steps.find(step => step.id === 'tools');
+  requiresOnly(tools);
+  const installed = "steps.tools.outcome == 'success'";
+  requiresOnly(jobs.check.steps.find(step => step.run === 'npm run test:bundle'), installed, 'matrix.bundle');
+  for (const step of scripts(jobs.check, 'simulate')) requiresOnly(step, installed);
+  for (const step of scripts(jobs['native-cli'], 'native')) requiresOnly(step, "steps.deps.outcome == 'success'");
 });
