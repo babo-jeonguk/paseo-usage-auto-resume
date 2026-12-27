@@ -45,13 +45,14 @@ Start with `USAGE_SOURCES` in [shared settings](../shared/settings.ts). Follow t
 
 ## Choosing a check
 
-Follow the [verification rules](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/AGENTS.md). Place tests beside the behavior they exercise and whole-flow tests in `server/`. The normal suite isolates provider homes from personal credentials.
+Follow the [verification rules](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/AGENTS.md). Place tests beside the behavior they exercise and whole-flow tests in `server/`. The normal suite isolates provider homes from personal credentials. CI repeats the checks across pinned Paseo and provider versions. To reproduce one of its lanes or move a version, see [testing across versions](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/docs/testing.md).
 
 | Change | Additional evidence |
 | --- | --- |
 | CLI discovery, launch or login | Run `NATIVE_CLI=claude npm run test:native` or select `codex`. The installed CLI uses fixture logins in a temporary home. Check platform-specific behavior on the target OS. |
-| Paseo integration or release | Run the [isolated daemon simulation](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/e2e/README.md). The development SDK may expose APIs missing from the minimum supported host. Exercise that host before relying on a new API. |
+| Paseo integration or release | Run the [end-to-end simulation](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/e2e/README.md). The development SDK may expose APIs missing from the minimum supported host. Exercise that host before relying on a new API. |
 | Upgrade compatibility | Use the [upgrade check](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/e2e/README.md#upgrade-check) to carry reservations across host versions. |
+| Desktop or mobile app behavior | Complete the [native app sign-off](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/docs/native-app-testing.md) for the commit and Paseo version. |
 | Overload detection | Compare final errors with the versioned [fixtures](../server/stops/fixtures/). For Claude, capture retry and streaming paths with `node e2e/claude-overload-capture.mjs --out <dir>`. |
 
 For an overload simulation, add `--overload 1` to the usual local E2E command. It instruments a copy of the checkout and collects fixtures under `--out`. Run upgrade and rollback separately. Historical error replay counts as failure. Keep CLI retry overrides confined to the harness.
