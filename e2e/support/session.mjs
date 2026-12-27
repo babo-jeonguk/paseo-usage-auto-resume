@@ -98,7 +98,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
     const plugin = (await pluginLogLines()).flatMap((line) => {
       try { const entry = JSON.parse(line); return [{ at: entry.timestamp, text: String(entry.message ?? entry.output ?? '').slice(0, 200) }]; } catch { return []; }
     }).filter(({ at, text }) => at && text.includes(id));
-    const requests = allRequests().filter((r) => r.counted).map((r) => ({ at: r.t, text: `${r.api} API received a ${r.last.includes(defaultMark) ? 'continue' : 'prompt'}, mode ${r.mode}` }));
+    const requests = allRequests().filter((r) => r.counted).map((r) => ({ at: r.t, text: `${r.api} API received a request ${[r.last, ...r.turns].some((turn) => turn.includes(defaultMark)) ? 'with' : 'without'} a continue, mode ${r.mode}` }));
     return [...plugin.slice(-12), ...requests.slice(-8)].sort((a, b) => a.at.localeCompare(b.at)).map(({ at, text }) => `${at} ${text}`);
   };
   const agentStatus = async (id) => { try { const r = await resources.client.fetchAgent(id); return r?.agent?.status ?? r?.status ?? JSON.stringify(r).slice(0, 80); } catch (e) { return 'err ' + e.message; } };

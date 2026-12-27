@@ -15,7 +15,14 @@ const fixtureReader = async (request: { source?: string }, _agent?: unknown, thi
 };
 // E2E fixture: ${JSON.stringify(sendingFile)} exists while a claimed send is not recorded yet; the fake model waits for it.
 const sending = new Set<string>();
-const showSending = () => sending.size ? writeFileSync(${JSON.stringify(sendingFile)}, "") : rmSync(${JSON.stringify(sendingFile)}, { force: true });
+let shown: boolean | null = null;
+const showSending = () => {
+  if (shown === sending.size > 0) return;
+  shown = sending.size > 0;
+  // The row is stored by now, so a marker that fails must not fail the save. The run fails on this line in its log instead.
+  try { if (shown) writeFileSync(${JSON.stringify(sendingFile)}, ""); else rmSync(${JSON.stringify(sendingFile)}, { force: true }); }
+  catch (error) { console.error("[usage-auto-resume] e2e fixture: the send marker failed", String(error)); }
+};
 showSending();
 const observed = (store: ReturnType<typeof createJobStore>): ReturnType<typeof createJobStore> => ({
   ...store,
