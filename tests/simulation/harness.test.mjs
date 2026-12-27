@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { listeningPorts } from '../../e2e/support/daemon.mjs';
 import { endOwnedProcesses } from '../../e2e/support/processes.mjs';
 import { providerConfig, SELF_UPDATE_OFF } from '../../e2e/support/providers.mjs';
+import { patchEntry } from '../../e2e/patch-plugin.mjs';
 import { claimRoot, sandboxEnv } from '../../e2e/support/sandbox.mjs';
 import { PROVIDERS } from '../providers/catalog.mjs';
 import { DeadlinePassed, runResources } from '../../e2e/run-resources.mjs';
@@ -130,6 +132,61 @@ test('a helper takes a free port and gives it up with the run', async () => {
   });
   assert.ok(child.exitCode !== null || child.signalCode !== null, 'the run ended before its helper');
   assert.equal(await accepts(port), false);
+});
+
+test('the fake model answers a prompt only after the claimed send is recorded', async (t) => {
+  const root = await folder(t), sending = join(root, 'sending'), log = join(root, 'model.jsonl');
+  const received = async () => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter((line) => line.includes('/chat/completions')).length;
+  const resources = runResources({ launchHelper: (script, args) => spawn(process.execPath, [fileURLToPath(new URL(`../../e2e/${script}`, import.meta.url)), ...args],
+    { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], detached: process.platform !== 'win32', windowsHide: true }) });
+  await resources.use(async () => {
+    const [{ port }] = await once(resources.helper('fake-models.mjs', ['0', '', log, sending]), 'message');
+    const ask = (path) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', body: '{}' }).then((response) => response.status);
+    assert.equal(await ask('/chat/completions'), 200, 'without a claimed send');
+    await writeFile(sending, '');
+    let answered = false;
+    const continued = ask('/chat/completions').then((status) => { answered = true; return status; });
+    while (await received() < 2) await new Promise((done) => setTimeout(done, 20));
+    // Requests that do not wait come back meanwhile, so an answer that did not wait would be back as well.
+    for (let i = 0; i < 5; i += 1) assert.equal(await ask('/other'), 404);
+    assert.equal(answered, false, 'answered before the send was recorded');
+    await rm(sending);
+    assert.equal(await continued, 200);
+  }, { deadlineMs: 15_000 });
+});
+
+test('the installed test copy marks a claimed send until it is recorded, and a failing marker never fails the save', async (t) => {
+  const root = await folder(t), sending = join(root, 'sending'), marked = () => existsSync(sending);
+  await writeFile(join(root, 'package.json'), '{"type":"module"}');
+  await mkdir(join(root, 'server'));
+  await writeFile(join(root, 'server', 'resumer.ts'), 'export const createResumer = ({ store }) => ({ store, onTurnEnded: async () => {} });');
+  await writeFile(join(root, 'server', 'store.ts'), 'export const createJobStore = () => ({ update: async (_agentId, change) => change(null) });');
+  await writeFile(join(root, 'entry.ts'), patchEntry(`import { createResumer } from "./server/resumer";
+import { createJobStore } from "./server/store";
+const report = () => {};
+export const resumer = createResumer({
+    store: createJobStore(undefined),
+});
+export const contribute = (server) => {
+  server.addHook("agent.turn.after", async (event, { paseo }) => {
+      void resumer.onTurnEnded(event, paseo).catch(report);
+  });
+};`, { usage: join(root, 'usage.json'), sending }));
+  await writeFile(sending, '');
+  const { resumer: { store } } = await import(pathToFileURL(join(root, 'entry.ts')));
+  const save = (agentId, state) => store.update(agentId, () => state && { state });
+  assert.equal(marked(), false, 'a marker an earlier daemon left');
+  await save('a', 'sending');
+  await save('b', 'sending');
+  await save('a', 'sent');
+  assert.equal(marked(), true, 'another send is still open');
+  await save('b', null);
+  assert.equal(marked(), false);
+
+  await mkdir(sending);
+  const errors = t.mock.method(console, 'error', () => {});
+  assert.deepEqual(await save('a', 'sending'), { state: 'sending' });
+  assert.match(errors.mock.calls[0].arguments.join(' '), /send marker failed/);
 });
 
 test('a run past its deadline ends what it started, and starts nothing more', async () => {

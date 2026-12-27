@@ -1,10 +1,14 @@
-// usage: node fake-models.mjs <port, or 0 for a free one> <controlFile> <logFile>. Control file, read per request, with
-// claude, codex, agy and opencode as keys: {"claude": {"mode":"limit","resetInSec":5400}}. Modes: text (default: c.text
-// or "Done."), limit, hang (answers after c.delayMs), overload (not opencode); claude only: notice, overload-stream.
+// usage: node fake-models.mjs <port, or 0 for a free one> <controlFile> <logFile> [sendingFile]. The control file is read
+// per request: {"claude": {"mode":"limit","resetInSec":5400}}, also codex, agy, opencode. Modes: text (c.text or "Done."),
+// limit, hang (answers after c.delayMs), overload (not opencode); claude only: notice, overload-stream.
 import { createServer } from 'node:http';
-import { readFileSync, appendFileSync } from 'node:fs';
-const [port, controlFile, logFile] = process.argv.slice(2);
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+const [port, controlFile, logFile, sendingFile] = process.argv.slice(2);
 const ctl = () => { try { return JSON.parse(readFileSync(controlFile, 'utf8')); } catch { return {}; } };
+// A real model takes seconds to answer. An answer that ends before the plugin has recorded the send leaves the reservation
+// `sent`, because the plugin keeps a claim when a turn ends. A marker shows it: on Windows, reading jobs.json can fail its save.
+const SEND_RECORDED_MS = 20000;
+const sendRecorded = async () => { for (const until = Date.now() + SEND_RECORDED_MS; sendingFile && existsSync(sendingFile) && Date.now() < until;) await new Promise((done) => setTimeout(done, 100)); };
 const textOf = (content) => typeof content === 'string' ? content
   : (content ?? []).map((b) => b.text ?? b.input_text ?? '').filter(Boolean).join(' ');
 const server = createServer((req, res) => {
@@ -29,7 +33,8 @@ const server = createServer((req, res) => {
     if (logFile) appendFileSync(logFile, JSON.stringify({ t: new Date().toISOString(), api, counted, method: req.method, url: url.slice(0, 80), mode, last: last.slice(-8000), turns }) + '\n');
     const json = (status, headers, obj) => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(obj)); };
     if (mode === 'hang') return void setTimeout(respond, c.delayMs ?? 120000);
-    return respond();
+    if (!counted) return respond();
+    return void sendRecorded().then(respond);
 
     function respond() {
       if (api === 'other') return json(404, {}, { error: 'fixture' });

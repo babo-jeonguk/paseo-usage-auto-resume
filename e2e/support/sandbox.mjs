@@ -36,7 +36,7 @@ export async function makeSandbox(root, extraPath) {
   await claimRoot(root);
   const env = { ...sandboxEnv({ root, extraPath }), [RUN_ID]: randomUUID() };
   for (const dir of ['paseo', 'profile', 'work', 'home', 'tmp']) await mkdir(join(root, dir), { recursive: true });
-  const files = { usage: 'usage.json', modelControl: 'model.json', modelLog: 'model.jsonl', proxyLog: 'proxy.log', daemonLog: 'daemon.log' };
+  const files = { usage: 'usage.json', modelControl: 'model.json', modelLog: 'model.jsonl', proxyLog: 'proxy.log', daemonLog: 'daemon.log', sending: 'sending' };
   for (const [key, name] of Object.entries(files)) files[key] = join(root, name);
   for (const path of [files.usage, files.modelControl]) await writeFile(path, '{}');
   for (const path of [files.modelLog, files.proxyLog, files.daemonLog]) if (!existsSync(path)) await writeFile(path, '');
