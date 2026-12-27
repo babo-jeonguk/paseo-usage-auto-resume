@@ -132,23 +132,25 @@ test('a helper takes a free port and gives it up with the run', async () => {
   assert.equal(await accepts(port), false);
 });
 
-test('the fake model answers a continue only after its send is recorded', async (t) => {
-  const jobs = join(await folder(t), 'jobs.json');
-  const record = (state) => writeFile(jobs, JSON.stringify({ version: 1, jobs: [{ state }] }));
+test('the fake model answers a prompt only after the claimed send is recorded', async (t) => {
+  const root = await folder(t), sending = join(root, 'sending'), log = join(root, 'model.jsonl');
+  const received = async () => (await readFile(log, 'utf8').catch(() => '')).split('\n').filter((line) => line.includes('/chat/completions')).length;
   const resources = runResources({ launchHelper: (script, args) => spawn(process.execPath, [fileURLToPath(new URL(`../../e2e/${script}`, import.meta.url)), ...args],
     { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], detached: process.platform !== 'win32', windowsHide: true }) });
   await resources.use(async () => {
-    const [{ port }] = await once(resources.helper('fake-models.mjs', ['0', '', '', jobs]), 'message');
-    const ask = () => fetch(`http://127.0.0.1:${port}/chat/completions`, { method: 'POST', body: '{}' }).then((response) => response.status);
-    assert.equal(await ask(), 200, 'without a stored reservation');
-    await record('sending');
+    const [{ port }] = await once(resources.helper('fake-models.mjs', ['0', '', log, sending]), 'message');
+    const ask = (path) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', body: '{}' }).then((response) => response.status);
+    assert.equal(await ask('/chat/completions'), 200, 'without a claimed send');
+    await writeFile(sending, '');
     let answered = false;
-    const continued = ask().then((status) => { answered = true; return status; });
-    await new Promise((done) => setTimeout(done, 500));
-    assert.equal(answered, false, 'answered during the send');
-    await record('sent');
+    const continued = ask('/chat/completions').then((status) => { answered = true; return status; });
+    while (await received() < 2) await new Promise((done) => setTimeout(done, 20));
+    // Requests that do not wait come back meanwhile, so an answer that did not wait would be back as well.
+    for (let i = 0; i < 5; i += 1) assert.equal(await ask('/other'), 404);
+    assert.equal(answered, false, 'answered before the send was recorded');
+    await rm(sending);
     assert.equal(await continued, 200);
-  });
+  }, { deadlineMs: 15_000 });
 });
 
 test('a run past its deadline ends what it started, and starts nothing more', async () => {

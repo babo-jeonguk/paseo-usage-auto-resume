@@ -57,7 +57,7 @@ export function nativeFixture({ resources, host, sandbox, args, report, daemonLo
     async patch(activate) {
       const info = await plugin();
       const entry = join(info.path ?? info.directory ?? info.dir, 'index.server.ts');
-      await writeFile(entry, patchEntry(await readFile(entry, 'utf8'), files.usage));
+      await writeFile(entry, patchEntry(await readFile(entry, 'utf8'), files));
       await activate();
       await answering();
     },

@@ -71,7 +71,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
   const pluginRevision = async () => { const i = await pluginInfo(); return i.installation?.currentRevision ?? i.commit ?? i.revision ?? ''; };
   const patchInstalled = async () => {
     const entry = join(await pluginDir(), 'index.server.ts');
-    await writeFile(entry, patchEntry(await readFile(entry, 'utf8'), files.usage));
+    await writeFile(entry, patchEntry(await readFile(entry, 'utf8'), files));
     await resources.client.reloadPlugin(PLUGIN);
     await waitFor(async () => (await rpc('auto-resume.list').catch(() => null))?.jobs, 'plugin answering after reload', 90000);
   };
@@ -93,12 +93,13 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
       return items.map((e) => { const i = e.item ?? e; return `${i.type}:${String(i.text ?? i.message ?? i.content ?? '').slice(0, 400)}`; });
     } catch (e) { return ['timeline unreadable: ' + e.message]; }
   };
+  // A request names no agent, so those of every agent are listed.
   const agentEvents = async (id) => {
     const plugin = (await pluginLogLines()).flatMap((line) => {
-      try { const entry = JSON.parse(line); return [{ at: entry.timestamp, text: String(entry.message ?? entry.output ?? '') }]; } catch { return []; }
+      try { const entry = JSON.parse(line); return [{ at: entry.timestamp, text: String(entry.message ?? entry.output ?? '').slice(0, 200) }]; } catch { return []; }
     }).filter(({ at, text }) => at && text.includes(id));
-    const requests = allRequests().map((r) => ({ at: r.t, text: `${r.api} request answered with ${r.mode}: ${r.last.slice(0, 40)}` }));
-    return [...plugin, ...requests].sort((a, b) => a.at.localeCompare(b.at)).slice(-20).map(({ at, text }) => `${at} ${text.slice(0, 200)}`);
+    const requests = allRequests().filter((r) => r.counted).map((r) => ({ at: r.t, text: `${r.api} API received a ${r.last.includes(defaultMark) ? 'continue' : 'prompt'}, mode ${r.mode}` }));
+    return [...plugin.slice(-12), ...requests.slice(-8)].sort((a, b) => a.at.localeCompare(b.at)).map(({ at, text }) => `${at} ${text}`);
   };
   const agentStatus = async (id) => { try { const r = await resources.client.fetchAgent(id); return r?.agent?.status ?? r?.status ?? JSON.stringify(r).slice(0, 80); } catch (e) { return 'err ' + e.message; } };
   const agentCount = async () => { try { const r = await resources.client.fetchAgents(); return (r.entries ?? r.agents ?? []).length; } catch { return -1; } };
@@ -125,7 +126,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
     const rowText = !row ? 'cleared' : `${row.id === continuedId ? 'the continued reservation' : 'a new reservation'} left (${row.state}, due ${row.dueAt})`;
     const text = `turn ended ${ended ? 'yes' : `NO (${endedFailure})`}; turn end handled ${handled ? 'yes' : `NO (${handledFailure})`}; `
       + `new limit notice ${notice === null ? `unknown (${unknown})` : notice ? 'YES' : 'no'}; row ${rowText}`;
-    const failed = ended && handled ? text : [text, `agent ${await agentStatus(id)}`, ...await agentEvents(id)].join('\n  ');
+    const failed = ended && handled ? text : [text, `agent ${await agentStatus(id)}`, ...await agentEvents(id).catch((e) => [`events unreadable: ${e.message}`])].join('\n  ');
     return { ended, handled, notice, row, continuedId, tail, text, failed };
   };
   // Returns the note a run must show when agy replays the earlier 429 and the plugin reserves it again.

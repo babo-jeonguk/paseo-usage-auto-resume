@@ -1,7 +1,7 @@
-export function patchEntry(source, controlFile) {
+export function patchEntry(source, { usage: controlFile, sending: sendingFile }) {
   if (source.includes('fixtureReader')) return source;
   let out = source.replace('import { createResumer } from "./server/resumer";', `import { createResumer } from "./server/resumer";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 // E2E fixture: the account/usage check reads ${JSON.stringify(controlFile)}; everything else is the real entry.
 // A resumer asks with one request; up to v1.4.6 it passed the CLI as the third argument.
 const fixtureReader = async (request: { source?: string }, _agent?: unknown, third?: string) => {
@@ -12,13 +12,26 @@ const fixtureReader = async (request: { source?: string }, _agent?: unknown, thi
   if (f.usage === "limited") return { auth: "subscription", status: "limited", identity: "fixture", windows: [{ id: "five_hour", usedPct: 100, resetAt: f.until ?? null }] } as const;
   if (f.usage === "auth") return { auth: "unknown", status: "unknown" } as const;
   return { auth: "subscription", status: "ready", identity: "fixture" } as const;
-};`);
-  out = out.replace(/store: createJobStore\([^)]*\),/, (match) => `${match}\n    readSubscription: fixtureReader as never,`);
+};
+// E2E fixture: ${JSON.stringify(sendingFile)} exists while a claimed send is not recorded yet; the fake model waits for it.
+const sending = new Set<string>();
+const showSending = () => sending.size ? writeFileSync(${JSON.stringify(sendingFile)}, "") : rmSync(${JSON.stringify(sendingFile)}, { force: true });
+showSending();
+const observed = (store: ReturnType<typeof createJobStore>): ReturnType<typeof createJobStore> => ({
+  ...store,
+  update: async (agentId, change) => {
+    const row = await store.update(agentId, change);
+    if (row?.state === "sending") sending.add(agentId); else sending.delete(agentId);
+    showSending();
+    return row;
+  },
+});`);
+  out = out.replace(/store: (createJobStore\([^)]*\)),/, (_match, store) => `store: observed(${store}),\n    readSubscription: fixtureReader as never,`);
   out = out.replace(/(?:server\.addHook\("agent\.turn\.after",\s*async|server\.on\("agent\.turn_ended",)\s*\(event, \{ paseo \}\) => \{/, (match) =>
     `${match}\n      console.log("[usage-auto-resume] e2e-probe turn_ended agent=" + event.agent.id + " outcome=" + event.outcome.kind + " timeline.length=" + (Array.isArray((event as { timeline?: unknown[] }).timeline) ? (event as { timeline: unknown[] }).timeline.length : "absent"));`);
   // Entries up to v1.4.6 pass the hook's API; later ones pass what they bound it to.
   out = out.replace(/void resumer\.onTurnEnded\(event, (?:paseo|host)\)\.catch\(report\);/, (match) =>
-    `console.log("[usage-auto-resume] e2e-outcome " + JSON.stringify({ agentId: event.agent.id, outcome: event.outcome }));\n      ${match}`);
-  if (!['readSubscription: fixtureReader', 'e2e-probe', 'e2e-outcome'].every((marker) => out.includes(marker))) throw new Error('entry patch failed');
+    `console.log("[usage-auto-resume] e2e-outcome " + JSON.stringify({ agentId: event.agent.id, sending: sending.has(event.agent.id), outcome: event.outcome }));\n      ${match}`);
+  if (!['store: observed(', 'readSubscription: fixtureReader', 'e2e-probe', 'e2e-outcome'].every((marker) => out.includes(marker))) throw new Error('entry patch failed');
   return out;
 }

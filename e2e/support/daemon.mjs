@@ -21,7 +21,7 @@ export async function startLocalServices(resources, files) {
     const [message] = await Promise.race([once(child, 'message'), once(child, 'exit').then(() => { throw new Error(`${name} did not start`); })]);
     return `http://127.0.0.1:${message.port}`;
   };
-  const modelUrl = await listening(resources.helper('fake-models.mjs', ['0', files.modelControl, files.modelLog, files.jobs]), 'fake model server');
+  const modelUrl = await listening(resources.helper('fake-models.mjs', ['0', files.modelControl, files.modelLog, files.sending]), 'fake model server');
   const proxyUrl = await listening(resources.helper('blackhole-proxy.mjs', ['0', files.proxyLog]), 'refusing proxy');
   return { modelUrl, proxyUrl };
 }

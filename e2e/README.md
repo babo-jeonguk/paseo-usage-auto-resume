@@ -16,8 +16,8 @@ Three things are replaced:
   - Codex gets `usage_limit_reached`.
   - Antigravity gets `RESOURCE_EXHAUSTED … Resets in 2h.`
   - OpenCode gets a 429 `FreeUsageLimitError`, which OpenCode 2.2.6 records as `provider.free-limit`. A `hang` mode answers only after `delayMs`, so a daemon restart can interrupt a running turn.
-  - No API answers while the plugin is still recording a send, because a real model's answer never ends that soon.
-- **Account and usage check.** A CLI pointed at a local API counts as API billing, so `patch-plugin.mjs` rewrites the installed copy's `index.server.ts` to read the subscription check from a control file. It also logs `event.timeline.length` on each turn end.
+  - Outside `hang`, an answer waits until the plugin has recorded the send it claimed, for 20 seconds at most. A real model takes seconds to answer, and an answer that ends within milliseconds of the send leaves the reservation recorded as sent.
+- **Account and usage check.** A CLI pointed at a local API counts as API billing, so `patch-plugin.mjs` rewrites the installed copy's `index.server.ts` to read the subscription check from a control file. It also logs `event.timeline.length` on each turn end, whether that agent's send was still being recorded, and keeps a marker file while any send is, which is what the model API waits for.
 - **Outbound connections.** CLI telemetry and updater traffic goes to `blackhole-proxy.mjs`, which refuses and records it.
 
 No model request leaves the host and no real account is used. Each CLI runs with its own empty config home: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, and `HOME` for agy; OpenCode gets its own `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` with an `opencode.json` that points `opencode-go` at the fake API.
