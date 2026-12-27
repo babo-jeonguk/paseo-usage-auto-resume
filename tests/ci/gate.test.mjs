@@ -37,3 +37,30 @@ for (const [name, change, problems] of [
     change(changed);
     assert.deepEqual(gateProblems(changed), problems);
   });
+
+function withoutMacos(check, macosGate) {
+  const changed = run();
+  changed.expected = [...expected, { lane: 'sdk-0.22.1-darwin', platform: 'darwin', paseo: ['0.22.1'] }];
+  changed.needs.check.result = check;
+  return { ...changed, macosGate };
+}
+
+test('a macOS lane without a runner may be missing once the macOS decision passed', () => {
+  assert.deepEqual(gateProblems(withoutMacos('abandoned', 'success')), []);
+});
+
+for (const [name, changed, problems] of [
+  ['the macOS decision failed', withoutMacos('abandoned', 'failure'), ['check: abandoned', 'sdk-0.22.1-darwin: no evidence']],
+  ['every check job passed', withoutMacos('success', 'success'), ['sdk-0.22.1-darwin: no evidence']],
+])
+  test(`a missing macOS lane blocks when ${name}`, () => assert.deepEqual(gateProblems(changed), problems));
+
+for (const [name, change, problems] of [
+  ['another job that failed', ({ needs }) => { needs['native-cli'] = { result: 'failure' }; }, ['native-cli: failure']],
+  ['another lane without evidence', ({ evidence }) => evidence.shift(), ['sdk-0.16.0-linux: no evidence']],
+])
+  test(`${name} blocks while macOS is missing`, () => {
+    const changed = withoutMacos('abandoned', 'success');
+    change(changed);
+    assert.deepEqual(gateProblems(changed), problems);
+  });

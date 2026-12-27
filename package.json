@@ -55,6 +55,7 @@
     "tsx": "^4.20.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.77.0",
+    "yaml": "2.9.1",
     "zod": "^4.4.3"
   }
 }

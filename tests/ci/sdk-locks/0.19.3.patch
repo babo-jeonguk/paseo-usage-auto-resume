@@ -1,5 +1,5 @@
 diff --git a/package-lock.json b/package-lock.json
-index ffe0065b124e85f3505886b62d6a57f926b7812c..e879c403d70319d98653b7c7f31f62782fa848e8 100644
+index c44a5225e511ab7abdb9b9fce65c7c2c5cd66abd..4b0805c8b5e530d8310916219b51d32605ac4aa3 100644
 --- a/package-lock.json
 +++ b/package-lock.json
 @@ -11,5 +11,5 @@
@@ -11,7 +11,7 @@ index ffe0065b124e85f3505886b62d6a57f926b7812c..e879c403d70319d98653b7c7f31f6278
 +        "@getpaseo/plugin": "0.19.3",
 +        "@getpaseo/protocol": "0.19.3",
          "@tanstack/react-query": "^5.90.11",
-@@ -1137,5 +1137,5 @@
+@@ -1138,5 +1138,5 @@
      "node_modules/@getpaseo/client": {
 -      "version": "0.22.1",
 -      "resolved": "https://registry.npmjs.org/@getpaseo/client/-/client-0.22.1.tgz",
@@ -20,7 +20,7 @@ index ffe0065b124e85f3505886b62d6a57f926b7812c..e879c403d70319d98653b7c7f31f6278
 +      "resolved": "https://registry.npmjs.org/@getpaseo/client/-/client-0.19.3.tgz",
 +      "integrity": "sha512-oi/PPrIxGK2yY3p/9MqalM2C2tfxriPAlZknzRK5NIl0Lvq4DBhM9QGSJ91rXCFjjJekqy2iSI8MZ8iGy51UqA==",
        "dev": true,
-@@ -1143,6 +1143,6 @@
+@@ -1144,6 +1144,6 @@
        "dependencies": {
 -        "@getpaseo/protocol": "0.22.1",
 -        "@getpaseo/relay": "0.22.1",
@@ -31,7 +31,7 @@ index ffe0065b124e85f3505886b62d6a57f926b7812c..e879c403d70319d98653b7c7f31f6278
 +        "ws": "^8.20.0",
 +        "zod": "^4.4.3"
        }
-@@ -1150,5 +1150,5 @@
+@@ -1151,5 +1151,5 @@
      "node_modules/@getpaseo/plugin": {
 -      "version": "0.22.1",
 -      "resolved": "https://registry.npmjs.org/@getpaseo/plugin/-/plugin-0.22.1.tgz",
@@ -40,7 +40,7 @@ index ffe0065b124e85f3505886b62d6a57f926b7812c..e879c403d70319d98653b7c7f31f6278
 +      "resolved": "https://registry.npmjs.org/@getpaseo/plugin/-/plugin-0.19.3.tgz",
 +      "integrity": "sha512-MRHAcnc8ryZvk/FLjki4ryAtm8rOV74ciViYmxwVtathy8ixiGBXU3tOZWQfrGJAGZxmrSVppn9Sh8ZRQ3xL/w==",
        "dev": true,
-@@ -1156,12 +1156,12 @@
+@@ -1157,12 +1157,12 @@
        "dependencies": {
 -        "@agentclientprotocol/sdk": "1.4.0",
 -        "i18next": "26.3.0",
@@ -59,7 +59,7 @@ index ffe0065b124e85f3505886b62d6a57f926b7812c..e879c403d70319d98653b7c7f31f6278
 -        "zod": "4.6.7"
 +        "zod": "^4.4.3"
        },
-@@ -1174,5 +1174,5 @@
+@@ -1175,5 +1175,5 @@
      "node_modules/@getpaseo/protocol": {
 -      "version": "0.22.1",
 -      "resolved": "https://registry.npmjs.org/@getpaseo/protocol/-/protocol-0.22.1.tgz",
@@ -68,14 +68,14 @@ index ffe0065b124e85f3505886b62d6a57f926b7812c..e879c403d70319d98653b7c7f31f6278
 +      "resolved": "https://registry.npmjs.org/@getpaseo/protocol/-/protocol-0.19.3.tgz",
 +      "integrity": "sha512-HgO44FrRjKwY9M/aOxXQRCnWN0+1sYOpHs0o+xnPkn33ItbAE+rAoKglWupE+EZ7jv9XT6YtoJ8diQBj8U5JSg==",
        "dev": true,
-@@ -1180,4 +1180,4 @@
+@@ -1181,4 +1181,4 @@
        "dependencies": {
 -        "semver": "7.8.5",
 -        "zod": "4.6.7"
 +        "semver": "^7.8.5",
 +        "zod": "^4.4.3"
        }
-@@ -1185,5 +1185,5 @@
+@@ -1186,5 +1186,5 @@
      "node_modules/@getpaseo/relay": {
 -      "version": "0.22.1",
 -      "resolved": "https://registry.npmjs.org/@getpaseo/relay/-/relay-0.22.1.tgz",
@@ -84,7 +84,7 @@ index ffe0065b124e85f3505886b62d6a57f926b7812c..e879c403d70319d98653b7c7f31f6278
 +      "resolved": "https://registry.npmjs.org/@getpaseo/relay/-/relay-0.19.3.tgz",
 +      "integrity": "sha512-B+DWOUlWiSYCJjIB/9NcTLpg1fJJ5jNKY/MI0Ks2/nSbQ3WPfLklfmwkR5Ho1Db83HhI38kFlAW0rdBi8tsjtA==",
        "dev": true,
-@@ -1191,8 +1191,8 @@
+@@ -1192,8 +1192,8 @@
        "dependencies": {
 -        "@noble/ciphers": "2.4.0",
 -        "@noble/curves": "2.4.0",
@@ -100,10 +100,10 @@ index ffe0065b124e85f3505886b62d6a57f926b7812c..e879c403d70319d98653b7c7f31f6278
 +        "ws": "^8.14.2"
        }
 diff --git a/package.json b/package.json
-index 3df683920b97492cb6d3b1a2b1b59ad470be4ef6..4cd47c73555d1024c172396f53f8abc724a3232a 100644
+index f431315c7ab1f68e03d5daf03a92f5e3838c69d7..527fdac2d7cd3d5181c4081e9803ba933b4bdfe9 100644
 --- a/package.json
 +++ b/package.json
-@@ -41,5 +41,5 @@
+@@ -45,5 +45,5 @@
    "devDependencies": {
 -    "@getpaseo/client": "0.22.1",
 -    "@getpaseo/plugin": "0.22.1",

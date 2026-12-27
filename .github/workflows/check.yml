@@ -231,6 +231,10 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -247,9 +251,20 @@ jobs:
         with:
           pattern: simulation-*
           path: ${{ runner.temp }}/simulation
+      - name: Check results and report missing macOS coverage
+        id: macos
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.plan.result }}
+          CHECK: ${{ needs.check.result }}
+          BUNDLE: ${{ needs.bundle.result }}
+          SIMULATION: ${{ needs.simulation.result }}
+        run: node tests/ci/macos.mjs gate
       - name: Check every job's result and every lane's evidence
+        if: ${{ !cancelled() }}
         env:
           NEEDS: ${{ toJSON(needs) }}
+          MACOS_GATE: ${{ steps.macos.outcome }}
         run: node tests/ci/gate.mjs "$PROFILE" "$RUNNER_TEMP/evidence"
       - name: Check every simulation result
         if: ${{ !cancelled() }}

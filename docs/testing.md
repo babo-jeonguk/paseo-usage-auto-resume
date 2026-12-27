@@ -57,7 +57,11 @@ Provider CLIs move separately. See [Testing provider CLIs](provider-testing.md).
 
 ## Read the CI result
 
-`gate` summarizes [Check](../.github/workflows/check.yml). It fails when a job failed, was cancelled or was skipped, and when a lane's result is missing, duplicated or from another commit. Uploaded results hold versions, digests, check names and counts, never logs, paths or request bodies. Read the job log for the cause of a failure.
+`gate` summarizes [Check](../.github/workflows/check.yml). It fails when a job failed, was cancelled or was skipped, and when a lane's result is missing, duplicated or from another commit. The one exception is a macOS job GitHub gave no runner. Uploaded results hold versions, digests, check names and counts, never logs, paths or request bodies. Read the job log for the cause of a failure.
+
+**Ordinary pull requests.** Use the `gate` job. When only macOS is missing because no runner picked it up, the [retry workflow](../.github/workflows/retry-macos.yml) can request one rerun. If GitHub confirms two consecutive unassigned attempts for the same lane and every other job passed, the gate can pass with **macOS unverified** even when the workflow appears failed. Record that gap. A test failure, cancellation after starting or missing evidence blocks the exception.
+
+**Releases.** Every job must pass on the candidate main commit, release PR and release merge commit. A macOS coverage warning is insufficient.
 
 | Run | SDK checks | Simulation |
 | --- | --- | --- |
