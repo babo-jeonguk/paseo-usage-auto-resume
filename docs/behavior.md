@@ -119,7 +119,7 @@ Apply these checks in order. Stop at the first blocking outcome. A wait keeps th
 
 ### Final checks and delivery
 
-1. Check for a [recorded prompt](#new-messages) after the stop. Cancel if found. If the timeline is unavailable, use the agent's message time. This lookup waits until usage permits delivery because reading a closed timeline on Paseo 0.16–0.18 can reopen the session even if a later check cancels.
+1. Check for a [recorded prompt](#new-messages) after the stop. Cancel if found. If the timeline is unavailable, use the agent's message time. This lookup waits until usage permits delivery because reading a closed timeline can reopen the session even if a later check cancels: always on Paseo 0.16–0.18, and on later versions when Paseo has no saved history for the agent, as after an upgrade. If a closed agent’s session changes during the lookup, run all delivery checks again, once, before continuing.
 2. Read the live agent again, then provider settings. Reapply the provider switch and the checks from subagent through reservation switch. Recheck Labs for overloads and [trust and route](accounts.md#delivery) for gateways.
 3. [Claim the reservation](#session-changes-and-claims) before sending. A continue reopens a closed session. Record a failed reopen as a failed send. If another turn starts in the gap, steer into it where supported.
 
@@ -144,7 +144,7 @@ The plugin discards account and usage results if it receives a session open, clo
 
 For automatic delivery and **Resume now**, the plugin checks the session and its route evidence when claiming a reservation and again immediately before sending. A conflicting CLI observation can stop a Claude or Codex delivery even while the plugin is reading the prompt. The conflict takes effect before it is written to disk.
 
-When a session change interrupts delivery, a pending reservation can be checked again and **Resume now** reports a change. If the session changes or a route conflict becomes known after the plugin claims a reservation but before it calls Paseo to send, the plugin restores the pending reservation only if it still owns that claim. This keeps the note, time and switch as they were when claimed. If the plugin has read a new opening while the reservation was claimed, restoring it also saves the new session’s route for comparison with the original binding, even if the first save failed. Once the send starts, the normal send and recovery rules apply.
+Except for that one repeat for a [closed agent](#final-checks-and-delivery), when a session change interrupts delivery, a pending reservation can be checked again and **Resume now** reports a change. If the session changes or a route conflict becomes known after the plugin claims a reservation but before it calls Paseo to send, the plugin restores the pending reservation only if it still owns that claim. This keeps the note, time and switch as they were when claimed. If the plugin has read a new opening while the reservation was claimed, restoring it also saves the new session’s route for comparison with the original binding, even if the first save failed. Once the send starts, the normal send and recovery rules apply.
 
 Sending is claimed in persistent storage first to prevent duplicate delivery after a crash. A send interrupted at that point may therefore be lost rather than retried. These checks do not provide an atomic guarantee against every concurrent change between checking and sending. If the provider cannot steer, the continue replaces a turn started in that gap.
 
