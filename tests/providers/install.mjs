@@ -57,7 +57,8 @@ const INSTALLERS = {
     await download(artifact, file, fetch);
     await chmod(file, 0o755);
     await run(file, ['install', version], { cwd: root, env, timeout: INSTALL_TIMEOUT_MS });
-    await rm(file);
+    // Windows can hold a program's file for a moment after it exits. Node retries only a recursive removal.
+    await rm(file, { recursive: true, maxRetries: 12, retryDelay: 400 });
     const launcher = join(windows ? env.USERPROFILE : env.HOME, '.local', 'bin', name);
     const installed = await sha256Of(await realpath(launcher));
     if (installed !== artifact.sha256) throw new Error(`${launcher} has sha256 ${installed}, not the pinned ${artifact.sha256}`);
