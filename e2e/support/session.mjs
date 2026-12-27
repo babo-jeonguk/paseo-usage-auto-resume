@@ -93,6 +93,13 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
       return items.map((e) => { const i = e.item ?? e; return `${i.type}:${String(i.text ?? i.message ?? i.content ?? '').slice(0, 400)}`; });
     } catch (e) { return ['timeline unreadable: ' + e.message]; }
   };
+  const agentEvents = async (id) => {
+    const plugin = (await pluginLogLines()).flatMap((line) => {
+      try { const entry = JSON.parse(line); return [{ at: entry.timestamp, text: String(entry.message ?? entry.output ?? '') }]; } catch { return []; }
+    }).filter(({ at, text }) => at && text.includes(id));
+    const requests = allRequests().map((r) => ({ at: r.t, text: `${r.api} request answered with ${r.mode}: ${r.last.slice(0, 40)}` }));
+    return [...plugin, ...requests].sort((a, b) => a.at.localeCompare(b.at)).slice(-20).map(({ at, text }) => `${at} ${text.slice(0, 200)}`);
+  };
   const agentStatus = async (id) => { try { const r = await resources.client.fetchAgent(id); return r?.agent?.status ?? r?.status ?? JSON.stringify(r).slice(0, 80); } catch (e) { return 'err ' + e.message; } };
   const agentCount = async () => { try { const r = await resources.client.fetchAgents(); return (r.entries ?? r.agents ?? []).length; } catch { return -1; } };
   const outcomeCount = async (agentId) => (await pluginLogLines()).filter((l) => l.includes('e2e-outcome') && l.includes(agentId)).length;
@@ -118,11 +125,12 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
     const rowText = !row ? 'cleared' : `${row.id === continuedId ? 'the continued reservation' : 'a new reservation'} left (${row.state}, due ${row.dueAt})`;
     const text = `turn ended ${ended ? 'yes' : `NO (${endedFailure})`}; turn end handled ${handled ? 'yes' : `NO (${handledFailure})`}; `
       + `new limit notice ${notice === null ? `unknown (${unknown})` : notice ? 'YES' : 'no'}; row ${rowText}`;
-    return { ended, handled, notice, row, continuedId, tail, text };
+    const failed = ended && handled ? text : [text, `agent ${await agentStatus(id)}`, ...await agentEvents(id)].join('\n  ');
+    return { ended, handled, notice, row, continuedId, tail, text, failed };
   };
   // Returns the note a run must show when agy replays the earlier 429 and the plugin reserves it again.
   const judgeContinue = (suite, after) => {
-    assert.ok(after.ended && after.handled, after.text);
+    assert.ok(after.ended && after.handled, after.failed);
     if (!after.row) {
       assert.equal(after.notice, false, after.text);
       return null;
