@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 // The tick runs every 30 s; a CLI under load still has to start and send after it.
 const WAIT_MS = 240000;
-// This wait must stay: a second continue sent by mistake can follow the first within seconds.
+// This wait must stay: a continue sent by mistake can follow within seconds.
 const SETTLE_MS = 6000;
 
 export function continueEvidence({ requests, apis, defaultMark, waitFor, sleep, handOver }) {
@@ -22,6 +22,7 @@ export function continueEvidence({ requests, apis, defaultMark, waitFor, sleep, 
     return {
       count: () => fresh().length,
       none,
+      async settledNone() { await sleep(SETTLE_MS); none(); },
       async one({ afterRestart = false } = {}) {
         await waitFor(async () => {
           if (afterRestart) await handOver().catch(() => {});

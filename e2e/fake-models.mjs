@@ -1,13 +1,13 @@
-// usage: node fake-models.mjs <port> <controlFile> <logFile>. Control file, read per request, with claude, codex, agy
-// and opencode as keys: {"claude": {"mode":"limit","resetInSec":5400}}. Modes: text (default: c.text or "Done."),
-// limit, hang (answers after c.delayMs), overload (not opencode); claude only: notice, overload-stream.
+// usage: node fake-models.mjs <port, or 0 for a free one> <controlFile> <logFile>. Control file, read per request, with
+// claude, codex, agy and opencode as keys: {"claude": {"mode":"limit","resetInSec":5400}}. Modes: text (default: c.text
+// or "Done."), limit, hang (answers after c.delayMs), overload (not opencode); claude only: notice, overload-stream.
 import { createServer } from 'node:http';
 import { readFileSync, appendFileSync } from 'node:fs';
 const [port, controlFile, logFile] = process.argv.slice(2);
 const ctl = () => { try { return JSON.parse(readFileSync(controlFile, 'utf8')); } catch { return {}; } };
 const textOf = (content) => typeof content === 'string' ? content
   : (content ?? []).map((b) => b.text ?? b.input_text ?? '').filter(Boolean).join(' ');
-createServer((req, res) => {
+const server = createServer((req, res) => {
   let body = '';
   req.on('data', (c) => { body += c; });
   req.on('end', () => {
@@ -116,4 +116,9 @@ createServer((req, res) => {
       return json(200, {}, chunk);
     }
   });
-}).listen(Number(port), '127.0.0.1', () => console.log('fake models on', port));
+}).listen(Number(port), '127.0.0.1', () => {
+  console.log('fake models on', server.address().port);
+  process.send?.({ port: server.address().port });
+});
+// The parent's channel closes when the parent ends for any reason, so no server outlives its run.
+process.on('disconnect', () => process.exit());

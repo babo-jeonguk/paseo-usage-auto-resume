@@ -16,9 +16,19 @@ const killTree = (child, signal) => {
   try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch {} }
 };
 
+export class Interrupted extends Error {
+  name = 'Interrupted';
+  constructor(signal) { super(`interrupted by ${signal}`); }
+}
+export class DeadlinePassed extends Error {
+  name = 'DeadlinePassed';
+  constructor(ms) { super(`the run did not end within ${ms} ms`); }
+}
+
 export function runResources(host) {
   const helpers = [];
-  let daemon = null, client = null;
+  let daemon = null, client = null, released = false;
+  const assertOpen = () => { if (released) throw new Error('the run has ended'); };
 
   const disconnect = async () => {
     const last = client;
@@ -39,6 +49,11 @@ export function runResources(host) {
       }
     }
     for (const child of helpers) if (!ended(child)) killTree(child, 'SIGKILL');
+    for (const child of helpers) await endedWithin(child, 5000);
+    // Paseo's worker leads a group of its own, and what it started, such as a plugin compiler, can outlive it.
+    let left = host.endOwnedProcesses?.() ?? [];
+    for (const until = Date.now() + (host.leftoverMs ?? 5000); left.length && Date.now() < until;) { await sleep(100); left = host.endOwnedProcesses(); }
+    if (left.length) throw new Error(`processes ${left.join(', ')} of this run could not be ended`);
   };
 
   return {
@@ -46,12 +61,20 @@ export function runResources(host) {
       if (!client) throw new Error('daemon is not connected');
       return client;
     },
-    helper(script, args) { helpers.push(host.launchHelper(script, args)); },
+    helper(script, args) {
+      assertOpen();
+      const child = host.launchHelper(script, args);
+      helpers.push(child);
+      return child;
+    },
     async start() {
       if (daemon && !ended(daemon)) throw new Error('daemon is still running');
       await disconnect();
+      assertOpen();
       daemon = host.launchDaemon();
-      client = await host.connect(daemon);
+      const connected = await host.connect(daemon);
+      if (released) { await connected.close(); assertOpen(); }
+      client = connected;
     },
     async stop() {
       await disconnect();
@@ -67,8 +90,34 @@ export function runResources(host) {
       if (!ended(daemon)) { try { process.kill(-daemon.pid, 'SIGKILL'); } catch { try { daemon.kill('SIGKILL'); } catch {} } }
       await waitForExit();
     },
-    async use(scenario) {
-      try { return await scenario(); } finally { await release(); }
+    // A scenario cut short by a signal or the deadline cannot be stopped, so `released` keeps it from starting more.
+    async use(scenario, { deadlineMs } = {}) {
+      const signals = ['SIGINT', 'SIGTERM'];
+      let cut, interrupted = false, failed = true;
+      const early = new Promise((_, reject) => { cut = reject; });
+      const onSignal = (signal) => {
+        if (interrupted) process.exit(130);
+        interrupted = true;
+        cut(new Interrupted(signal));
+      };
+      for (const signal of signals) process.on(signal, onSignal);
+      process.on('uncaughtException', cut);
+      const timer = deadlineMs && setTimeout(() => cut(new DeadlinePassed(deadlineMs)), deadlineMs);
+      try {
+        const result = await Promise.race([scenario(), early]);
+        failed = false;
+        return result;
+      } finally {
+        clearTimeout(timer);
+        released = true;
+        try { await release(); } catch (error) {
+          if (!failed) throw error;
+          console.error(error);
+        } finally {
+          for (const signal of signals) process.off(signal, onSignal);
+          process.off('uncaughtException', cut);
+        }
+      }
     },
   };
 }

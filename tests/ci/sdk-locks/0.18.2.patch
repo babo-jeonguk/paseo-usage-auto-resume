@@ -1,0 +1,114 @@
+diff --git a/package-lock.json b/package-lock.json
+index ffe0065b124e85f3505886b62d6a57f926b7812c..572767dab1d2d784ce1d6816fb3b6e450962d0ed 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -11,5 +11,5 @@
+       "devDependencies": {
+-        "@getpaseo/client": "0.22.1",
+-        "@getpaseo/plugin": "0.22.1",
+-        "@getpaseo/protocol": "0.22.1",
++        "@getpaseo/client": "0.18.2",
++        "@getpaseo/plugin": "0.18.2",
++        "@getpaseo/protocol": "0.18.2",
+         "@tanstack/react-query": "^5.90.11",
+@@ -1137,5 +1137,5 @@
+     "node_modules/@getpaseo/client": {
+-      "version": "0.22.1",
+-      "resolved": "https://registry.npmjs.org/@getpaseo/client/-/client-0.22.1.tgz",
+-      "integrity": "sha512-l7cyPd08zIB8HPChsgUhFZphhuLjlfx4V8pRIU+ClvJ+iV6VI/wVD0sigsqNaCYm5SAItm4EPz1i5T1y+ISYPw==",
++      "version": "0.18.2",
++      "resolved": "https://registry.npmjs.org/@getpaseo/client/-/client-0.18.2.tgz",
++      "integrity": "sha512-MwEQta0SUlbd3ejeWPYkI+TLdugF/7XGaIlKvCIbtj/SUdb1dlTw21iGxzJgf0HaAqXbl7zedIO6kjlWgoDe0A==",
+       "dev": true,
+@@ -1143,6 +1143,6 @@
+       "dependencies": {
+-        "@getpaseo/protocol": "0.22.1",
+-        "@getpaseo/relay": "0.22.1",
+-        "ws": "8.23.2",
+-        "zod": "4.6.7"
++        "@getpaseo/protocol": "0.18.2",
++        "@getpaseo/relay": "0.18.2",
++        "ws": "^8.20.0",
++        "zod": "^4.4.3"
+       }
+@@ -1150,5 +1150,5 @@
+     "node_modules/@getpaseo/plugin": {
+-      "version": "0.22.1",
+-      "resolved": "https://registry.npmjs.org/@getpaseo/plugin/-/plugin-0.22.1.tgz",
+-      "integrity": "sha512-DqadhvEbV6ZjgWiyt8r3IoPk/sYorjNOsuwW9qrd6osweIhQiwxLFSnAYE7q6nNuC/VeE0sYUcgWit+A/ZxrnQ==",
++      "version": "0.18.2",
++      "resolved": "https://registry.npmjs.org/@getpaseo/plugin/-/plugin-0.18.2.tgz",
++      "integrity": "sha512-BY4X8u/d5H0ESEaSFLRpLDeRoON7Ox1iyDE4+dnFS+uielq7lKOzIqxdEAz5W9v6AEtDvS3kn1arn4qNPb61YQ==",
+       "dev": true,
+@@ -1156,12 +1156,12 @@
+       "dependencies": {
+-        "@agentclientprotocol/sdk": "1.4.0",
+-        "i18next": "26.3.0",
+-        "use-sync-external-store": "1.6.0"
++        "@agentclientprotocol/sdk": "^1.4.0",
++        "i18next": "^26.3.0",
++        "use-sync-external-store": "^1.6.0"
+       },
+       "peerDependencies": {
+-        "@getpaseo/client": "0.22.1",
+-        "@getpaseo/protocol": "0.22.1",
++        "@getpaseo/client": "0.18.2",
++        "@getpaseo/protocol": "0.18.2",
+         "react": ">=19.1.0 <20",
+         "react-native": ">=0.81.5",
+-        "zod": "4.6.7"
++        "zod": "^4.4.3"
+       },
+@@ -1174,5 +1174,5 @@
+     "node_modules/@getpaseo/protocol": {
+-      "version": "0.22.1",
+-      "resolved": "https://registry.npmjs.org/@getpaseo/protocol/-/protocol-0.22.1.tgz",
+-      "integrity": "sha512-3fvS7wYdvad5FGgrb181EL0UdHvE59cZrF0zjgAmT04gkLydcTeaJpz2ubjveRWhnhXeUuOytYR4QGnjarD6tQ==",
++      "version": "0.18.2",
++      "resolved": "https://registry.npmjs.org/@getpaseo/protocol/-/protocol-0.18.2.tgz",
++      "integrity": "sha512-IU/IiWypRLVB4Cd8iBAx7ggt7D1rM5+5B/G9nlZd5XorwTQQt0eGr8O5e6H7h9lWF5v6qstkuD6tKs4jU0hlHw==",
+       "dev": true,
+@@ -1180,4 +1180,4 @@
+       "dependencies": {
+-        "semver": "7.8.5",
+-        "zod": "4.6.7"
++        "semver": "^7.8.5",
++        "zod": "^4.4.3"
+       }
+@@ -1185,5 +1185,5 @@
+     "node_modules/@getpaseo/relay": {
+-      "version": "0.22.1",
+-      "resolved": "https://registry.npmjs.org/@getpaseo/relay/-/relay-0.22.1.tgz",
+-      "integrity": "sha512-k5oSK5o57ems49vVnZ7YNNGE4ONi3IW/qXVbSS9CAJnJrbjFHoFk84w5MFSjbRbdZc4uP+v8sQnqnO4zLnvLhg==",
++      "version": "0.18.2",
++      "resolved": "https://registry.npmjs.org/@getpaseo/relay/-/relay-0.18.2.tgz",
++      "integrity": "sha512-Iy2uh/BSuHGeNZiev9helDX3hXBxy0sJEWoJVatrMazmJ9RGNhldPkdNSvNklD/DbWBUr8zKpy/PRH6qPYTGSg==",
+       "dev": true,
+@@ -1191,8 +1191,8 @@
+       "dependencies": {
+-        "@noble/ciphers": "2.4.0",
+-        "@noble/curves": "2.4.0",
+-        "@noble/hashes": "2.4.0",
+-        "base64-js": "1.5.1",
+-        "tweetnacl": "1.0.3",
+-        "ws": "8.23.2"
++        "@noble/ciphers": "^2.4.0",
++        "@noble/curves": "^2.4.0",
++        "@noble/hashes": "^2.4.0",
++        "base64-js": "^1.5.1",
++        "tweetnacl": "^1.0.3",
++        "ws": "^8.14.2"
+       }
+diff --git a/package.json b/package.json
+index 3df683920b97492cb6d3b1a2b1b59ad470be4ef6..ef6d8c71215ec30db50518f0eb3b1cf2fa2b1a2d 100644
+--- a/package.json
++++ b/package.json
+@@ -41,5 +41,5 @@
+   "devDependencies": {
+-    "@getpaseo/client": "0.22.1",
+-    "@getpaseo/plugin": "0.22.1",
+-    "@getpaseo/protocol": "0.22.1",
++    "@getpaseo/client": "0.18.2",
++    "@getpaseo/plugin": "0.18.2",
++    "@getpaseo/protocol": "0.18.2",
+     "@tanstack/react-query": "^5.90.11",

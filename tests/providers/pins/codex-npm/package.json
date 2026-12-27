@@ -1,0 +1,10 @@
+{
+  "name": "usage-auto-resume-codex-npm",
+  "private": true,
+  "dependencies": {
+    "@openai/codex": "0.152.1"
+  },
+  "allowScripts": {
+    "@openai/codex@0.152.1": true
+  }
+}

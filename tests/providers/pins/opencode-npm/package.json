@@ -1,0 +1,10 @@
+{
+  "name": "usage-auto-resume-opencode-npm",
+  "private": true,
+  "dependencies": {
+    "@opencode/cli": "2.6.7"
+  },
+  "allowScripts": {
+    "@opencode/cli@2.6.7": true
+  }
+}

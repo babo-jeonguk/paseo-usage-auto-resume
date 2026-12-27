@@ -1,0 +1,64 @@
+# Isolated daemon simulation
+
+Installs the checked-out commit into a real, isolated Paseo daemon and drives it with one real provider CLI against a fake model API. A run covers one Paseo version and one provider. What is real and what is replaced is described in the [end-to-end README](../../e2e/README.md#what-is-real-and-what-is-fake); both share its code. The end-to-end run stays the manual check for releases, the web app and upgrades from a published release.
+
+## Run
+
+Needs Node 24, Git, the provider's CLI and the pinned Paseo versions:
+
+```bash
+npm ci --prefix tests/simulation --ignore-scripts
+node tests/simulation/run.mjs --paseo 0.16.0 --provider claude --cli-path "$(command -v claude)"
+```
+
+| Option | Meaning |
+|---|---|
+| `--paseo` | A version in [paseo-versions.mjs](paseo-versions.mjs) |
+| `--provider` | `claude`, `codex`, `antigravity` or `opencode` |
+| `--cli-path` | The provider's native executable. On Windows, the `.exe` and not the npm `.cmd` launcher |
+| `--suite` | `smoke` (default) or `full`; see [Suites](#suites) |
+| `--upgrade-from` | Makes the reservations on this Paseo version, then continues them on `--paseo` |
+| `--expect-cli` | Fails unless the CLI reports exactly this version, with or without a leading `v` |
+| `--require-isolated-network` | Fails when the host has a network interface other than loopback |
+| `--tools` | Folder holding the pinned Paseo versions (default: this one) |
+| `--report-dir` | Folder for the result (default `test-results/simulation/`) |
+
+The run tests the commit at `HEAD` and fails before its first check while a file the plugin ships has an uncommitted change. It needs the complete history, because Paseo cannot install from a shallow clone: run `git fetch --unshallow`, or check out with `fetch-depth: 0` in GitHub Actions.
+
+CLIs get a proxy that refuses every connection, but a program can ignore a proxy. To enforce it on Linux, run in a network namespace that has only loopback:
+
+```bash
+unshare --map-root-user --net bash -c 'ip link set lo up && exec unshare --map-user="$1" --map-group="$2" "${@:3}"' bash "$(id -u)" "$(id -g)" \
+  node tests/simulation/run.mjs --require-isolated-network --paseo 0.16.0 --provider claude --cli-path "$(command -v claude)"
+```
+
+Only bringing loopback up needs root. The inner `unshare` gives your own user back, because the Claude runs fail as root. Where the system does not let users create namespaces, as on Ubuntu 24.04, create it with `sudo` and drop to your user as the simulation job in [check.yml](../../.github/workflows/check.yml) does.
+
+## Suites
+
+| Check | Shows | Suites |
+|---|---|---|
+| `installed` | The unchanged commit loads, answers and finds the provider | all |
+| `limit-reserved` | A limit the CLI itself reports becomes a reservation for the stated reset plus two minutes, or for a retry in 15 minutes when OpenCode states none | all |
+| `upgraded` | The newer Paseo keeps both reservations | upgrade |
+| `tick-continues-once` | The real 30-second tick sends one continue to the same agent and leaves a reservation that is not due alone | all |
+| `resume-now` | Resume now sends nothing while the account is used up or unverified, then sends once. Antigravity has no usage check to block it | all |
+| `provider-off`, `missed-while-off`, `closed-by-restart` | Items 9, 11 and 16 of the [end-to-end run](../../e2e/README.md#checked-items) | full |
+| `background` | A background agent is continued once with its switch on (Claude) | full |
+| `log-clean` | The plugin logged no error | all |
+| `released` | The daemon, what it started, the fake API and the proxy are gone. Leftover processes are found on Linux only | all |
+
+[lanes.mjs](lanes.mjs) plans the runs and prints them as a GitHub Actions matrix:
+
+| Profile | Runs |
+|---|---|
+| `pr` | Linux `smoke`: Claude on the oldest pinned Paseo, Codex on the newest |
+| `weekly` | On Linux, every provider on every pinned Paseo: `full` on the oldest and newest, `smoke` on those between. Also `upgrade` from the oldest to the next line for Codex and Antigravity, and Windows `smoke` for Codex on the oldest and Claude on the newest |
+
+A combination that cannot work still has a run and fails; take it out only together with the recorded reason.
+
+## Results
+
+Each run writes one JSON file, also when it fails. It holds the lane, the commit, the CLI's version and digest, each check with its time, and counts of requests, refused connections and refused Windows renames. A run that stops before its first check, for example because the CLI does not start or is another version, lists every check as `not-run`. Only options that name no planned run, such as a Paseo version that is not pinned, leave no file. A failure is told by its kind alone, so the file can be published. The first failure is the one it names; a passing run whose logs cannot be read or whose directory cannot be removed fails as `log-unreadable` or `cleanup-failed`, and a count that could not be read is `null`. The message goes to the output, and a failed run keeps its directory, with the daemon log, on the machine.
+
+`node tests/simulation/verify.mjs <pr|weekly> <results folder> <commit>` fails unless each run in the profile has exactly one complete, passing result for that commit. It prints a `NOTE` when agy replayed an earlier limit and the plugin reserved it again.

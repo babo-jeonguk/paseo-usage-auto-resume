@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
 import disk, { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -5813,8 +5814,9 @@ test("a Codex session opens with a config-only request and no provider credentia
   const codex = { command: [command], env: { PRIVATE_GATEWAY_KEY: "fixture" } };
   Object.assign(raw, { config: { get: async () => ({ config: { providers: { codex } } }) } });
   await resumer.rememberSession({ ...codexOpen, cwd: dir, env: { OPENAI_BASE_URL: "", CODEX_HOME: dir, CODEX_ACCESS_TOKEN: "fixture" } }, api);
-  const [environment, ...methods] = (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
-  assert.deepEqual(environment, [dir, dir, false, false]);
+  const [[cwd, ...environment], ...methods] = (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(realpathSync.native(cwd), realpathSync.native(dir));
+  assert.deepEqual(environment, [dir, false, false]);
   assert.deepEqual(methods, ["initialize", "initialized", "config/read"]);
 });
 

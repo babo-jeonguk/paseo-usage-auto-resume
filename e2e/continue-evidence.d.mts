@@ -9,6 +9,8 @@ export interface ModelRequest {
 interface NewContinues {
   count(): number;
   none(): void;
+  /** Like `none`, after the time a continue sent by mistake can take to arrive. */
+  settledNone(): Promise<void>;
   one(options?: {
     /**
      * Set this after a daemon restart: the plugin then has no Paseo API to send with until a hook or a request brings
