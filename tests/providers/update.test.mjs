@@ -34,7 +34,7 @@ test('GitHub drafts, prereleases and tags that are not versions are no candidate
   assert.equal(selectCandidate(releases, '1.6.0', NOW, DAY), '1.10.0');
 });
 
-const lanes = updateLanes('claude', ['0.16.0', '0.22.1']);
+const lanes = updateLanes('claude', ['0.16.0', '0.22.4']);
 const step = (name, conclusion) => ({ name, conclusion });
 const passed = (lane) => ({ name: lane.name, conclusion: 'success', steps: Object.keys(STAGES).map((name) => step(name, 'success')) });
 const failedAt = (lane, name) => ({ name: lane.name, conclusion: 'failure', steps: [step(name, 'failure')] });

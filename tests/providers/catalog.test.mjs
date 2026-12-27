@@ -60,11 +60,11 @@ test('each provider has one install for simulations', () => {
 });
 
 test('an update is checked at both ends of the Paseo range on Linux and at the newest on Windows, for every install it changes', () => {
-  const lanes = updateLanes('codex', ['0.16.0', '0.17.6', '0.22.1']);
+  const lanes = updateLanes('codex', ['0.16.0', '0.17.6', '0.22.4']);
   assert.deepEqual(lanes.map(({ id, os, paseo }) => [id, os, paseo]), [
-    ['codex-npm-current', 'ubuntu-24.04', '0.16.0'], ['codex-npm-current', 'ubuntu-24.04', '0.22.1'], ['codex-npm-current', 'windows-latest', '0.22.1'],
+    ['codex-npm-current', 'ubuntu-24.04', '0.16.0'], ['codex-npm-current', 'ubuntu-24.04', '0.22.4'], ['codex-npm-current', 'windows-latest', '0.22.4'],
   ]);
-  assert.deepEqual([...new Set(updateLanes('claude', ['0.16.0', '0.22.1']).map(({ id }) => id))], ['claude-native', 'claude-npm']);
-  const names = Object.keys(PROVIDERS).flatMap((provider) => updateLanes(provider, ['0.16.0', '0.22.1'])).map(({ name }) => name);
+  assert.deepEqual([...new Set(updateLanes('claude', ['0.16.0', '0.22.4']).map(({ id }) => id))], ['claude-native', 'claude-npm']);
+  const names = Object.keys(PROVIDERS).flatMap((provider) => updateLanes(provider, ['0.16.0', '0.22.4'])).map(({ name }) => name);
   assert.equal(new Set(names).size, names.length, 'a job is found again by its name');
 });

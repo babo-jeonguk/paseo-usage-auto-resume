@@ -4,7 +4,7 @@ import { gateProblems } from './gate.mjs';
 
 const expected = [
   { lane: 'sdk-0.16.0-linux', platform: 'linux', paseo: ['0.16.0'] },
-  { lane: 'bundle-linux', platform: 'linux', paseo: ['0.16.0', '0.22.1'] },
+  { lane: 'bundle-linux', platform: 'linux', paseo: ['0.16.0', '0.22.4'] },
 ];
 const run = () => ({
   needs: { plan: { result: 'success' }, check: { result: 'success' }, 'native-cli': { result: 'success' } },
@@ -40,22 +40,22 @@ for (const [name, change, problems] of [
 
 function withoutMacos(check, macosGate) {
   const changed = run();
-  changed.expected = [...expected, { lane: 'sdk-0.22.1-darwin', platform: 'darwin', paseo: ['0.22.1'] }];
+  changed.expected = [...expected, { lane: 'sdk-0.22.4-darwin', platform: 'darwin', paseo: ['0.22.4'] }];
   changed.needs.check.result = check;
   return { ...changed, macosGate };
 }
 
 test('a macOS lane without a runner may be missing once the macOS decision passed', () => {
   const changed = withoutMacos('abandoned', 'success');
-  changed.expected.push({ lane: 'bundle-darwin', platform: 'darwin', paseo: ['0.16.0', '0.22.1'] });
+  changed.expected.push({ lane: 'bundle-darwin', platform: 'darwin', paseo: ['0.16.0', '0.22.4'] });
   assert.deepEqual(gateProblems(changed), []);
   changed.needs.check.result = 'success';
-  assert.deepEqual(gateProblems(changed), ['sdk-0.22.1-darwin: no evidence', 'bundle-darwin: no evidence']);
+  assert.deepEqual(gateProblems(changed), ['sdk-0.22.4-darwin: no evidence', 'bundle-darwin: no evidence']);
 });
 
 for (const [name, changed, problems] of [
-  ['the macOS decision failed', withoutMacos('abandoned', 'failure'), ['check: abandoned', 'sdk-0.22.1-darwin: no evidence']],
-  ['every check job passed', withoutMacos('success', 'success'), ['sdk-0.22.1-darwin: no evidence']],
+  ['the macOS decision failed', withoutMacos('abandoned', 'failure'), ['check: abandoned', 'sdk-0.22.4-darwin: no evidence']],
+  ['every check job passed', withoutMacos('success', 'success'), ['sdk-0.22.4-darwin: no evidence']],
 ])
   test(`a missing macOS lane blocks when ${name}`, () => assert.deepEqual(gateProblems(changed), problems));
 
