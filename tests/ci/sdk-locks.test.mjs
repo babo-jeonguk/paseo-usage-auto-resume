@@ -165,7 +165,7 @@ test('the lock of another SDK is refused even when it is installed as locked', (
 async function generatorFixture(t, edit) {
   const files = await rootFiles(t, edit);
   const { folder } = files;
-  for (const path of ['tests/ci/sdk-locks.mjs', 'tests/ci/evidence.mjs', 'tests/simulation/paseo-versions.mjs', 'tests/simulation/package.json']) {
+  for (const path of ['tests/ci/sdk-locks.mjs', 'tests/ci/placement.mjs', 'tests/ci/evidence.mjs', 'tests/simulation/paseo-versions.mjs', 'tests/simulation/package.json']) {
     await mkdir(dirname(join(folder, path)), { recursive: true });
     await copyFile(join(plugin, path), join(folder, path));
   }

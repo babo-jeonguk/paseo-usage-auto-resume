@@ -60,20 +60,12 @@ Provider CLIs move separately. See [Testing provider CLIs](provider-testing.md).
 
 `gate` summarizes [Check](../.github/workflows/check.yml). It fails when a job failed, was cancelled or was skipped, and when a lane's result is missing, duplicated or from another commit. The one exception is a macOS job that GitHub gave no runner twice in a row. Uploaded results hold versions, digests, check names and counts, never logs, paths or request bodies. Read the job log for the cause of a failure.
 
-**Ordinary pull requests.** Use the `gate` job. When only macOS is missing because no runner picked it up, the [retry workflow](../.github/workflows/retry-macos.yml) can request one rerun. If GitHub confirms two consecutive unassigned attempts for the same lane and every other job passed, the gate can pass with **macOS unverified** even when the workflow appears failed. Record that gap. A test failure, cancellation after starting or any other missing result blocks the exception.
+**Ordinary pull requests.** Use the `gate` job. When only macOS is missing because no runner picked it up, the [retry workflow](../.github/workflows/retry-macos.yml) can request one rerun. If GitHub confirms two consecutive unassigned attempts for the same lane and every other job passed, the gate can pass with **macOS unverified** even when the workflow appears failed. Record the gap across the macOS SDK, bundle and simulation checks. A test failure, cancellation after starting or any other missing result blocks the exception.
 
 **Releases.** Every job must pass on the candidate main commit, release PR and release merge commit. A macOS coverage warning is insufficient.
 
-With seven pinned versions, Check starts 19 jobs. One plans the run, 15 check Paseo, two probe native CLIs and one verifies the results.
+Each SDK job runs the [simulation profile](../tests/simulation/README.md#profiles) for its platform and version. Pull requests and pushes to main use `pr`. The scheduled run uses `weekly`. Manual runs can select either profile.
 
-| Platform | SDK checks and four provider simulations per version | Bundle build and load | Native CLI probes |
-| --- | --- | --- | --- |
-| Linux | Every pin | Every pin | Four |
-| Windows | Every pin | Every pin | Four |
-| macOS | Newest pin | Every pin | None |
-
-The newest SDK job on each OS runs all its bundle checks. Each SDK job installs the simulation tools once, then runs Claude, Codex, Antigravity and OpenCode in separate steps with fresh homes. A failed step fails the job and later providers can still run. Each native CLI job groups four installs on one OS.
-
-Pull requests, pushes to main and manual `pr` runs use 60 smoke simulations. The [weekly plan](../tests/simulation/lanes.mjs) expands the oldest and newest Linux simulations to the full suite and adds two upgrade runs in the second Linux version's job. If macOS goes unassigned twice, the warning covers its SDK check, all seven bundles and all four simulations.
+Look in the newest SDK job on each OS for bundle results across all pins. For account checks, open the Linux or Windows native CLI job and find the failed [install](provider-testing.md). A failed provider step leaves the job red even if later providers pass.
 
 Linux simulations have no network but loopback. Windows and macOS simulations only have a proxy that refuses connections, which a program can ignore.

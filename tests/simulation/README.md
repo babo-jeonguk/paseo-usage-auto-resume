@@ -48,7 +48,9 @@ Only bringing loopback up needs root. The inner `unshare` gives your own user ba
 | `log-clean` | The plugin logged no error | all |
 | `released` | The daemon, what it started, the fake API and the proxy are gone. Leftover processes are found on Linux only | all |
 
-[lanes.mjs](lanes.mjs) lists the runs grouped into SDK jobs.
+## Profiles
+
+Each SDK job shares the simulation tools and runs each provider in a separate step with a fresh home. To see the exact combinations, run `node tests/simulation/lanes.mjs pr` or replace `pr` with `weekly`.
 
 | Profile | Runs |
 |---|---|
