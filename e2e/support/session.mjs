@@ -72,14 +72,6 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
   const patchInstalled = async () => {
     const entry = join(await pluginDir(), 'index.server.ts');
     await writeFile(entry, patchEntry(await readFile(entry, 'utf8'), files.usage));
-    // Temporary diagnosis: why a turn end was or was not applied. Removed before review.
-    const turns = join(await pluginDir(), 'server', 'stops', 'turn-observation.ts');
-    if (existsSync(turns)) {
-      const before = await readFile(turns, 'utf8');
-      const after = before.replace(/ {4}if \(stale\) return;\r?\n/, () => `    console.log("[usage-auto-resume] e2e-probe judged " + JSON.stringify({ agentId, kind, seen: seenRow?.state ?? null, stale, tail: !!evidence?.stale, identified: evidence?.identified, activeConflict, markerAdvanced, turnId, first: [initialAgent?.status, initialAgent?.activeTurn?.turnId, initialMarker], second: [agent?.status, agent?.activeTurn?.turnId, agent?.lastUserMessageAt] }));\n    if (stale) return;\n`);
-      assert.notEqual(after, before, 'diagnosis patch');
-      await writeFile(turns, after);
-    }
     await resources.client.reloadPlugin(PLUGIN);
     await waitFor(async () => (await rpc('auto-resume.list').catch(() => null))?.jobs, 'plugin answering after reload', 90000);
   };
@@ -106,7 +98,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
       try { const entry = JSON.parse(line); return [{ at: entry.timestamp, text: String(entry.message ?? entry.output ?? '') }]; } catch { return []; }
     }).filter(({ at, text }) => at && text.includes(id));
     const requests = allRequests().map((r) => ({ at: r.t, text: `${r.api} request answered with ${r.mode}: ${r.last.slice(0, 40)}` }));
-    return [...plugin, ...requests].sort((a, b) => a.at.localeCompare(b.at)).slice(-24).map(({ at, text }) => `${at} ${text.slice(0, 700)}`);
+    return [...plugin, ...requests].sort((a, b) => a.at.localeCompare(b.at)).slice(-20).map(({ at, text }) => `${at} ${text.slice(0, 200)}`);
   };
   const agentStatus = async (id) => { try { const r = await resources.client.fetchAgent(id); return r?.agent?.status ?? r?.status ?? JSON.stringify(r).slice(0, 80); } catch (e) { return 'err ' + e.message; } };
   const agentCount = async () => { try { const r = await resources.client.fetchAgents(); return (r.entries ?? r.agents ?? []).length; } catch { return -1; } };
