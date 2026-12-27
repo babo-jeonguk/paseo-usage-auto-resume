@@ -48,12 +48,12 @@ Only bringing loopback up needs root. The inner `unshare` gives your own user ba
 | `log-clean` | The plugin logged no error | all |
 | `released` | The daemon, what it started, the fake API and the proxy are gone. Leftover processes are found on Linux only | all |
 
-[lanes.mjs](lanes.mjs) plans the runs and prints them as a GitHub Actions matrix:
+[lanes.mjs](lanes.mjs) lists the runs grouped into SDK jobs.
 
 | Profile | Runs |
 |---|---|
-| `pr` | Linux `smoke`: Claude on the oldest pinned Paseo, Codex on the newest |
-| `weekly` | On Linux, every provider on every pinned Paseo: `full` on the oldest and newest, `smoke` on those between. Also `upgrade` from the oldest to the next line for Codex and Antigravity, and Windows `smoke` for Codex on the oldest and Claude on the newest |
+| `pr` | All four providers run `smoke` on every pinned Paseo on Linux and Windows and on the newest pin on macOS |
+| `weekly` | Same coverage, with `full` on the oldest and newest Linux pins and two extra Linux `upgrade` runs from the oldest to the next line for Codex and Antigravity |
 
 A combination that cannot work still has a run and fails; take it out only together with the recorded reason.
 

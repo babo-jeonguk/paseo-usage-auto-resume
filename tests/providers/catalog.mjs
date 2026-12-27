@@ -48,7 +48,7 @@ export function installOf(id) {
 export const movingInstalls = (provider) => INSTALLS.filter((each) => each.provider === provider && !each.held);
 export const pinFiles = ({ kind }) => kind === 'npm' ? ['package.json', 'package-lock.json'] : ['pin.json'];
 
-function npmPin(name, manifest, lock) {
+function npmPin(platforms, name, manifest, lock) {
   const version = manifest.dependencies?.[name];
   if (!isExactVersion(version)) throw new Error(`package.json does not name an exact version of ${name}`);
   const { '': root, ...installed } = lock.packages;
@@ -57,16 +57,16 @@ function npmPin(name, manifest, lock) {
     if (!entry.integrity) throw new Error(`${path} has no integrity in the lock`);
     if (!entry.resolved?.startsWith(REGISTRY)) throw new Error(`${path} does not come from the npm registry`);
   }
-  for (const platform of PLATFORMS) {
+  for (const platform of platforms) {
     const [os, cpu] = platform.split('-');
     if (!Object.values(installed).some((entry) => entry.os?.includes(os) && entry.cpu?.includes(cpu))) throw new Error(`the lock has no ${platform} package`);
   }
   return { version };
 }
 
-function downloadPin({ version, artifacts }) {
+function downloadPin(platforms, { version, artifacts }) {
   if (!isExactVersion(version)) throw new Error('pin.json does not name an exact version');
-  for (const platform of PLATFORMS) {
+  for (const platform of platforms) {
     const { url, sha256 } = artifacts[platform] ?? {};
     if (!url) throw new Error(`no download for ${platform}`);
     if (!url.startsWith('https://')) throw new Error(`the ${platform} download is not https`);
@@ -78,9 +78,10 @@ function downloadPin({ version, artifacts }) {
 
 export async function readPin(id, pins = PINS) {
   const install = installOf(id);
+  const platforms = install.simulation ? [...PLATFORMS, 'darwin-arm64', 'darwin-x64'] : PLATFORMS;
   const files = await Promise.all(pinFiles(install).map(async (file) => JSON.parse(await readFile(join(pins, id, file), 'utf8'))));
   try {
-    return install.kind === 'npm' ? npmPin(PROVIDERS[install.provider].package, ...files) : downloadPin(...files);
+    return install.kind === 'npm' ? npmPin(platforms, PROVIDERS[install.provider].package, ...files) : downloadPin(platforms, ...files);
   } catch (error) { throw new Error(`pin ${id}: ${error.message}`, { cause: error }); }
 }
 

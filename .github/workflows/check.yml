@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: 'weekly adds the Paseo SDKs between the oldest and newest, and every simulated combination'
+        description: 'weekly expands Linux simulations with full and upgrade suites'
         type: choice
         options: [pr, weekly]
         default: pr
@@ -33,9 +33,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       checks: ${{ steps.lanes.outputs.checks }}
-      native: ${{ steps.lanes.outputs.native }}
-      simulations: ${{ steps.lanes.outputs.simulations }}
-      installs: ${{ steps.lanes.outputs.simulation }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,9 +43,7 @@ jobs:
       - id: lanes
         run: |
           node tests/ci/sdk-locks.mjs matrix "$PROFILE" >> "$GITHUB_OUTPUT"
-          node tests/providers/catalog.mjs >> "$GITHUB_OUTPUT"
-          simulations=$(node tests/simulation/lanes.mjs "$PROFILE")
-          echo "simulations=$simulations" >> "$GITHUB_OUTPUT"
+          node tests/providers/catalog.mjs
 
   check:
     needs: plan
@@ -58,7 +53,9 @@ jobs:
       max-parallel: 8
       matrix: ${{ fromJSON(needs.plan.outputs.checks) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ (inputs.profile == 'weekly' || github.event_name == 'schedule') && 210 || 120 }}
+    env:
+      PASEO: ${{ matrix.paseo-sdk }}
     defaults:
       run:
         shell: bash
@@ -66,11 +63,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: |
+            tests/simulation/package-lock.json
             package-lock.json
             tests/ci/sdk-locks/*.patch
       - if: matrix.patch != ''
@@ -86,9 +85,28 @@ jobs:
           npm query '*' --json > "$RUNNER_TEMP/sdk-installed.json"
           node tests/ci/sdk-locks.mjs installed "$LANE" "$SDK_VERSION" "$RUNNER_TEMP/sdk-installed.json"
       # The tests read the committed package files; the installed SDK stays.
-      - if: matrix.patch != ''
+      - if: ${{ !cancelled() && matrix.patch != '' }}
         run: git restore --source=HEAD -- package.json package-lock.json
       - run: npm run check
+      - name: Install simulation tools
+        id: tools
+        if: ${{ !cancelled() }}
+        run: npm ci --prefix tests/simulation --ignore-scripts --no-audit --no-fund
+      - name: Build and load all pinned bundles
+        if: ${{ !cancelled() && matrix.bundle && steps.tools.outcome == 'success' }}
+        run: npm run test:bundle
+      - name: Simulate claude
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: node tests/ci/simulate.mjs claude
+      - name: Simulate codex
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: node tests/ci/simulate.mjs codex
+      - name: Simulate antigravity
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: node tests/ci/simulate.mjs antigravity
+      - name: Simulate opencode
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: node tests/ci/simulate.mjs opencode
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -97,49 +115,25 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 14
-
-  # Every pinned Paseo's own compiler builds the plugin and its bundle evaluator loads the server.
-  bundle:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            tests/simulation/package-lock.json
-      - run: npm ci --ignore-scripts
-      - run: npm ci --prefix tests/simulation --ignore-scripts --no-audit --no-fund
-      - run: npm run test:bundle
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: evidence-bundle
-          path: test-results/ci/
+          name: simulation-${{ matrix.lane }}
+          path: test-results/simulation/*.json
           if-no-files-found: error
           overwrite: true
           retention-days: 14
 
-  # The account check against real installed CLIs, with fixture logins and in-process HTTP. The CLIs are pinned in
-  # tests/providers; the Provider update workflow tries newer releases.
   native-cli:
     needs: plan
-    name: native CLI / ${{ matrix.os }} / ${{ matrix.id }}
+    name: native CLI / ${{ matrix.os }}
     strategy:
       fail-fast: false
-      max-parallel: 4
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.native) }}
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 80
     env:
-      NATIVE_CLI: ${{ matrix.native }}
-      NATIVE_CLI_HANDSHAKE_ONLY: ${{ matrix.handshakeOnly }}
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
       DISABLE_TELEMETRY: '1'
     defaults:
@@ -153,81 +147,23 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - run: npm ci --ignore-scripts
-      - name: Install the pinned CLI
-        env:
-          INSTALL: ${{ matrix.id }}
-        run: node tests/providers/install.mjs --id "$INSTALL" --root "$RUNNER_TEMP/provider-cli" --github
-      - run: npm run test:native
-
-  # One real Paseo daemon and one real provider CLI per lane, against a fake model API on the runner.
-  simulation:
-    needs: plan
-    name: simulation (${{ matrix.platform }}, Paseo ${{ matrix.paseo }}, ${{ matrix.provider }}, ${{ matrix.suite }})
-    strategy:
-      fail-fast: false
-      max-parallel: 6
-      matrix: ${{ fromJSON(needs.plan.outputs.simulations) }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          # Paseo clones this checkout, and its partial clone of a shallow one never ends.
-          fetch-depth: 0
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            tests/simulation/package-lock.json
-      - run: npm ci --ignore-scripts
-      - run: npm ci --prefix tests/simulation --ignore-scripts --no-audit --no-fund
-      - name: Install the pinned CLI
-        id: cli
-        env:
-          INSTALLS: ${{ needs.plan.outputs.installs }}
-          PROVIDER: ${{ matrix.provider }}
-        run: |
-          id=$(node -p 'JSON.parse(process.env.INSTALLS).find(({ provider }) => provider === process.env.PROVIDER).id')
-          node tests/providers/install.mjs --id "$id" --root "$RUNNER_TEMP/provider-cli" --github
-      # On Linux the lane has no network but loopback, so nothing it starts can reach a model or an account.
-      - name: Simulate usage limits
-        env:
-          PASEO: ${{ matrix.paseo }}
-          PROVIDER: ${{ matrix.provider }}
-          SUITE: ${{ matrix.suite }}
-          UPGRADE_FROM: ${{ matrix.upgradeFrom }}
-          CLI_PATH: ${{ steps.cli.outputs.cli-path }}
-          CLI_VERSION: ${{ steps.cli.outputs.version }}
-        run: |
-          args=(--paseo "$PASEO" --provider "$PROVIDER" --suite "$SUITE" --cli-path "$CLI_PATH" --expect-cli "$CLI_VERSION")
-          if [ -n "$UPGRADE_FROM" ]; then args+=(--upgrade-from "$UPGRADE_FROM"); fi
-          if [ "$RUNNER_OS" = Linux ]; then
-            # Only creating the namespace needs root. Node runs as this user, without the groups, capabilities or sudo
-            # that could reach out of it.
-            sudo -E env "PATH=$PATH" "HOME=$HOME" unshare --net bash -c 'ip link set lo up && exec setpriv --reuid="$1" --regid="$2" \
-              --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs "${@:3}"' bash "$(id -u)" "$(id -g)" \
-              node tests/simulation/run.mjs --require-isolated-network "${args[@]}"
-          else
-            node tests/simulation/run.mjs "${args[@]}"
-          fi
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: simulation-${{ matrix.platform }}-paseo-${{ matrix.paseo }}-${{ matrix.provider }}-${{ matrix.suite }}
-          path: test-results/simulation/*.json
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
+      - id: deps
+        run: npm ci --ignore-scripts
+      - name: Probe claude-native
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: node tests/ci/native.mjs claude-native
+      - name: Probe claude-npm
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: node tests/ci/native.mjs claude-npm
+      - name: Probe codex-npm
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: node tests/ci/native.mjs codex-npm
+      - name: Probe codex-npm-current
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: node tests/ci/native.mjs codex-npm-current
 
   gate:
-    needs: [plan, check, bundle, native-cli, simulation]
+    needs: [plan, check, native-cli]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -257,8 +193,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           PLAN: ${{ needs.plan.result }}
           CHECK: ${{ needs.check.result }}
-          BUNDLE: ${{ needs.bundle.result }}
-          SIMULATION: ${{ needs.simulation.result }}
+          NATIVE: ${{ needs.native-cli.result }}
         run: node tests/ci/macos.mjs gate
       - name: Check every job's result and every lane's evidence
         if: ${{ !cancelled() }}
@@ -268,4 +203,7 @@ jobs:
         run: node tests/ci/gate.mjs "$PROFILE" "$RUNNER_TEMP/evidence"
       - name: Check every simulation result
         if: ${{ !cancelled() }}
+        env:
+          MACOS_GATE: ${{ steps.macos.outcome }}
+          CHECK: ${{ needs.check.result }}
         run: node tests/simulation/verify.mjs "$PROFILE" "$RUNNER_TEMP/simulation" "$GITHUB_SHA"

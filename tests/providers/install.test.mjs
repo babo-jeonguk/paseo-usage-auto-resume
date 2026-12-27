@@ -33,7 +33,7 @@ async function attempt(name, { version = process.versions.node, sha256 = digest(
   const other = { url, sha256: '0'.repeat(64) };
   await mkdir(join(pins, 'antigravity-github'), { recursive: true });
   await writeFile(join(pins, 'antigravity-github', 'pin.json'), JSON.stringify({ version,
-    artifacts: { 'linux-x64': other, 'win32-x64': other, [platform]: { url, sha256 } } }));
+    artifacts: { 'linux-x64': other, 'win32-x64': other, 'darwin-arm64': other, 'darwin-x64': other, [platform]: { url, sha256 } } }));
   const asked = [];
   const fetch = async (address) => { asked.push(address); return new Response(archive); };
   return { root, asked, url, install: () => installCli({ id: 'antigravity-github', root, pins, fetch, platform: on }) };

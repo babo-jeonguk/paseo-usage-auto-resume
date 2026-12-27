@@ -64,7 +64,7 @@ test('a patch made for another root SDK is refused and changes nothing', async (
 
 const pins = { versions: ['0.9.0', '0.16.2', '0.10.1'], root: '0.16.2', others: ['0.9.0', '0.10.1'] };
 const lane = (platform, os, version, patched = true) =>
-  ({ lane: `sdk-${version}-${platform}`, os, platform, 'paseo-sdk': version, patch: patched ? `${LOCKS}/${version}.patch` : '' });
+  ({ lane: `sdk-${version}-${platform}`, os, platform, 'paseo-sdk': version, bundle: version === '0.16.2', patch: patched ? `${LOCKS}/${version}.patch` : '' });
 const everyVersion = [
   lane('linux', 'ubuntu-24.04', '0.9.0'), lane('win32', 'windows-latest', '0.9.0'),
   lane('linux', 'ubuntu-24.04', '0.16.2', false), lane('win32', 'windows-latest', '0.16.2', false),
@@ -73,12 +73,12 @@ const everyVersion = [
 
 const newestOnMacos = lane('darwin', 'macos-latest', '0.16.2', false);
 
-test('a pull request runs the oldest and newest version on Linux and Windows, and the newest on macOS', () => {
+test('a pull request runs every version on Linux and Windows, and the newest on macOS', () => {
   assert.deepEqual(lanes(pins, ['0.9.0.patch', '0.10.1.patch'], 'pr'),
-    [...everyVersion.filter(item => item['paseo-sdk'] !== '0.10.1'), newestOnMacos]);
+    [...everyVersion, newestOnMacos]);
 });
 
-test('the weekly run adds every version between them on Linux and Windows', () => {
+test('the weekly run checks every version on Linux and Windows', () => {
   assert.deepEqual(lanes(pins, ['0.9.0.patch', '0.10.1.patch'], 'weekly'), [...everyVersion, newestOnMacos]);
 });
 

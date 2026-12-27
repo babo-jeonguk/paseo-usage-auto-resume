@@ -37,6 +37,7 @@ test('an npm pin that npm could resolve differently is refused', async (t) => {
 });
 
 test('a downloaded pin without a digest or a versioned https address is refused', async (t) => {
+  await assert.rejects(edited(t, 'antigravity-github', 'pin.json', value => { delete value.artifacts['darwin-arm64']; }), /darwin-arm64/);
   const at = (change) => (value) => change(value.artifacts['linux-x64']);
   await assert.rejects(edited(t, 'antigravity-github', 'pin.json', at((file) => { file.sha256 = 'abc'; })), /sha256/);
   await assert.rejects(edited(t, 'antigravity-github', 'pin.json', at((file) => { file.url = file.url.replace('https:', 'http:'); })), /https/);

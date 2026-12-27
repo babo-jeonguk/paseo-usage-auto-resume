@@ -5,9 +5,9 @@ Run commands from the plugin checkout with Node 24. To choose tests for a behavi
 ```text
 Pinned versions                          Check workflow
   Paseo SDK locks ------------> check        types, tests and lint
-  Paseo CLIs -----------------> bundle       each compiler builds, each loader starts the server
+  Paseo CLIs -----------------> check        each compiler builds, each loader starts the server
   Provider CLIs --------------> native CLI   launch and account lookup with fixture logins
-  Paseo CLI + provider CLI ---> simulation   real daemon and CLI, fake model API
+  Paseo CLI + provider CLI ---> check        real daemon and CLI, fake model API
                                    |
                                    +--> gate: every job passed and every lane left its result,
                                         except a macOS lane without a runner (see below)
@@ -64,11 +64,16 @@ Provider CLIs move separately. See [Testing provider CLIs](provider-testing.md).
 
 **Releases.** Every job must pass on the candidate main commit, release PR and release merge commit. A macOS coverage warning is insufficient.
 
-| Run | SDK checks | Simulation |
-| --- | --- | --- |
-| Pull request, push to main | The minimum and the newest Paseo on Linux and Windows, the newest on macOS | The minimum and the newest Paseo, one provider each, on Linux |
-| Weekly, or started by hand with the `weekly` profile | Every pinned Paseo on Linux and Windows, the newest on macOS | [Every planned combination](../tests/simulation/lanes.mjs), including upgrades and Windows |
+With seven pinned versions, Check starts 19 jobs. One plans the run, 15 check Paseo, two probe native CLIs and one verifies the results.
 
-Every run builds and loads the plugin with all pinned Paseo versions.
+| Platform | SDK checks and four provider simulations per version | Bundle build and load | Native CLI probes |
+| --- | --- | --- | --- |
+| Linux | Every pin | Every pin | Four |
+| Windows | Every pin | Every pin | Four |
+| macOS | Newest pin | Every pin | None |
 
-Linux simulations have no network but loopback. Windows simulations only have a proxy that refuses connections, which a program can ignore.
+The newest SDK job on each OS runs all its bundle checks. Each SDK job installs the simulation tools once, then runs Claude, Codex, Antigravity and OpenCode in separate steps with fresh homes. A failed step fails the job and later providers can still run. Each native CLI job groups four installs on one OS.
+
+Pull requests, pushes to main and manual `pr` runs use 60 smoke simulations. The [weekly plan](../tests/simulation/lanes.mjs) expands the oldest and newest Linux simulations to the full suite and adds two upgrade runs in the second Linux version's job. If macOS goes unassigned twice, the warning covers its SDK check, all seven bundles and all four simulations.
+
+Linux simulations have no network but loopback. Windows and macOS simulations only have a proxy that refuses connections, which a program can ignore.

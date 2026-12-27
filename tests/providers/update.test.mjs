@@ -86,6 +86,8 @@ async function world(t, { issues = [], pulls = [], comments = {}, jobs = [], lat
       const [[name, version]] = Object.entries(dependencies);
       const entry = (path, more) => ({ version, resolved: `https://registry.npmjs.org/${path}/-/x-${version}.tgz`, integrity: 'sha512-eA==', ...more });
       return JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies }, [`node_modules/${name}`]: entry(name),
+        'node_modules/mac-arm': entry('mac-arm', { os: ['darwin'], cpu: ['arm64'] }),
+        'node_modules/mac-intel': entry('mac-intel', { os: ['darwin'], cpu: ['x64'] }),
         'node_modules/linux': entry('linux', { os: ['linux'], cpu: ['x64'] }), 'node_modules/windows': entry('windows', { os: ['win32'], cpu: ['x64'] }) } });
     },
     gh: async (args, input) => {
@@ -99,6 +101,10 @@ async function world(t, { issues = [], pulls = [], comments = {}, jobs = [], lat
         if (line.includes('/comments?')) return JSON.stringify([comments[/issues\/(\d+)\//.exec(line)[1]] ?? []]);
         if (line.includes('/issues?')) return JSON.stringify([issues]);
         if (line.includes('/jobs?')) return JSON.stringify([{ jobs }]);
+        if (line.endsWith('/releases/tags/98.0.0')) {
+          const names = ['agy_cli_linux_x64.tar.gz', 'agy_cli_windows_x64.zip', 'agy_cli_mac_arm64.tar.gz', 'agy_cli_mac_x64.tar.gz'];
+          return JSON.stringify({ assets: names.map(name => ({ name, browser_download_url: `https://example.test/98.0.0/${name}`, digest: 'sha256:' + 'd'.repeat(64) })) });
+        }
         if (line.includes('/releases?')) return JSON.stringify([]);
         throw new Error(`unexpected read ${line}`);
       }
@@ -350,7 +356,7 @@ test('updates run from the base branch only', async (t) => {
 
 test('every install of the catalog can be pinned again by hand', async (t) => {
   const { io, pins } = await world(t);
-  for (const { id } of INSTALLS.filter(({ provider }) => provider !== 'antigravity')) {
+  for (const { id } of INSTALLS) {
     await main(['pin', '--id', id, '--version', '98.0.0'], io);
     assert.equal((await readPin(id, pins)).version, '98.0.0', id);
   }

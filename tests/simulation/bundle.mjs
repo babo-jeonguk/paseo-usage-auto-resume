@@ -54,5 +54,5 @@ for (const [version, alias] of paseoPackages) {
     console.error(`FAIL Paseo ${version}: ${error?.stack ?? error}`);
   }
 }
-await writeEvidence({ lane: 'bundle', paseo: Object.keys(built), details: built });
+await writeEvidence({ lane: `bundle-${process.platform}`, paseo: Object.keys(built), details: built });
 if (failures.length) throw new AggregateError(failures, `${failures.length} pinned Paseo version(s) cannot build or load the plugin`);

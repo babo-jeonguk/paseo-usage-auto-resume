@@ -6,8 +6,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { paseoPackages } from '../simulation/paseo-versions.mjs';
 import { plannedLanes } from './sdk-locks.mjs';
 
+export const macosUnassigned = (macosGate, check) =>
+  macosGate === 'success' && ['failure', 'cancelled', 'abandoned'].includes(check);
+
 export function gateProblems({ needs, expected: planned, evidence, sha, macosGate }) {
-  const macosMissing = macosGate === 'success' && needs.check.result !== 'success';
+  const macosMissing = macosUnassigned(macosGate, needs.check.result);
   const expected = planned.filter(({ platform }) => !(macosMissing && platform === 'darwin'));
   const problems = Object.entries(needs).filter(([job, { result }]) => result !== 'success' && !(macosMissing && job === 'check')).map(([job, { result }]) => `${job}: ${result}`);
   const lanes = new Set(expected.map(({ lane }) => lane));
@@ -26,7 +29,7 @@ if (import.meta.main) {
   const checks = await plannedLanes(profile);
   const expected = [
     ...checks.map(({ lane, platform, 'paseo-sdk': version }) => ({ lane, platform, paseo: [version] })),
-    { lane: 'bundle', platform: 'linux', paseo: [...paseoPackages.keys()] },
+    ...checks.filter(check => check.bundle).map(({ platform }) => ({ lane: `bundle-${platform}`, platform, paseo: [...paseoPackages.keys()] })),
   ];
   const evidence = [];
   for (const name of await readdir(folder, { recursive: true }))
