@@ -45,7 +45,7 @@ function desktopApp({ sandbox, report, appProxy }) {
   const app = {
     get page() { return page; },
     quit: false, instance, executableOf,
-    launch() {
+    launch(listen) {
       app.quit = false;
       const log = openSync(join(sandbox.root, `app-${++launches}.log`), 'w');
       const display = Object.fromEntries(['DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR'].filter((name) => process.env[name]).map((name) => [name, process.env[name]]));
@@ -56,7 +56,7 @@ function desktopApp({ sandbox, report, appProxy }) {
         child = spawn(join(appDir, isWin ? 'Paseo.exe' : 'Paseo'), ['--no-sandbox', '--remote-debugging-port=0'], {
           cwd: sandbox.root, stdio: ['ignore', log, log], detached: !isWin,
           // Without a UTF-8 locale Chromium cannot read this run's path, and the app's storage does not open.
-          env: { ...sandbox.env, ...display, ...(isWin ? {} : { LC_ALL: 'C.UTF-8' }), PASEO_HOME: sandbox.home, PASEO_LISTEN: '127.0.0.1:0', PASEO_RELAY_ENABLED: 'false', PASEO_ELECTRON_USER_DATA_DIR: userData, PASEO_ELECTRON_FLAGS: flags } });
+          env: { ...sandbox.env, ...display, ...(isWin ? {} : { LC_ALL: 'C.UTF-8' }), PASEO_HOME: sandbox.home, PASEO_LISTEN: listen, PASEO_RELAY_ENABLED: 'false', PASEO_ELECTRON_USER_DATA_DIR: userData, PASEO_ELECTRON_FLAGS: flags } });
       } finally { closeSync(log); }
       return child;
     },
@@ -104,12 +104,13 @@ async function use({ sandbox, report }, work) {
   for (const path of [daemonLog, appProxyLog]) await writeFile(path, '');
   // The app reads its PATH from a login shell, whose message of the day breaks on a home with spaces.
   if (!isWin) await writeFile(join(sandbox.env.HOME, '.hushlogin'), '');
-  host = await paseoHost({ cliDir, sandbox: { ...sandbox, files: { ...sandbox.files, daemonLog } }, clientId: 'uar-native-desktop' });
   let proxy;
   app = desktopApp({ sandbox, report, appProxy: () => proxy });
+  // The app remembers its daemon's address, and for a user that address stays the same.
+  host = await paseoHost({ cliDir, sandbox: { ...sandbox, files: { ...sandbox.files, daemonLog } }, clientId: 'uar-native-desktop',
+    launch: app.launch, ready: app.ready, reuseListen: true });
   resources = runResources({
-    launchHelper: host.launchHelper, launchDaemon: app.launch, requestStop: app.close,
-    connect: async (child) => (await Promise.all([host.connect(child), app.ready()]))[0],
+    launchHelper: host.launchHelper, launchDaemon: host.launchDaemon, connect: host.connect, requestStop: app.close,
     workerPid: async () => (await app.instance()).pid,
   });
   await resources.use(async () => {
@@ -140,9 +141,6 @@ async function scenario({ sandbox, report, check, out }) {
   const restart = async () => {
     await resources.stop();
     assert(app.quit, 'the app and its daemon end when the window closes');
-    // The app remembers its daemon's address, and for a user that address stays the same.
-    const path = join(sandbox.home, 'config.json'), config = JSON.parse(await readFile(path, 'utf8'));
-    await writeFile(path, JSON.stringify({ ...config, daemon: { ...config.daemon, listen: host.target } }, null, 2));
     await resources.start();
     await allow();
   };
