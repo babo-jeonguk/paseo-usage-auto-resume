@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { CHECKS, PLATFORMS, RELEASE_SOURCE, judge, manualTemplate } from './signoff.mjs';
 
 const candidate = 'a'.repeat(40), paseo = '0.22.4', now = Date.parse('2026-12-27T12:00:00Z');
@@ -20,6 +21,31 @@ const manual = (platform, change = {}) => {
 };
 const all = () => Object.entries(PLATFORMS).map(([platform, { automated: runs }]) => (runs ? automated : manual)(platform));
 const statusOf = (records, platform) => judge(records, wanted).platforms.find((row) => row.platform === platform);
+
+for (const [runner, platform, flag] of [
+  ['desktop', 'desktop-linux', '--app'],
+  ['android', 'android-emulator', '--apk'],
+]) {
+  test(`a failed ${runner} setup supersedes an earlier pass for the same release`, { skip: process.platform !== 'linux' }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'uar-setup-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const out = join(dir, 'out');
+    await mkdir(out);
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ version: paseo }));
+    const prior = automated(platform, { startedAt: '2020-01-01T00:00:00Z' });
+    assert.equal(statusOf([prior], platform).status, 'passed');
+    const script = fileURLToPath(new URL(runner + '.mjs', import.meta.url));
+    const env = { PATH: process.env.PATH, TMPDIR: dir, HOME: dir };
+    await assert.rejects(promisify(execFile)(process.execPath, [script, '--candidate', candidate, '--cli', dir,
+      '--claude', 'unused', flag, join(dir, 'missing'), '--out', out], { env, timeout: 30000 }), { code: 1 });
+    const files = (await readdir(out, { recursive: true })).filter((file) => file.endsWith('results.json'));
+    assert.equal(files.length, 1);
+    const latest = JSON.parse(await readFile(join(out, files[0]), 'utf8'));
+    assert.equal(latest.result, 'failed');
+    assert.match(latest.errors.join(), runner === 'desktop' ? /display/i : /missing/);
+    assert.equal(statusOf([latest, prior], platform).status, 'failed');
+  });
+}
 
 test('a release is signed off only when every platform has its own evidence', () => {
   assert.equal(judge(all(), wanted).complete, true);

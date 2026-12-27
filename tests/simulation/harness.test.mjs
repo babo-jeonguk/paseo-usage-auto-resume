@@ -115,6 +115,9 @@ test('the daemon gives each CLI what keeps a pinned install from replacing itsel
     assert.deepEqual(given(name, selfUpdate), selfUpdate, name);
   }
   assert.deepEqual(given('claude-sub', SELF_UPDATE_OFF.claude), SELF_UPDATE_OFF.claude);
+  for (const name of ['claude', 'claude-sub']) assert.equal(providers[name].env.DISABLE_AUTOUPDATER, '1', name);
+  assert.equal(providers.antigravity.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
+  assert.equal(providers.opencode.env.OPENCODE_DISABLE_AUTOUPDATE, '1');
 });
 
 test('a helper takes a free port and gives it up with the run', async () => {
