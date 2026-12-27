@@ -132,6 +132,25 @@ test('a helper takes a free port and gives it up with the run', async () => {
   assert.equal(await accepts(port), false);
 });
 
+test('the fake model answers a continue only after its send is recorded', async (t) => {
+  const jobs = join(await folder(t), 'jobs.json');
+  const record = (state) => writeFile(jobs, JSON.stringify({ version: 1, jobs: [{ state }] }));
+  const resources = runResources({ launchHelper: (script, args) => spawn(process.execPath, [fileURLToPath(new URL(`../../e2e/${script}`, import.meta.url)), ...args],
+    { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], detached: process.platform !== 'win32', windowsHide: true }) });
+  await resources.use(async () => {
+    const [{ port }] = await once(resources.helper('fake-models.mjs', ['0', '', '', jobs]), 'message');
+    const ask = () => fetch(`http://127.0.0.1:${port}/chat/completions`, { method: 'POST', body: '{}' }).then((response) => response.status);
+    assert.equal(await ask(), 200, 'without a stored reservation');
+    await record('sending');
+    let answered = false;
+    const continued = ask().then((status) => { answered = true; return status; });
+    await new Promise((done) => setTimeout(done, 500));
+    assert.equal(answered, false, 'answered during the send');
+    await record('sent');
+    assert.equal(await continued, 200);
+  });
+});
+
 test('a run past its deadline ends what it started, and starts nothing more', async () => {
   let child, late;
   const resources = runResources({ launchHelper: () => child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'],

@@ -76,7 +76,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
     const turns = join(await pluginDir(), 'server', 'stops', 'turn-observation.ts');
     if (existsSync(turns)) {
       const before = await readFile(turns, 'utf8');
-      const after = before.replace('    if (stale) return;\n', `    console.log("[usage-auto-resume] e2e-probe judged " + JSON.stringify({ agentId, kind, seen: seenRow?.state ?? null, stale, tail: !!evidence?.stale, identified: evidence?.identified, activeConflict, markerAdvanced, turnId, first: [initialAgent?.status, initialAgent?.activeTurn?.turnId, initialMarker], second: [agent?.status, agent?.activeTurn?.turnId, agent?.lastUserMessageAt] }));\n    if (stale) return;\n`);
+      const after = before.replace(/ {4}if \(stale\) return;\r?\n/, () => `    console.log("[usage-auto-resume] e2e-probe judged " + JSON.stringify({ agentId, kind, seen: seenRow?.state ?? null, stale, tail: !!evidence?.stale, identified: evidence?.identified, activeConflict, markerAdvanced, turnId, first: [initialAgent?.status, initialAgent?.activeTurn?.turnId, initialMarker], second: [agent?.status, agent?.activeTurn?.turnId, agent?.lastUserMessageAt] }));\n    if (stale) return;\n`);
       assert.notEqual(after, before, 'diagnosis patch');
       await writeFile(turns, after);
     }

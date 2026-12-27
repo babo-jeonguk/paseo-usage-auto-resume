@@ -16,6 +16,7 @@ Three things are replaced:
   - Codex gets `usage_limit_reached`.
   - Antigravity gets `RESOURCE_EXHAUSTED … Resets in 2h.`
   - OpenCode gets a 429 `FreeUsageLimitError`, which OpenCode 2.2.6 records as `provider.free-limit`. A `hang` mode answers only after `delayMs`, so a daemon restart can interrupt a running turn.
+  - No API answers while the plugin is still recording a send, because a real model's answer never ends that soon.
 - **Account and usage check.** A CLI pointed at a local API counts as API billing, so `patch-plugin.mjs` rewrites the installed copy's `index.server.ts` to read the subscription check from a control file. It also logs `event.timeline.length` on each turn end.
 - **Outbound connections.** CLI telemetry and updater traffic goes to `blackhole-proxy.mjs`, which refuses and records it.
 
