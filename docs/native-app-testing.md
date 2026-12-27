@@ -49,7 +49,7 @@ PW_ROOT=/absolute/path/node_modules xvfb-run -a -s '-screen 0 1440x900x24' \
   node tests/native-app/desktop.mjs --candidate "$CANDIDATE" --cli "$CLI" --claude "$CLAUDE" --app /absolute/path/to/Paseo
 ```
 
-Omit `xvfb-run` where there is a display. On Windows, use the Windows Node from a Windows shell. Running from WSL tests the Linux app.
+Omit `xvfb-run` where there is a display. On Windows, use the Windows Node from a Windows shell. Running from WSL tests the Linux app. Add `--expect-platform win32` to have a run started from the wrong shell fail as a Windows run instead of testing Linux.
 
 ## Android emulator
 
@@ -100,6 +100,8 @@ node tests/native-app/signoff.mjs verify --candidate "$CANDIDATE" --paseo <versi
 ```
 
 It succeeds only when every platform has passed or been signed off for this commit and Paseo version. A platform nobody could test stays `outstanding`. Report the sign-off as incomplete and name the platform. For each platform a runner covers, the run started last decides, even if it ended before the app opened. Rerun it instead of deleting a failed one. macOS, Android devices and iOS accept only a manual record. A manual record with a failed check stands for that commit.
+
+A runner records its attempt once it knows the candidate, the platform and the Paseo version in `--cli`. From then on, a missing app, display or tool is a failed run. If it stops earlier, for example on an unknown option or a results folder it cannot write to, it leaves no record and older evidence still counts. Fix the command and run it again before you verify.
 
 ## When a run fails
 

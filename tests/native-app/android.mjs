@@ -11,16 +11,20 @@ import { androidDevice } from './android-device.mjs';
 import { PACKAGE, PILL_TITLE, drawerOpen, findNode, labelled, nodeById, pillOf } from './android-ui.mjs';
 import { nativeFixture, startFixture } from './fixture.mjs';
 import { observeResumeNow } from './resume-wire.mjs';
-import { releaseArgs, releaseRun, sha256 } from './run.mjs';
+import { attemptArgs, releaseRun, sha256 } from './run.mjs';
 
-const args = releaseArgs({ apk: 'Paseo Android APK' }, { sdk: process.env.ANDROID_HOME ?? join(homedir(), 'Android', 'Sdk'),
+const { args, requireInputs } = attemptArgs({ apk: 'Paseo Android APK' }, { sdk: process.env.ANDROID_HOME ?? join(homedir(), 'Android', 'Sdk'),
   // The full image starts dozens of apps after a wiped boot, and on two cores they stall for the whole run.
   'system-image': 'system-images;android-34;google_atd;x86_64', port: '5584', 'expect-plugin-approval': 'optional' });
-assert.equal(process.platform, 'linux', 'The Android runner needs Linux with KVM');
-assert(['optional', 'required'].includes(args['expect-plugin-approval']), '--expect-plugin-approval takes optional or required');
-await access(args.apk);
 const cliDir = resolve(args.cli);
 let device, observer, resources, host;
+
+async function prepare() {
+  requireInputs();
+  assert.equal(process.platform, 'linux', 'The Android runner needs Linux with KVM');
+  assert(['optional', 'required'].includes(args['expect-plugin-approval']), '--expect-plugin-approval takes optional or required');
+  await access(args.apk);
+}
 
 async function use({ sandbox }, work) {
   device = await androidDevice({ sandbox, sdk: resolve(args.sdk), systemImage: args['system-image'], port: Number(args.port) });
@@ -148,7 +152,7 @@ async function scenario({ sandbox, report, check, out }) {
   });
 }
 
-const report = await releaseRun({ platform: 'android-emulator', args, use, scenario, screenshot: async (path) => { await device?.screenshot(path); },
+const report = await releaseRun({ platform: 'android-emulator', args, prepare, use, scenario, screenshot: async (path) => { await device?.screenshot(path); },
   clean: async () => { observer?.close(); await device?.stop(); } });
 // A scenario cut short by its deadline can still have waits open.
 process.exit(report.result === 'passed' ? 0 : 1);

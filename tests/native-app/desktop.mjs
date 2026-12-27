@@ -12,17 +12,24 @@ import { iso, waitFor } from '../../e2e/support/waits.mjs';
 import { PILL_LABEL, PILL_TITLE } from './android-ui.mjs';
 import { awaitDesktopReady, desktopScreen } from './desktop-start.mjs';
 import { nativeFixture, startFixture } from './fixture.mjs';
-import { releaseArgs, releaseRun, sha256 } from './run.mjs';
+import { attemptArgs, releaseRun, sha256 } from './run.mjs';
 
 const execute = promisify(execFile);
 const isWin = process.platform === 'win32';
-const args = releaseArgs({ app: 'extracted Paseo app directory' }, { 'expect-platform': process.platform });
-assert(['linux', 'win32'].includes(process.platform), 'The desktop runner needs Linux or Windows; sign off macOS by hand');
-assert.equal(process.platform, args['expect-platform'], 'Run this with the Node of the system under test');
-assert(isWin || process.env.DISPLAY || process.env.WAYLAND_DISPLAY, 'No display: run under xvfb-run');
-assert(process.env.PW_ROOT, 'Set PW_ROOT to the node_modules directory that holds playwright-core');
-const { chromium } = createRequire(join(resolve(process.env.PW_ROOT), '_.cjs'))('playwright-core');
-const appDir = await realpath(args.app), cliDir = resolve(args.cli);
+const { args, requireInputs } = attemptArgs({ app: 'extracted Paseo app directory' }, { 'expect-platform': process.platform });
+const platform = new Map([['linux', 'desktop-linux'], ['win32', 'desktop-windows']]).get(args['expect-platform']);
+assert(platform, 'The desktop runner covers linux and win32; sign off macOS by hand');
+const cliDir = resolve(args.cli);
+let chromium, appDir;
+
+async function prepare() {
+  requireInputs();
+  assert.equal(process.platform, args['expect-platform'], 'Run this with the Node of the system under test');
+  assert(isWin || process.env.DISPLAY || process.env.WAYLAND_DISPLAY, 'No display: run under xvfb-run');
+  assert(process.env.PW_ROOT, 'Set PW_ROOT to the node_modules directory that holds playwright-core');
+  ({ chromium } = createRequire(join(resolve(process.env.PW_ROOT), '_.cjs'))('playwright-core'));
+  appDir = await realpath(args.app);
+}
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
 
@@ -246,7 +253,7 @@ async function scenario({ sandbox, report, check, out }) {
   });
 }
 
-const report = await releaseRun({ platform: isWin ? 'desktop-windows' : 'desktop-linux', args, use, scenario,
+const report = await releaseRun({ platform, args, prepare, use, scenario,
   screenshot: async (path) => { await app?.page?.screenshot({ path, timeout: 10_000 }); } });
 // A scenario cut short by its deadline can still have waits open.
 process.exit(report.result === 'passed' ? 0 : 1);
