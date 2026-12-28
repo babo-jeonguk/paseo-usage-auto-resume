@@ -21,7 +21,7 @@ import { DEFAULT_CONTINUE_PROMPT } from '../../shared/prompt.ts';
 import { PROVIDERS } from './lanes.mjs';
 import { readOptions } from './options.mjs';
 import { paseoPackages } from './paseo-versions.mjs';
-import { concludeRun, createResult, KnownFailure } from './results.mjs';
+import { concludeRun, createResult, failureReport, KnownFailure } from './results.mjs';
 import { suiteChecks, suiteNames } from './suites.mjs';
 
 const MINUTE = 60_000;
@@ -99,6 +99,7 @@ const session = pluginSession({ resources, paseo: host.paseo, sandbox, defaultMa
 const context = { session, resources, host, provider, sha, binary, upgradeCli, home: sandbox.home, scenario: scenarios(session), state: {}, source };
 const ports = [];
 const told = new WeakSet();
+const connected = () => { try { return resources.client; } catch { return null; } };
 const timed = async (id, run) => {
   const started = performance.now(), ms = () => performance.now() - started;
   console.log(`RUN  ${id}`);
@@ -108,7 +109,7 @@ const timed = async (id, run) => {
     console.log(`PASS ${id}${seen?.note ? ` (${seen.note})` : ''}: ${seen?.evidence ?? seen}`);
   } catch (error) {
     recorder.failed(id, ms(), error);
-    console.error(`FAIL ${id}: ${error?.stack ?? error}`);
+    console.error(`FAIL ${id}: ${failureReport(error, { client: connected(), log: () => readFileSync(sandbox.files.daemonLog, 'utf8') })}`);
     told.add(error);
     throw error;
   }

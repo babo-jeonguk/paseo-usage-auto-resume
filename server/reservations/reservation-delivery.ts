@@ -107,6 +107,10 @@ export function createReservationDelivery(deps: {
   function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "auto"): Promise<AutoResult>;
   function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "manual"): Promise<ResumeNowResult>;
   async function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: Mode): Promise<AutoResult> {
+    return deliver(job, paseo, at, mode, "first");
+  }
+
+  async function deliver(job: ResumeJob, paseo: Paseo, at: Date, mode: Mode, pass: "first" | "reopened"): Promise<AutoResult> {
     const manual = mode === "manual";
     const trigger = manual ? "manual" : undefined;
     const stale = (): AutoResult => ({ result: "changed" });
@@ -207,11 +211,14 @@ export function createReservationDelivery(deps: {
       return { result: "postponed" };
     }
     // `paseo.tail` must be read before the second `paseo.agent`, so that a provider switched meanwhile is still seen,
-    // and only after usage lets the continue go: on Paseo 0.18 and earlier, reading the timeline of a closed agent
-    // loads the agent.
+    // and only after usage lets the continue go: reading the timeline of a closed agent can open its session, always on
+    // Paseo 0.18 and earlier, and later when Paseo has no saved rows for the agent.
     if (job.stoppedAt && promptRecordedAfter(await paseo.tail(job.agentId), job.stoppedAt)) {
       return cancel({ ...NEW_MESSAGE, title });
     }
+    // The checks above describe the session before that opening, so all of them must run again. Only once: an agent
+    // whose session keeps changing must not hold this attempt.
+    if (pass === "first" && agent.status === "closed" && !observation.current()) return deliver(job, paseo, at, mode, "reopened");
     // The agent and the switches must be read again: the usage check took seconds, and Paseo's send unarchives an
     // agent, clears its permission requests and can replace a running turn. The agent comes first and the Labs switch
     // last, so that a switch turned off during the reads before it is still seen.

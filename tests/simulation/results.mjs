@@ -1,5 +1,6 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { expectedChecks } from './suites.mjs';
 
 export const SCHEMA = 1;
@@ -26,6 +27,18 @@ export function failureKind(error) {
   if (/^E[A-Z]{2,15}$/.test(error?.code)) return error.code;
   // `execFile` sets `killed` on a command its own time limit ended.
   return error?.killed || String(error?.message).startsWith('Timeout:') ? 'timeout' : 'error';
+}
+
+// For the run's own output, never for its result. The daemon and its log are gone when a CI run ends.
+export function failureReport(error, { client, log }) {
+  let text;
+  // An unreadable log must not replace the failure being reported.
+  try { text = log(); } catch (cause) { text = `unreadable: ${cause?.message ?? cause}`; }
+  const lines = text.split(/\r?\n/).filter(Boolean).slice(-40)
+    // The daemon writes a line's message at its end.
+    .map((line) => line.length > 1000 ? `${line.slice(0, 700)} … ${line.slice(-300)}` : line);
+  const connection = client ? `${client.getConnectionState().status}; last error: ${client.lastError ?? 'none'}` : 'closed by the run';
+  return [inspect(error), `Connection to the daemon: ${connection}`, `Last ${lines.length} lines of the daemon log:`, ...lines].join('\n');
 }
 
 export const resultName = ({ platform, paseo, provider, suite }) => `${platform}-paseo-${paseo}-${provider}-${suite}.json`;

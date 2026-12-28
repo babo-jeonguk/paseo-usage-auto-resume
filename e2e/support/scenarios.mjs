@@ -57,7 +57,7 @@ export function scenarios(s) {
     const after = await s.afterContinue(agent.id, job.id, settleMs(S));
     const note = s.judgeContinue(S, after);
     assert.equal((await readHistory()).find((e) => e.agentId === agent.id && e.outcome === 'continued')?.trigger, 'manual');
-    return { note, evidence: `${blocked ? 'used_up and unverified blocked first; ' : 'no usage check for antigravity; '}sent exactly 1 continue; ${after.text}; history trigger=manual` };
+    return { note, evidence: `${blocked ? 'used_up and unverified blocked first; ' : S === 'antigravity' ? 'no usage check for antigravity; ' : ''}sent exactly 1 continue; ${after.text}; history trigger=manual` };
   };
 
   const tick = async (S, agent, job) => {
@@ -112,13 +112,14 @@ export function scenarios(s) {
   };
 
   const closedAgent = async (S, provider, title) => {
-    const k = await mkAgent(title, provider);
+    const k = await mkAgent(title, provider), m = await mkAgent(`${title}, Resume now`, provider);
     await hit(k, S, limitWith(S, 4 * 3600));
+    const manual = await hit(m, S, limitWith(S, 4 * 3600));
     // Stands in for Paseo 0.14's one-hour idle close, which a run cannot wait for.
     await resources.stop();
     await resources.start();
-    // On Paseo 0.18 and earlier, reading this agent's timeline would load the closed agent again, so only its status may
-    // be read.
+    // On Paseo 0.18 and earlier, reading a closed agent's timeline would load the agent again, so only its status may be
+    // read before its continue.
     const status = await agentStatus(k.id);
     assert.equal(status, 'closed', 'agent status after the restart');
     const fresh = newContinues(S);
@@ -127,7 +128,9 @@ export function scenarios(s) {
     const outcomes = (await readHistory()).filter((h) => h.agentId === k.id).map((h) => `${h.outcome}${h.reason ? '/' + h.reason : ''}`);
     assert.deepEqual(outcomes, ['continued'], 'history');
     assert.ok((await timelineText(k.id)).join('\n').includes(s.defaultMark), 'continue not in the same agent timeline');
-    return `status ${status} after the restart; 1 continue reached the model in the same agent's timeline, history continued`;
+    assert.equal(await agentStatus(m.id), 'closed', 'status of the other agent before Resume now');
+    const pressed = await resumeNow(S, m, manual, { blocked: false });
+    return `status ${status} after the restart; 1 continue reached the model in the same agent's timeline, history continued; Resume now on another closed agent: ${pressed.evidence}`;
   };
 
   const upgrade = async (host, home, limited, cliDir, agy) => {
@@ -143,14 +146,16 @@ export function scenarios(s) {
     for (const { manual, tick: ticked } of limited) {
       for (const { agent, job } of [manual, ticked]) {
         assert.equal(listed.find((j) => j.agentId === agent.id)?.id, job.id, `${agent.title} kept its reservation`);
-        // Opening a conversation, as the app does, loads the agent on the newer Paseo, which may
-        // report its model differently from the one the reservation saved.
-        await resources.client.fetchAgentTimeline(agent.id, { direction: 'tail', limit: 30 });
       }
-      const info = (await resources.client.fetchAgent(manual.agent.id))?.agent?.runtimeInfo;
-      runtime.push(`${manual.job.model ?? 'none'} -> ${info?.model ?? 'none'}${info?.thinkingOptionId ? ' + ' + info.thinkingOptionId : ''}`);
+      // Opening a conversation, as the app does, loads the agent on the newer Paseo, which may report its model differently
+      // from the one the reservation saved. The other agent must stay closed, as it is when its user presses Resume now on
+      // the Auto Resume screen without opening the conversation first.
+      await resources.client.fetchAgentTimeline(ticked.agent.id, { direction: 'tail', limit: 30 });
+      assert.equal(await agentStatus(manual.agent.id), 'closed', `${manual.agent.title} status before Resume now`);
+      const info = (await resources.client.fetchAgent(ticked.agent.id))?.agent?.runtimeInfo;
+      runtime.push(`${ticked.job.model ?? 'none'} -> ${info?.model ?? 'none'}${info?.thinkingOptionId ? ' + ' + info.thinkingOptionId : ''}`);
     }
-    return `Paseo ${from} -> ${host.version}; ${limited.length * 2} reservations listed with the same IDs; conversations opened, saved -> runtime model: ${runtime.join(', ')}`;
+    return `Paseo ${from} -> ${host.version}; ${limited.length * 2} reservations listed with the same IDs; tick conversations opened, saved -> runtime model: ${runtime.join(', ')}`;
   };
 
   return { limitReserved, limitWithoutReset, resumeNow, tick, providerOff, startupScan, closedAgent, upgrade };

@@ -65,7 +65,7 @@ const noted = (item, suite, { note: text, evidence }) => { if (text) note(item, 
 
 const checkProviderOff = (S, provider, title) => step(9, S, 'turning the provider off cancels its pending reservations (settings file edit)', () => scenario.providerOff(S, provider, title));
 const checkStartupScan = (S, provider, title) => step(11, S, 'startup scan: agent stopped at a limit while the plugin was disabled gets a reservation after enabling', () => scenario.startupScan(S, provider, title));
-const checkClosedAgent = (S, provider, title) => step(16, S, 'a reservation whose agent a daemon restart closed is continued at its due time', () => scenario.closedAgent(S, provider, title));
+const checkClosedAgent = (S, provider, title) => step(16, S, 'a reservation whose agent a daemon restart closed is continued at its due time, and by Resume now', () => scenario.closedAgent(S, provider, title));
 
 // The daemon stores one JSON record per agent; a restart reads these fields.
 const agentRecordFile = (id) => join(home, 'agents', sandbox.work.replace(/^\//, '').replace(/\//g, '-'), id + '.json');

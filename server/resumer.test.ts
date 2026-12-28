@@ -1717,6 +1717,56 @@ test("a closed agent is continued at its reset", async () => {
   assert.deepEqual((await recorded()).sort(), ["a1 continued", "m1 continued"]);
 });
 
+// Paseo 0.16 to 0.18 open a closed agent's session to read its timeline. Later versions do so when the agent has no saved
+// rows, as after an upgrade from those versions.
+async function closedUntilRead(during: (opening: number, agents: Map<string, Partial<PaseoAgent>>) => void = () => {}, usage?: FakeOptions["usage"]) {
+  let openings = 0;
+  const world: Awaited<ReturnType<typeof setup>> = await setup({ a1: { provider: "codex" } }, {
+    usage,
+    duringTimelineRead: async () => {
+      if (world.agents.get("a1")?.status !== "closed") return;
+      openings += 1;
+      await world.resumer.rememberSession({ agentId: "a1", provider: "codex", purpose: "interactive", env: {}, reason: "resume" });
+      world.agents.set("a1", { provider: "codex" });
+      during(openings, world.agents);
+    },
+  });
+  await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), world.api);
+  world.agents.set("a1", { provider: "codex", status: "closed" });
+  clock = new Date("2026-10-06T06:02:00.000Z");
+  const press = async () => world.resumer.resumeNow(world.api, "a1", await pinOf(store, "a1", CODEX_DUE));
+  return { ...world, press, openings: () => openings };
+}
+
+for (const mode of ["auto", "manual"] as const) {
+  test(`a closed agent that reading its timeline opens is continued by the same attempt (${mode})`, async () => {
+    const { sent, resumer, press, openings } = await closedUntilRead();
+    if (mode === "auto") await resumer.tick();
+    else assert.deepEqual(await press(), { result: "sent" });
+    assert.equal(openings(), 1);
+    assert.deepEqual(sent, [{ agentId: "a1", text: DEFAULT_CONTINUE_PROMPT }]);
+    assert.deepEqual(await recorded(), [mode === "auto" ? "a1 continued" : "a1 continued (manual)"]);
+  });
+}
+
+test("a closed agent opened by the timeline read is checked again before its continue", async () => {
+  const windows = [{ id: "five_hour", label: "5-hour", usedPct: 0, resetsAt: "2026-10-06T07:30:00.000Z" }];
+  const { sent, press } = await closedUntilRead(() => { windows[0]!.usedPct = 100; }, [{
+    providerId: "codex", displayName: `Codex (${CODEX_EMAIL})`, windows,
+  }]);
+  assert.equal((await press()).result, "used_up");
+  assert.deepEqual(sent, []);
+  assert.equal((await store.list())[0]?.state, "pending");
+});
+
+test("an agent whose session keeps being replaced gets no continue and keeps its reservation", async () => {
+  const { sent, press, openings } = await closedUntilRead((_opening, agents) => { agents.set("a1", { provider: "codex", status: "closed" }); });
+  assert.deepEqual(await press(), { result: "changed" });
+  assert.equal(openings(), 2);
+  assert.deepEqual(sent, []);
+  assert.equal((await store.list())[0]?.state, "pending");
+});
+
 test("context-limit and ordinary errors are not scheduled", async () => {
   const { api, resumer } = await setup({ a1: { provider: "codex" }, m1: { provider: "claude" } });
   await resumer.onTurnEnded(
