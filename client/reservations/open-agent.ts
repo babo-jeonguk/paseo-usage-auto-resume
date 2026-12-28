@@ -1,4 +1,4 @@
-/** The oldest supported SDK types do not list `focusHost` and `supportsFocusHost`. */
+/** COMPAT(focusHost): added in v0.17.0, remove once floor >= v0.17.0. Older SDK types do not list these fields. */
 interface AgentNavigation {
   readonly supportsFocusHost?: boolean;
   openAgent(input: { agentId: string; focusHost?: boolean }): void;
@@ -6,7 +6,7 @@ interface AgentNavigation {
 
 export function agentOpener(navigation: AgentNavigation | undefined): ((agentId: string) => void) | undefined {
   if (!navigation) return undefined;
-  // Delete this line once Paseo 0.18 is the oldest supported version.
+  // COMPAT(focusHost): added in v0.17.0, remove once floor >= v0.17.0.
   if (!navigation.supportsFocusHost) return (agentId) => navigation.openAgent({ agentId });
   return (agentId) => navigation.openAgent({ agentId, focusHost: true });
 }

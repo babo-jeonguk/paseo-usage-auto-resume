@@ -2774,6 +2774,7 @@ test("startup scan reads an idle agent's closing message only where a limited tu
   assert.deepEqual([...new Set(timelineReads.map((read) => read.agentId))].sort(), ["antigravity", "antigravity-fast", "claude", "claude-sub"]);
 });
 
+// COMPAT(antigravityModelSuffix): added in v0.17.0, remove once floor >= v0.17.0 and no reservation saved on 0.16 remains.
 test("an Antigravity reservation made before Paseo 0.17 split its model still continues, unless the model changed", async () => {
   const split = { model: "gemini-4-carbon-high", runtimeInfo: { provider: "antigravity", sessionId: "s1", model: "gemini-4-carbon", thinkingOptionId: "high" } } as Partial<PaseoAgent>;
   for (const [name, latest, expected] of [

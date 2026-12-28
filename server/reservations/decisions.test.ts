@@ -85,6 +85,12 @@ test("due-time checks 3 to 8 run in the table's order", () => {
   assert.equal(gate(job(), agent()), null);
 });
 
+test("an Antigravity model saved without a thinking suffix matches the running model", () => {
+  const running = agent({ provider: "antigravity", runtimeInfo: { provider: "antigravity", sessionId: "s", model: "gemini-4-carbon", thinkingOptionId: "high" } } as Partial<PaseoAgent>);
+  assert.equal(agentGate(job({ provider: "antigravity", model: "gemini-4-carbon" }), running, "auto", "antigravity"), null);
+});
+
+// COMPAT(antigravityModelSuffix): added in v0.17.0, remove once floor >= v0.17.0 and no reservation saved on 0.16 remains.
 test("an Antigravity model saved with a thinking suffix is the same model Paseo 0.17 reports split", () => {
   // Paseo 0.16 saved `gemini-4-carbon-high`; 0.17 reopens the same conversation as model + thinking.
   const legacy = job({ provider: "antigravity", model: "gemini-4-carbon-high" });
@@ -103,7 +109,6 @@ test("an Antigravity model saved with a thinking suffix is the same model Paseo 
   assert.equal(agy(legacy, runtime("gemini-4-carbon", null)), "model_changed", "no thinking option");
   assert.equal(agy(legacy, runtime("gemini-4-carbon")), "model_changed", "thinking option absent");
   assert.equal(agy(job({ provider: "antigravity", model: "gemini-4-carbon-max" }), runtime("gemini-4-carbon", "max")), "model_changed", "not a suffix Paseo converts");
-  assert.equal(agy(job({ provider: "antigravity", model: "gemini-4-carbon" }), runtime("gemini-4-carbon", "high")), null, "a reservation saved on 0.17");
   const configuredOnly = agent({ provider: "antigravity", model: "gemini-4-carbon", runtimeInfo: { provider: "antigravity", sessionId: "s", model: null, thinkingOptionId: "high" } } as Partial<PaseoAgent>);
   assert.equal(agy(legacy, configuredOnly), "model_changed", "the runtime must report the model itself");
   for (const source of ["codex", "claude", "opencode"] as const) {

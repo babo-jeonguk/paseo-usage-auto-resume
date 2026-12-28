@@ -62,6 +62,7 @@ export function turnAction(row: ResumeJob | null, agent: PaseoAgent | null, even
 }
 
 /**
+ * COMPAT(antigravityModelSuffix): added in v0.17.0, remove once floor >= v0.17.0 and no reservation saved on 0.16 remains.
  * Paseo 0.16 saved an Antigravity model as `<model>-<thinking level>`. Paseo 0.17 reports the model and one of these
  * thinking levels apart.
  */
@@ -69,6 +70,7 @@ const ANTIGRAVITY_THINKING_SUFFIXES = new Set(["xhigh", "high", "medium", "low",
 
 function runsModel(agent: PaseoAgent, model: string, source: UsageSource): boolean {
   if (subscriptionModel(agent) === model) return true;
+  // COMPAT(antigravityModelSuffix): remove the rest of this function with the suffixes, but keep the comparison above.
   if (source !== "antigravity") return false;
   // Model and thinking level must both come from `runtimeInfo`: a configured model joined with the running thinking
   // level could match the reservation although the agent runs another model.

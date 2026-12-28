@@ -13,6 +13,7 @@ test("opening a conversation asks a capable host to focus the destination", () =
   assert.deepEqual(calls, [{ agentId: "scheduled", focusHost: true }]);
 });
 
+// COMPAT(focusHost): added in v0.17.0, remove once floor >= v0.17.0.
 test("older hosts receive only the agent ID", () => {
   for (const capability of [{}, { supportsFocusHost: false }]) {
     const calls: unknown[] = [];

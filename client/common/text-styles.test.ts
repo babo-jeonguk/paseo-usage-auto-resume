@@ -18,6 +18,7 @@ test("interface text and prose editors follow their own Paseo sizes", () => {
   assert.deepEqual(unsizedText(large), bodyText(large));
 });
 
+// COMPAT(themeFontSize): added in v0.21.0, remove once floor >= v0.21.0.
 test("without theme sizes each surface keeps its original text metrics", () => {
   const theme = { colors } as Theme;
   assert.deepEqual(unsizedText(theme), { color: "black" });

@@ -36,6 +36,7 @@ export async function uiPhase(run) {
       page.getByRole('button', { name: `Open ${title}`, exact: true }).click(),
     ]);
     const { supported, input } = JSON.parse(message.text().slice(prefix.length));
+    // COMPAT(focusHost): added in v0.17.0, remove `supported` and the request without `focusHost` once floor >= v0.17.0.
     assert.deepEqual(input, supported ? { agentId, focusHost: true } : { agentId });
     const tab = page.getByTestId('workspace-tab-agent_' + agentId);
     await expect(tab).toBeVisible({ timeout: 45000 });
