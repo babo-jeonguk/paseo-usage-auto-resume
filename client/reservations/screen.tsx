@@ -225,7 +225,6 @@ function JobRow(props: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={job.note ? `Edit extra instructions for ${title}` : `Add extra instructions for ${title}`}
-      accessibilityState={{ disabled: noteLocked }}
       disabled={noteLocked}
       hitSlop={4}
       onPress={() => dispatch(openEditor("note", job))}
@@ -256,7 +255,6 @@ function JobRow(props: {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={`Change time for ${title}, now ${clockLabel(job.dueAt)}`}
-                accessibilityState={{ disabled: timeLocked }}
                 disabled={timeLocked}
                 hitSlop={8}
                 onPress={() => dispatch(openEditor("time", job))}
@@ -303,7 +301,6 @@ function JobRow(props: {
               accessibilityRole="button"
               accessibilityLabel={`${bump.spoken} for ${title}`}
               accessibilityHint={bump.problem ?? undefined}
-              accessibilityState={{ disabled: bumpUnavailable }}
               disabled={bumpUnavailable}
               hitSlop={6}
               onPress={() => props.onReschedule(job, bump.dueAt)}
@@ -316,7 +313,6 @@ function JobRow(props: {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={`Open ${title}`}
-                accessibilityState={{ disabled: busy }}
                 disabled={busy}
                 hitSlop={4}
                 onPress={() => onOpen(job.agentId)}
@@ -376,7 +372,7 @@ function HistorySection(props: {
     <View style={styles.section}>
       <Pressable
         accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
+        aria-expanded={open}
         accessibilityLabel={`Recent activity in the last 24 hours: ${summary}`}
         onPress={() => setOpen(!open)}
         style={({ pressed }) => [styles.historyHeader, pressed ? styles.pressed : null]}
@@ -425,7 +421,6 @@ function HistorySection(props: {
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={entry.archived ? `Open ${title} (archived)` : `Open ${title}`}
-                      accessibilityState={{ disabled: entry.archived }}
                       disabled={entry.archived}
                       hitSlop={4}
                       onPress={() => onOpen(entry.agentId)}
@@ -600,7 +595,7 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
           <Icon name="TriangleAlert" size={16} color={theme.colors.statusDanger} />
           <Text accessibilityRole="alert" style={styles.staleText}>Couldn’t refresh schedules. This list may be out of date.</Text>
           <Pressable
-            accessibilityRole="button" accessibilityState={{ disabled: query.isFetching }} disabled={query.isFetching}
+            accessibilityRole="button" disabled={query.isFetching}
             onPress={refresh} style={[styles.retry, query.isFetching ? styles.disabled : null]}
           >
             <Text style={styles.retryText}>Try again</Text>

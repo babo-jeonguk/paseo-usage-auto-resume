@@ -184,6 +184,8 @@ Older jobs with no `kind` remain limit reservations, as does a row whose `kind` 
 
 ## Reservation and provider controls
 
+Screen readers can tell whether **Recent activity**, gateway controls with expandable content and the overload explanation are open, which day is checked in the time editor and whether the reservation switch is on. The **Save** buttons for extra instructions and the continue prompt expose when a save is in progress separately from whether they can be pressed.
+
 ### Time and switches
 
 New reservations start enabled. Turning one off keeps it visible and reversible until the [delivery checks](#checks-before-sending) settle it.

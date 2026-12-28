@@ -73,6 +73,16 @@ export async function uiPhase(run) {
     }, 'control reachable by scrolling the popover', 10000, 200);
     await page.mouse.click(at.x, at.y);
   };
+  // Each state is read as its exact value, because an attribute the page lacks would otherwise pass for "off".
+  const chooseDay = async (editor, day) => {
+    const radio = (name) => editor.getByRole('radiogroup').getByRole('radio', { name, exact: true });
+    const other = day === 'Today' ? 'Tomorrow' : 'Today';
+    for (const [chosen, left] of [[other, day], [day, other]]) {
+      await radio(chosen).click();
+      await expect(radio(chosen)).toHaveAttribute('aria-checked', 'true');
+      await expect(radio(left)).toHaveAttribute('aria-checked', 'false');
+    }
+  };
   // Paseo 0.16.0 opens the installed plugin's row as a detail page that renders its settings; there
   // is no Settings button in the row. An "Updates" row with the same name can sit above the
   // installed one, so take the last match.
@@ -126,7 +136,7 @@ export async function uiPhase(run) {
       await panel.getByRole('button', { name: 'Change time', exact: true }).click();
       const box = panel.getByRole('textbox', { name: /^New time for / });
       await box.fill(hhmm(target));
-      await panel.getByRole('radio', { name: crosses ? 'Tomorrow' : 'Today' }).click();
+      await chooseDay(panel, crosses ? 'Tomorrow' : 'Today');
       await panel.getByRole('button', { name: 'Save time', exact: true }).click();
       await waitFor(async () => { const d = Date.parse((await jobOf(u1.id)).dueAt); return Math.abs(d - target) < 60000; }, 'Change time applied', 20000, 300);
       await shot('ui-2-after-change');
@@ -170,6 +180,22 @@ export async function uiPhase(run) {
       return `opened on ${hhmm(due)} (${iso(due)}) with Save on and no error; Cancel and unchanged Save kept it off at that time; ${hhmm(due - 60000)} refused, earliest ${hhmm(first)} saved and turned on`;
     });
 
+    await guarded(5, 'the settings screen tells the page whether the overload explanation is open', async () => {
+      await openSettings();
+      const about = page.getByRole('button', { name: 'About Retry after a provider overload', exact: true });
+      const explanation = page.getByText(/If a turn fails because the provider is busy/);
+      await page.mouse.move(0, 0);
+      await expect(about).toHaveAttribute('aria-expanded', 'false');
+      await about.hover();
+      await expect(explanation).toBeVisible({ timeout: 15000 });
+      await expect(about).toHaveAttribute('aria-expanded', 'true');
+      await shot('ui-3-labs-info');
+      await page.mouse.move(0, 0);
+      await expect(explanation).toBeHidden();
+      await expect(about).toHaveAttribute('aria-expanded', 'false');
+      return 'closed, open while hovered, closed again';
+    });
+
     const u2 = await mkAgent('UI note and prompt');
     await guarded(5, 'extra instructions (composer) + custom continue prompt (settings) are sent together; note deleted', async () => {
       const j2 = await hit(u2, 'claude');
@@ -189,10 +215,6 @@ export async function uiPhase(run) {
       await openSettings();
       await shot('ui-3-settings');
       await writeFile(join(out, 'ui-3-plugin-row.txt'), pluginRowSnapshot).catch(() => {});
-      await page.getByRole('button', { name: 'About Retry after a provider overload', exact: true }).hover();
-      await expect(page.getByText(/If a turn fails because the provider is busy/)).toBeVisible({ timeout: 15000 });
-      await shot('ui-3-labs-info');
-      await page.mouse.move(0, 0);
       const prompt = page.getByRole('textbox', { name: 'Continue prompt' });
       await prompt.fill(CUSTOM);
       await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -440,7 +462,7 @@ export async function uiPhase(run) {
       const crosses = new Date(target).getDate() !== new Date().getDate();
       await page.getByRole('button', { name: new RegExp(`^Change time for ${T1}, now `) }).click();
       await page.getByRole('textbox', { name: `New time for ${T1}`, exact: true }).fill(hhmm(target));
-      await page.getByRole('radio', { name: crosses ? 'Tomorrow' : 'Today', exact: true }).click();
+      await chooseDay(page, crosses ? 'Tomorrow' : 'Today');
       await page.getByRole('button', { name: 'Save time', exact: true }).click();
       await waitFor(async () => Math.abs(Date.parse((await jobOf(r1.id)).dueAt) - target) < 60000, 'Change time applied', 20000, 300);
       await page.getByRole('button', { name: `Add extra instructions for ${T1}`, exact: true }).click();
@@ -508,8 +530,11 @@ export async function uiPhase(run) {
 
     await guarded(15, 'screen row switch off: skipped at its due time, extra instructions dropped, nothing sent', async () => {
       await openScreen();
-      await page.getByRole('switch', { name: new RegExp(`^Continue ${T1} automatically at `) }).click();
+      const toggle = page.getByRole('switch', { name: new RegExp(`^Continue ${T1} automatically at `) });
+      await expect(toggle).toHaveAttribute('aria-checked', 'true');
+      await toggle.click();
       await waitFor(async () => (await jobOf(r1.id))?.enabled === false, 'switched off', 20000, 300);
+      await expect(toggle).toHaveAttribute('aria-checked', 'false');
       // The header detail; Recent activity's summary also ends in "· 1 skipped".
       await expect(page.getByText(/^(Next (check )?at \d\d:\d\d|Next check \d\d:\d\d · Next at \d\d:\d\d|Next at \d\d:\d\d · Next check \d\d:\d\d|Next check and resume at \d\d:\d\d) · 1 skipped$/)).toBeVisible({ timeout: 15000 });
       const fresh = newContinues('claude');
@@ -551,8 +576,10 @@ export async function uiPhase(run) {
       await expect(header).toBeVisible({ timeout: 60000 });
       const summary = await header.innerText();
       await expect(page.getByRole('button', { name: `Open ${T1}`, exact: true })).toHaveCount(0);
+      await expect(header).toHaveAttribute('aria-expanded', 'false');
       await header.click();
       await expect(page.getByText('Claude Sub', { exact: true }).first()).toBeVisible({ timeout: 15000 });
+      await expect(header).toHaveAttribute('aria-expanded', 'true');
       const seen = [];
       for (const text of ['Continued · Resume now', 'Continued', 'Skipped · turned off', 'Canceled · provider turned off', 'Canceled · a newer message']) {
         const found = await page.getByText(text, { exact: true }).first().isVisible().catch(() => false);

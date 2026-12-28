@@ -41,7 +41,7 @@ export function NoteEditor(props: {
   const left = charactersLeft(text.length, NOTE_MAX_CHARS);
   const button = (label: string, onPress: () => void, unavailable: boolean) => (
     <Pressable
-      accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: unavailable }}
+      accessibilityRole="button" accessibilityLabel={label}
       disabled={unavailable} onPress={onPress} style={({ pressed }) => outlined(colors, pressed, unavailable)}
     >
       <Text style={bodyText(theme)}>{label}</Text>
@@ -79,7 +79,7 @@ export function NoteEditor(props: {
         <View style={{ flex: 1 }} />
         {button("Cancel", () => dispatch({ type: "cancel" }), busy)}
         <Pressable
-          accessibilityRole="button" accessibilityLabel="Save extra instructions" accessibilityState={{ disabled: blocked || unchanged, busy }}
+          accessibilityRole="button" accessibilityLabel="Save extra instructions" aria-busy={busy}
           disabled={blocked || unchanged} onPress={() => submit(text)}
           style={({ pressed }) => filled(colors, pressed, blocked || unchanged)}
         >

@@ -71,7 +71,7 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
   const preview = job?.note ? notePreview(job.note, 200) : undefined;
   const button = (label: string, onPress: () => void, icon: string, unavailable = disabled) => (
     <Pressable
-      accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: unavailable }}
+      accessibilityRole="button" accessibilityLabel={label}
       disabled={unavailable} onPress={onPress} style={({ pressed }) => outlined(colors, pressed, unavailable)}
     >
       <Icon name={icon} size={16} color={colors.foreground} /><Text style={{ ...text, flexShrink: 1 }}>{label}</Text>
@@ -107,7 +107,7 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
               <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                 <Text style={clockText(theme)}>{clockLabel(job.dueAt)}</Text>
                 <Pressable
-                  accessibilityRole="button" accessibilityLabel="Change time" accessibilityState={{ disabled: changeLocked }}
+                  accessibilityRole="button" accessibilityLabel="Change time"
                   disabled={changeLocked} hitSlop={6} onPress={() => dispatch(openEditor("time", job))}
                   style={({ pressed }) => ({ ...pressFeedback(colors, pressed, changeLocked), width: 32, height: 32, borderRadius: 6, alignItems: "center", justifyContent: "center" })}
                 >
@@ -128,7 +128,7 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
                   return (
                     <Pressable
                       key={choice.label} accessibilityRole="button" accessibilityLabel={choice.spoken}
-                      accessibilityHint={choice.problem ?? undefined} accessibilityState={{ disabled: unavailable }}
+                      accessibilityHint={choice.problem ?? undefined}
                       disabled={unavailable} hitSlop={{ top: 8, bottom: 8 }}
                       onPress={() => action.mutate({ kind: "move", job, dueAt: choice.dueAt })}
                       style={({ pressed }) => ({ ...outlined(colors, pressed, unavailable), paddingVertical: 4, paddingHorizontal: 10, borderRadius: 999 })}
@@ -151,7 +151,7 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
           ) : preview ? (
             <Pressable
               accessibilityRole="button" accessibilityLabel="Edit extra instructions" accessibilityHint={preview}
-              accessibilityState={{ disabled: noteLocked }} disabled={noteLocked} onPress={() => dispatch(openEditor("note", job))}
+              disabled={noteLocked} onPress={() => dispatch(openEditor("note", job))}
               style={({ pressed }) => ({ ...pressFeedback(colors, pressed, noteLocked), flexDirection: "row", alignItems: "flex-start", gap: 8, padding: 10, borderRadius: 6, borderWidth: 1, borderColor: colors.border })}
             >
               <Icon name="NotebookPen" size={16} color={colors.foregroundMuted} />
@@ -201,7 +201,7 @@ function ResumeNow({ theme, disabled, pending, onSend }: {
   const shared = { flexGrow: 1, flexShrink: 1, flexBasis: text.fontSize * 8 };
   const primary = (label: string, onPress: () => void, icon?: string) => (
     <Pressable
-      accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
+      accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress}
       style={({ pressed }) => ({ ...filled(colors, pressed, disabled), ...(confirming ? shared : null) })}
     >
       {icon ? <Icon name={icon} size={16} color={colors.accentForeground} /> : null}

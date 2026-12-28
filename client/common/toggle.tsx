@@ -55,10 +55,9 @@ export function Toggle(props: {
       onPress={() => {
         if (!disabled) props.onValueChange(!value);
       }}
-      disabled={disabled}
+      disabled={!!disabled}
       hitSlop={12}
       accessibilityRole="switch"
-      accessibilityState={{ checked: value, disabled: !!disabled }}
       aria-checked={value}
       accessibilityLabel={props.accessibilityLabel}
       style={{ opacity: disabled ? 0.5 : 1, minHeight: 28, justifyContent: "center" }}
