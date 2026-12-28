@@ -547,7 +547,9 @@ try {
     return labels.join(' ; ');
   });
 
+  let errorsBeforeRollback = Infinity;
   await step(13, 'claude', `roll back to ${OLD_REF}: loads and reads the newer data`, async () => {
+    errorsBeforeRollback = (await pluginErrors()).bad.length;
     await sleep(5000);
     const histBefore = await readFile(historyFile, 'utf8');
     const upd = await paseo('plugin', 'update', PLUGIN, '--ref', OLD_REF, '--yes');
@@ -567,7 +569,9 @@ try {
   });
 
   await step(14, 'log', 'daemon log has no plugin errors apart from intended ones', async () => {
-    const { lines, bad } = await pluginErrors();
+    const { lines, bad: logged } = await pluginErrors();
+    // A version from before skipped stops were kept drops their rows from `jobs.json` and says so.
+    const bad = logged.filter((line, i) => i < errorsBeforeRollback || !line.includes('skipped job rows this version does not recognize'));
     const all = (await readFile(daemonLog, 'utf8')).split(/\r?\n/).filter((l) => /"level":(50|60)/.test(l)).map((l) => { try { const j = JSON.parse(l); return `${j.module ?? ''}: ${String(j.msg ?? '').slice(0, 160)}`; } catch { return l.slice(0, 160); } });
     results.push({ item: 14, suite: 'log-detail', ok: null, name: 'plugin log lines / level>=50 lines', ev: JSON.stringify({ pluginLines: lines.length, bad, level50: all.slice(0, 20) }) });
     assert.equal(bad.length, 0, 'plugin error lines: ' + bad.join(' || '));
