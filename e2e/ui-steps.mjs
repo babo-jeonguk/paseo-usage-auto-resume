@@ -242,23 +242,52 @@ export async function uiPhase(run) {
     });
 
     const u4 = await mkAgent('UI provider off', 'claude-sub');
-    await guarded(9, 'Auto Resume names the Claude Sub row by its Paseo name, at phone width too', async () => {
+    await guarded(9, 'Auto Resume names the Claude Sub row by its Paseo name, and keeps the row and open Recent activity at phone width and back', async () => {
       await hit(u4, 'claude');
+      // A due time this far ahead keeps the row under the same day even when midnight passes during the step.
+      const due = Date.now() + 4 * 24 * 3600000;
+      await editJob(u4.id, { resetAt: iso(due - 120000), dueAt: iso(due) });
       await openScreen();
-      const row = page.getByRole('switch', { name: /^Continue UI provider off automatically at / });
+      const reservation = page.getByTestId('resume-reservation-' + u4.id);
+      const row = reservation.getByRole('switch', { name: /^Continue UI provider off automatically at / });
+      const provider = reservation.getByText('Claude Sub', { exact: true });
+      // Only the wide layout has this button, so it shows which layout is on screen.
+      const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
+      // Its reservation is gone, so only open Recent activity shows this button.
+      const activity = page.getByRole('button', { name: 'Open UI resume now', exact: true });
+      await expect(refresh).toBeVisible();
       await expect(row).toBeVisible({ timeout: 30000 });
-      await expect(page.getByText('Claude Sub', { exact: true }).first()).toBeVisible();
+      await expect(provider).toBeVisible();
       assert.equal(await page.getByText('claude-sub', { exact: true }).count(), 0);
-      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(activity).toHaveCount(0);
+      await page.getByRole('button', { name: /^Recent activity in the last 24 hours/ }).click();
+      await expect(activity).toBeVisible();
+      const before = await row.elementHandle();
       try {
-        await row.scrollIntoViewIfNeeded();
-        await expect(row).toBeInViewport({ ratio: 1, timeout: 15000 });
-        await expect(page.getByText('Claude Sub', { exact: true }).first()).toBeVisible();
-        await shot('ui-5-provider-label-phone');
+        try {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await expect(refresh).toHaveCount(0);
+          await expect(row).toBeVisible();
+          await expect(activity).toBeVisible();
+          await row.evaluate((el, wide) => {
+            if (el !== wide) throw new Error('Narrowing the list replaced the reservation switch');
+            el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+          }, before);
+          await expect(row).toBeInViewport({ ratio: 1, timeout: 15000 });
+          await expect(provider).toBeVisible();
+          await expect(reservation.getByText('claude-sub', { exact: true })).toHaveCount(0);
+          await shot('ui-5-provider-label-phone');
+        } finally {
+          await page.setViewportSize({ width: 1440, height: 960 });
+        }
+        await expect(refresh).toBeVisible();
+        await expect(activity).toBeVisible();
+        assert.ok(await row.evaluate((el, wide) => el === wide, before), 'widening kept the same switch');
+        await shot('ui-5-provider-label-wide');
       } finally {
-        await page.setViewportSize({ width: 1440, height: 960 });
+        await before.dispose();
       }
-      return 'row chip "Claude Sub", no raw ID; switch fully on screen at 390px';
+      return 'row chip "Claude Sub", no raw ID; switch fully on screen at 390px; the same switch and open Recent activity at 390px and back at 1440px';
     });
     await guarded(9, 'Settings switch turns Claude Sub off: its pending reservation is canceled at once', async () => {
       if (!(await jobOf(u4.id))) await hit(u4, 'claude');

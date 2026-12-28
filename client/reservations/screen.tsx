@@ -236,7 +236,7 @@ function JobRow(props: {
   );
 
   return (
-    <View style={[styles.row, props.divided ? styles.rowDivider : null]}>
+    <View testID={`resume-reservation-${job.agentId}`} style={[styles.row, props.divided ? styles.rowDivider : null]}>
       {editing === "time" && session?.time ? (
         <TimeEditor
           job={job}
