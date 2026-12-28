@@ -16,6 +16,8 @@ Identify the subject of a change, the state it assumes and the point where it ta
 
 For external effects, trace interruption and replay on both sides of the call. Require a defined outcome when success is unknown. Flag recovery that can repeat an effect or discard newer work.
 
+A change in layout alone should preserve the user's place and ongoing interaction with content that remains available.
+
 ## Evidence and authority
 
 Trace permission to act back to the evidence for this agent, session and route. Keep absence, failed verification and confirmed rejection distinct wherever they require different outcomes. Flag fallbacks that broaden authority or expose data beyond the purpose for which it was obtained. Include failure reports and persistent state in that review.
