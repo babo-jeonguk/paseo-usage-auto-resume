@@ -13,6 +13,7 @@ export const SELF_UPDATE_OFF = {
 const withCmd = (bin) => bin ? { command: [bin] } : {};
 // Paseo 0.17 runs Antigravity as an ACP server and requires the subcommand in a command override.
 export const agyCmd = (bin, paseoVersion) => {
+  // COMPAT(antigravityAcp): added in v0.17.0, remove the version check and the command without `acp` once floor >= v0.17.0.
   const [major, minor] = paseoVersion.split('.').map(Number);
   return !bin ? {} : major > 0 || minor >= 17 ? { command: [bin, 'acp', '--disable-telemetry'] } : { command: [bin] };
 };

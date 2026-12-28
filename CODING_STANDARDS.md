@@ -20,6 +20,18 @@ For external effects, trace interruption and replay on both sides of the call. R
 
 Trace permission to act back to the evidence for this agent, session and route. Keep absence, failed verification and confirmed rejection distinct wherever they require different outcomes. Flag fallbacks that broaden authority or expose data beyond the purpose for which it was obtained. Include failure reports and persistent state in that review.
 
+## Paseo compatibility
+
+The app and the daemon update separately, so one side's version does not tell what the other supports. Branch on whether the running side supplies the feature, such as `theme.fontSize` or `navigation.supportsFocusHost`, rather than on a version number. If the feature itself cannot be detected, another that first shipped in the same release can stand in for it. Say so at the check. Only the E2E harness, which chooses its Paseo, may compare versions. Keep the checks for a feature in one module.
+
+Tag every shim for an older Paseo at the site that must be deleted. Name the first Paseo version that has the feature, any other condition for removal, such as saved data, and what to keep if only part of the site goes:
+
+```ts
+// COMPAT(focusHost): added in v0.17.0, remove once floor >= v0.17.0.
+```
+
+The floor is the minimum Paseo version in [paseo-plugin.json](paseo-plugin.json). When raising it, run `git grep "COMPAT("` and remove the shims it no longer needs. Flag compatibility hidden in an untagged fallback, including `??`.
+
 ## Tests
 
 A test should fail when the promised outcome breaks and survive a change in how it is achieved. Flag assertions that can pass on pre-existing state, depend on incidental scheduling or derive the expected result from the decision under test. Ground assumptions about external systems in independently observed behavior.

@@ -44,6 +44,7 @@ const observed = (store: ReturnType<typeof createJobStore>): ReturnType<typeof c
 }
 
 // Observe the request at the host boundary. A successful navigation alone cannot tell us whether filters were reset.
+// COMPAT(focusHost): added in v0.17.0, remove `supported` once floor >= v0.17.0.
 export function patchNavigation(source) {
   const registration = 'Component: AutoResumeScreen';
   if (!source.includes(registration)) throw new Error('Auto Resume screen registration not found');

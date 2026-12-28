@@ -12,11 +12,11 @@ interface FontSizes {
   readonly "2xl": number;
   readonly "3xl": number;
 }
-/** The SDK types before 0.21 do not list `fontSize`. */
+/** COMPAT(themeFontSize): added in v0.21.0, remove once floor >= v0.21.0. Older SDK types do not list `fontSize`. */
 type SizedTheme = Theme & { readonly fontSize?: FontSizes };
 
 /**
- * Paseo before 0.21 supplies no text sizes. Once 0.21 is the oldest supported version, delete these tables and replace
+ * COMPAT(themeFontSize): added in v0.21.0, remove once floor >= v0.21.0. Delete these tables and replace
  * `fontSizes(...)` with `theme.fontSize` and `unsizedText` with `bodyText`.
  */
 const LEGACY_SIZES: FontSizes = { sm: 13, base: 14, content: 14, lg: 16, xl: 18, "2xl": 22, "3xl": 28 };
