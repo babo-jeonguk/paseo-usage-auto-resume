@@ -2447,6 +2447,83 @@ test("a job turned off is skipped at its time and leaves the list", async () => 
   assert.equal(row?.workspaceId, "background-workspace");
 });
 
+const OUT_OF_CREDITS = "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.";
+
+/** A Codex agent stopped without a known reset time, whose reservation is turned off and skipped when it is due. */
+async function skippedStop(duringSkip?: () => void) {
+  const prompted = "2026-10-06T02:58:00.000Z";
+  const stopped = {
+    provider: "codex", status: "error" as const, lastError: OUT_OF_CREDITS, lastUserMessageAt: prompted, updatedAt: START.toISOString(), workspaceId: "w1",
+  };
+  let skipping = false;
+  const world = await setup({ a1: { provider: "codex", lastUserMessageAt: prompted } }, {
+    duringWorkspaceRead: async () => { if (skipping) duringSkip?.(); },
+  });
+  world.agents.set("a1", stopped);
+  await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(OUT_OF_CREDITS)), world.api);
+  assert.equal(await world.resumer.setEnabled("a1", await pinOf(store, "a1"), false), true);
+  advance(15 * MINUTE);
+  skipping = true;
+  await world.resumer.tick();
+  skipping = false;
+  assert.deepEqual(await recorded(), ["a1 skipped"]);
+  const asked: string[] = [];
+  const restart = async () => {
+    const resumer = createResumer({
+      store: createJobStore(join(dir, "jobs.json")), history, now: () => clock,
+      readSubscription: async (request) => { asked.push(request.agent.id); return world.readSubscription(request); },
+    });
+    await resumer.attach(world.api);
+    return resumer;
+  };
+  return { ...world, stopped, asked, restart };
+}
+
+test("a stop skipped while its reservation was off is not reserved again by a restart or a rescan", async () => {
+  const { api, agents, sent, stopped, asked, restart } = await skippedStop();
+  advance(20 * MINUTE);
+  agents.set("a1", { ...stopped, status: "closed", updatedAt: clock.toISOString() });
+  agents.set("missed", { ...stopped, updatedAt: clock.toISOString() });
+
+  await restart();
+  const resumer = await restart();
+  await resumer.scanIfAttached();
+  assert.deepEqual((await resumer.listScheduled(api)).map((job) => job.agentId), ["missed"], "a stop the plugin never saw is still recovered");
+  assert.deepEqual(asked, ["missed"], "no account is read for a stop that is not reserved");
+
+  advance(20 * MINUTE);
+  await resumer.tick();
+  assert.deepEqual(sent.map((message) => message.agentId), ["missed"]);
+  assert.deepEqual(await recorded(), ["a1 skipped", "missed continued"]);
+});
+
+test("a stop missed after a later prompt is recovered although an earlier one was skipped", async () => {
+  const { agents, stopped, restart } = await skippedStop();
+  advance(10 * MINUTE);
+  const prompted = clock.toISOString();
+  advance(MINUTE);
+  agents.set("a1", { ...stopped, lastUserMessageAt: prompted, updatedAt: clock.toISOString() });
+
+  await restart();
+  const [job] = await store.list();
+  assert.deepEqual([job?.agentId, job?.enabled, job?.attempts, job?.retries, job?.baseline], ["a1", true, 0, 1, prompted]);
+});
+
+test("a stop missed after a prompt sent while the reservation was being skipped is recovered", async () => {
+  let prompted = "";
+  const { agents, stopped, restart } = await skippedStop(() => {
+    advance(1000);
+    prompted = clock.toISOString();
+    advance(1000);
+  });
+  assert.notEqual(prompted, "");
+  advance(MINUTE);
+  agents.set("a1", { ...stopped, lastUserMessageAt: prompted, updatedAt: clock.toISOString() });
+
+  await restart();
+  assert.deepEqual((await store.list()).map((job) => [job.agentId, job.baseline]), [["a1", prompted]]);
+});
+
 test("a job turned back on before its time still continues", async () => {
   const { api, sent, resumer } = await setup({ a1: { provider: "codex" } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
@@ -3314,6 +3391,7 @@ test("the first connection and a rescan look for missed stops only after the sen
   let lists = 0;
   const slow: JobStore = {
     list: () => { lists += 1; return store.list(); },
+    row: store.row,
     update: async (...change) => { await gate; return store.update(...change); },
   };
   const { api, sent, listCalls, readSubscription } = fakePaseo(new Map([["a1", stoppedAgain], ["a2", stoppedAgain]]));
@@ -3343,6 +3421,7 @@ test("a cut-off send that cannot be dropped is reported once, never sent, and ho
   await store.update("a1", () => cutOff("a1"));
   const stuck: JobStore = {
     list: store.list,
+    row: store.row,
     update: (agentId, change) => agentId === "a1" ? Promise.reject(new Error("EACCES: jobs.json")) : store.update(agentId, change),
   };
   const { api, sent, readSubscription } = fakePaseo(new Map([["a1", stoppedAgain], ["a2", stoppedAgain]]));
@@ -3438,6 +3517,7 @@ test("a switch clean-up that fails at the first connection stops neither the oth
     await store.update("a1", () => null);
     const failing: JobStore = {
       list: store.list,
+      row: store.row,
       update: (agentId, change) => agentId === broken ? Promise.reject(new Error("EACCES: jobs.json")) : store.update(agentId, change),
     };
     const { api, readSubscription } = fakePaseo(new Map([["a1", stoppedAgain]]));

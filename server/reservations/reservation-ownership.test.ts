@@ -93,9 +93,9 @@ test("a due-time cancel acts only on the row it checked, ignoring the switch and
 
 test("a skip needs the checked row still turned off, so turning it back on wins", () => {
   const checked = job({ enabled: false });
-  assert.equal(of(job({ enabled: false }), { kind: "checkedSkip", checked }), "removed");
-  assert.equal(of(job({ enabled: true }), { kind: "checkedSkip", checked }), "kept");
-  assert.equal(of(job({ enabled: false, dueAt: "2026-10-06T09:00:00.000Z" }), { kind: "checkedSkip", checked }), "kept");
+  assert.equal(of(job({ enabled: false }), { kind: "checkedSkip", checked, at: new Date(T2) }), "removed");
+  assert.equal(of(job({ enabled: true }), { kind: "checkedSkip", checked, at: new Date(T2) }), "kept");
+  assert.equal(of(job({ enabled: false, dueAt: "2026-10-06T09:00:00.000Z" }), { kind: "checkedSkip", checked, at: new Date(T2) }), "kept");
 });
 
 test("archiving removes any pending reservation, clears a sent record quietly, and lets a send finish", () => {
@@ -170,12 +170,12 @@ test("an empty slot belongs to a turn that saw it empty, or to a strictly newer 
 });
 
 test("a missed stop waits for a reservation being sent or pending for its provider", () => {
-  assert.equal(scanWaits(job({ state: "sending", provider: "claude" }), "codex"), true);
-  assert.equal(scanWaits(job(), "codex"), true);
-  assert.equal(scanWaits(job({ provider: "claude" }), "codex"), false);
-  assert.equal(scanWaits(job({ state: "sent" }), "codex"), false);
-  assert.equal(scanWaits(null, "codex"), false);
-  assert.equal(scanWaits(undefined, "codex"), false);
+  const stop = { provider: "codex", baseline: T2 };
+  assert.equal(scanWaits(job({ state: "sending", provider: "claude" }), stop), true);
+  assert.equal(scanWaits(job(), stop), true);
+  assert.equal(scanWaits(job({ provider: "claude" }), stop), false);
+  assert.equal(scanWaits(job({ state: "sent" }), stop), false);
+  assert.equal(scanWaits(null, stop), false);
 });
 
 test("a claim needs the checked row; the tick also needs it turned on, Resume now does not", () => {

@@ -10,7 +10,7 @@ import {
 } from "./reservation";
 import type { AtWrite } from "../session/session-freshness";
 import type { LaunchContext } from "../session/session-launch";
-import type { ResumeJob } from "./reservation-row";
+import type { ResumeJob, SkippedStop } from "./reservation-row";
 import type { JobStore } from "./store";
 
 type FullPin = Required<Pin>;
@@ -31,6 +31,8 @@ type SendEnd =
 
 export interface StoredReservations {
   list(): Promise<ResumeJob[]>;
+  /** Only spares a scan the account check. `plan` asks again inside its write. */
+  scanWaits(stop: Pick<Stop, "agentId" | "provider" | "baseline">): Promise<boolean>;
   plan(planned: PlannedStop, kind: "limit" | "overload", origin: Origin, guard: AtWrite, title: string | null): Promise<ResumeJob | null>;
   retire(agentId: string, request: Exclude<Retire, { kind: "turnSent" }>, outcome: Outcome, guard?: AtWrite): Promise<boolean>;
   clearFinished(agentId: string, seen: ResumeJob | null): Promise<void>;
@@ -66,11 +68,11 @@ export function createStoredReservations(deps: {
 
   async function transact<T>(
     agentId: string,
-    decide: (current: ResumeJob | null) => { next: ResumeJob | null | undefined; result: T },
+    decide: (current: ResumeJob | null, skipped: SkippedStop | null) => { next: ResumeJob | SkippedStop | null | undefined; result: T },
   ): Promise<T> {
     let result!: T;
-    await store.update(agentId, (current) => {
-      const decided = decide(current);
+    await store.update(agentId, (current, skipped) => {
+      const decided = decide(current, skipped);
       result = decided.result;
       return decided.next;
     });
@@ -84,9 +86,9 @@ export function createStoredReservations(deps: {
     guard: AtWrite,
     title: string | null,
   ): Promise<ResumeJob | null> {
-    const outcome = await transact<PlanFacts>(planned.agentId, (current) => {
+    const outcome = await transact<PlanFacts>(planned.agentId, (current, skipped) => {
       if (!guard()) return { next: undefined, result: { ended: null, written: null } };
-      const owned = origin.kind === "scan" ? !scanWaits(current, planned.provider) : turnOwns(current, origin.seen);
+      const owned = origin.kind === "scan" ? !scanWaits(current ?? skipped, planned) : turnOwns(current, origin.seen);
       if (!owned) return { next: undefined, result: { ended: null, written: null } };
       const schedule = typeof planned.plan === "function" ? planned.plan() : planned.plan;
       if (!schedule) return { next: undefined, result: { ended: null, written: null } };
@@ -115,7 +117,11 @@ export function createStoredReservations(deps: {
     const removed = await transact<ResumeJob | null>(agentId, (current) => {
       if (guard && !guard()) return { next: undefined, result: null };
       const r = retirement(current, request);
-      if (r === "removed") return { next: null, result: current };
+      if (r === "removed") {
+        const skipped = request.kind === "checkedSkip"
+          ? { state: "skipped" as const, agentId, provider: request.checked.provider, skippedAt: request.at.toISOString() } : null;
+        return { next: skipped, result: current };
+      }
       return { next: r === "cleared" ? null : undefined, result: null };
     });
     if (!removed) return false;
@@ -269,6 +275,7 @@ export function createStoredReservations(deps: {
 
   return {
     list: () => store.list(),
+    scanWaits: async (stop) => scanWaits(await store.row(stop.agentId), stop),
     plan,
     retire,
     clearFinished,

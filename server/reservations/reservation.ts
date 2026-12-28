@@ -3,7 +3,7 @@ import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS } from "../../sha
 import { ACCOUNT_CHANGED, canceled, CLI_CHANGED, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
 import { usageHold, type SubscriptionCheck } from "../accounts/quota";
 import { sameRoute, withRoute, type LaunchContext } from "../session/session-launch";
-import type { ResumeJob } from "./reservation-row";
+import type { ResumeJob, StoredRow } from "./reservation-row";
 import { isProviderOn, type ProviderSettings } from "../../shared/settings";
 
 export interface Pin {
@@ -204,7 +204,8 @@ export type Retire =
   | { kind: "newer"; seen: ResumeJob | null; marker: string }
   | { kind: "api"; provider: string; seen?: TurnSeen }
   | { kind: "checked"; checked: ResumeJob }
-  | { kind: "checkedSkip"; checked: ResumeJob }
+  /** `at` must be a time before the agent was read for the check: a prompt after it may have been missed by that read. */
+  | { kind: "checkedSkip"; checked: ResumeJob; at: Date }
   | { kind: "archived" }
   | { kind: "interrupted"; id: string; claimId: string | undefined }
   | { kind: "providerOff"; settings: ProviderSettings; id?: string }
@@ -278,8 +279,23 @@ export function turnOwns(current: ResumeJob | null, seen: TurnSeen): boolean {
   return current.id === seen.row.id && !isLater(current.baseline, seen.row.baseline);
 }
 
-export const scanWaits = (row: ResumeJob | null | undefined, provider: string): boolean =>
-  !!row && (row.state === "sending" || (row.state === "pending" && row.provider === provider));
+/**
+ * A skipped stop can be told from a later one only by the agent's last prompt: Paseo keeps the stop's error on the agent
+ * and moves `updatedAt` for a rename too. A prompt time that is missing must not count as later, because the user turned
+ * this stop off.
+ */
+export function scanWaits(row: StoredRow | null, stop: Pick<Stop, "provider" | "baseline">): boolean {
+  switch (row?.state) {
+    case "sending":
+      return true;
+    case "pending":
+      return row.provider === stop.provider;
+    case "skipped":
+      return row.provider === stop.provider && !isLater(stop.baseline, row.skippedAt);
+    default:
+      return false;
+  }
+}
 
 export function claimEligible(current: ResumeJob | null, checked: ResumeJob, mode: "auto" | "manual"): current is ResumeJob {
   return current !== null && isSameJob(current, checked) && (mode === "manual" || current.enabled);

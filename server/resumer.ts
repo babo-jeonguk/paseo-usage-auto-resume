@@ -4,7 +4,7 @@ import { subscriptionModel, titleOf, type AgentTimelineEntry, type AgentTimeline
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { API_ROUTE, canceled, NEW_MESSAGE, turnAction } from "./reservations/decisions";
-import { pinned, planFor, scanWaits, type Pin, type Plan, type Retire } from "./reservations/reservation";
+import { pinned, planFor, type Pin, type Plan, type Retire } from "./reservations/reservation";
 import { createReservationDelivery } from "./reservations/reservation-delivery";
 import { createSettingsRetirement } from "./reservations/settings-retirement";
 import { createStoredReservations } from "./reservations/stored-reservations";
@@ -176,7 +176,7 @@ export function createResumer(options: {
     // continue the restart cut off, whose `sending` row would make a scan skip this agent.
     await ready();
     const previous = (await rows.list()).find((job) => job.agentId === agent.id);
-    if (origin.kind === "scan" && scanWaits(previous, seen.provider)) return;
+    if (origin.kind === "scan" && await rows.scanWaits({ agentId: agent.id, provider: seen.provider, baseline: origin.baseline })) return;
     // No credentials may be read for a session that was closed or replaced meanwhile, which is why this is checked here
     // and again after `settledRoute`: `admitStop` would discard the result of the account check anyway.
     if (!observation.against(agent)()) return;

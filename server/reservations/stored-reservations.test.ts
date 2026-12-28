@@ -11,7 +11,7 @@ import { createJobStore } from "./store";
 import { createStoredReservations } from "./stored-reservations";
 
 const NOW = new Date("2026-10-06T00:00:00.000Z");
-const T1 = "2026-10-06T01:00:00.000Z", T2 = "2026-10-06T02:00:00.000Z";
+const T0 = "2026-10-05T23:00:00.000Z", T1 = "2026-10-06T01:00:00.000Z", T2 = "2026-10-06T02:00:00.000Z";
 const DUE = "2026-10-06T05:02:00.000Z", LATER = "2026-10-06T09:00:00.000Z";
 const yes = () => true, no = () => false;
 
@@ -129,6 +129,55 @@ test("a plan that changes nothing, waits, lost its turn or lost its session writ
   assert.deepEqual(await f.row(), first);
   assert.deepEqual(f.order, []);
   assert.deepEqual(await f.results(), []);
+});
+
+const SKIP = { outcome: "skipped", detail: "turned off in Auto Resume" } as const;
+
+test("a scan plans over a skipped stop only for a prompt after the skip's check or for another provider", async (t) => {
+  const checkedAt = new Date("2026-10-05T23:50:00.000Z");
+  const off = job({ enabled: false, baseline: T0, stoppedAt: "2026-10-05T23:30:00.000Z" });
+  const cases: Array<[string, Partial<Stop>, boolean]> = [
+    ["the same prompt", { baseline: T0 }, false],
+    ["a prompt from before the check that shows only later", { baseline: "2026-10-05T23:40:00.000Z" }, false],
+    ["a prompt at the moment of the check", { baseline: checkedAt.toISOString() }, false],
+    ["no prompt time", { baseline: null }, false],
+    ["an unreadable prompt time", { baseline: "yesterday" }, false],
+    ["the same prompt on another CLI", { baseline: T0, cli: "claude" }, false],
+    ["a prompt between the check and its write", { baseline: "2026-10-05T23:55:00.000Z" }, true],
+    ["a prompt after the write", { baseline: T1 }, true],
+    ["another provider", { baseline: T0, provider: "claude" }, true],
+  ];
+  for (const [name, fields, planned] of cases) {
+    const f = await fixture(t, off);
+    assert.equal(await f.rows.retire("a1", { kind: "checkedSkip", checked: off, at: checkedAt }, SKIP), true, name);
+    let asked = false;
+    const plan = () => { asked = true; return { kind: "retry" } as const; };
+    const written = await f.rows.plan({ ...stop(fields), plan }, "limit", { kind: "scan" }, yes, null);
+    assert.equal(written !== null, planned, name);
+    assert.equal(asked, planned, name);
+    assert.equal(await f.row() !== null, planned, name);
+  }
+});
+
+test("a live stop after a skip starts a new reservation", async (t) => {
+  const off = job({ enabled: false, attempts: 3, note: "go on" });
+  const f = await fixture(t, off);
+  await f.rows.retire("a1", { kind: "checkedSkip", checked: off, at: NOW }, SKIP);
+  const written = await f.rows.plan(stop(), "limit", { kind: "turn", seen: { row: null, initialMarker: T1 } }, yes, null);
+  assert.deepEqual([written?.id, written?.enabled, written?.attempts, written?.note], ["S", true, 0, undefined]);
+});
+
+test("a skip holds without its history entry, and turning the reservation on first prevents it", async (t) => {
+  const off = job({ enabled: false });
+  const f = await fixture(t, off, { append: () => Promise.reject(new Error("disk full")) });
+  assert.equal(await f.rows.retire("a1", { kind: "checkedSkip", checked: off, at: NOW }, SKIP), true);
+  assert.equal(await f.rows.plan(stop({ baseline: T0 }), "limit", { kind: "scan" }, yes, null), null);
+  assert.equal(await f.row(), null);
+
+  const g = await fixture(t, off);
+  await g.rows.setEnabled("a1", fullPin(off), true);
+  assert.equal(await g.rows.retire("a1", { kind: "checkedSkip", checked: off, at: NOW }, SKIP), false);
+  assert.equal((await g.row())?.enabled, true);
 });
 
 test("an overload is planned as its own bounded retry", async (t) => {

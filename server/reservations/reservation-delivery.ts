@@ -146,7 +146,7 @@ export function createReservationDelivery(deps: {
       if (gate && typeof gate === "object") return cancel({ ...gate, title });
       if (gate === "wait") return { result: "busy" };
       if (gate === "skip") {
-        const removed = await rows.retire(job.agentId, { kind: "checkedSkip", checked: job }, { outcome: "skipped", detail: "turned off in Auto Resume" });
+        const removed = await rows.retire(job.agentId, { kind: "checkedSkip", checked: job, at }, { outcome: "skipped", detail: "turned off in Auto Resume" });
         return removed ? { result: "skipped" } : stale();
       }
       return agent!;

@@ -38,7 +38,26 @@ export type StoredJob = z.infer<typeof JobSchema>;
 
 export type ResumeJob = StoredJob & { id: string };
 
-export function decodeResumeJob(raw: unknown): ResumeJob | null {
+/**
+ * What stays of a reservation that was skipped while turned off. Without it a scan would take the agent's stop for one
+ * the plugin missed, and reserve it again.
+ */
+const SkippedStopSchema = z.object({
+  state: z.literal("skipped"),
+  agentId: z.string(),
+  provider: z.string(),
+  skippedAt: z.string(),
+});
+
+export type SkippedStop = z.infer<typeof SkippedStopSchema>;
+
+/** An agent has one row in the job file: its reservation or its skipped stop. */
+export type StoredRow = ResumeJob | SkippedStop;
+
+export const decodeRow = (raw: unknown): StoredRow | null =>
+  decodeResumeJob(raw) ?? SkippedStopSchema.safeParse(raw).data ?? null;
+
+function decodeResumeJob(raw: unknown): ResumeJob | null {
   const checked = JobSchema.safeParse(raw);
   // A row saved without an ID must get the same one at every read, or a claim and the user's changes would not match
   // it. `dueAt` can be part of that ID, because only a write changes `dueAt` and the first write stores the ID.
