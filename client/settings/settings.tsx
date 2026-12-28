@@ -10,7 +10,7 @@ import { ResumeSettings } from "./resume-settings";
 import { SaveFailureNote } from "./save-failure-note";
 import type { ProviderEdits } from "./settings-edits";
 import { providerHint, sortProviders } from "./settings-values";
-import { headingText, mutedText } from "../common/text-styles";
+import { headingText, mutedText, unsizedText } from "../common/text-styles";
 import { useProviderEdits } from "./use-settings-edits";
 
 type ReadySettings = Extract<SettingsState<typeof ProviderSettingsSchema>, { status: "ready" }>;
@@ -53,18 +53,18 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
         </SettingsCard>
       </SettingsSection>
     ) : (
-      <Text style={{ color: theme.colors.foreground }}>Loading providers…</Text>
+      <Text style={unsizedText(theme)}>Loading providers…</Text>
     );
   }
   if (providers.data.length === 0) {
-    return <Text style={{ color: theme.colors.foregroundMuted }}>Paseo has no Claude, Codex, Antigravity, or OpenCode provider.</Text>;
+    return <Text style={{ ...unsizedText(theme), color: theme.colors.foregroundMuted }}>Paseo has no Claude, Codex, Antigravity, or OpenCode provider.</Text>;
   }
 
   return (
     <>
       <View style={{ gap: 4, marginBottom: 8 }}>
-        <Text accessibilityRole="header" style={headingText(theme.colors)}>Automatic resume</Text>
-        <Text style={mutedText(theme.colors)}>
+        <Text accessibilityRole="header" style={headingText(theme)}>Automatic resume</Text>
+        <Text style={mutedText(theme)}>
           Choose which providers continue after a usage limit. Turning one off cancels its pending reservations.
         </Text>
       </View>
@@ -78,7 +78,7 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
             disabled={settings.saving}
           />
         </SettingsCard>
-        <SaveFailureNote note={edits.background.note} colors={theme.colors} />
+        <SaveFailureNote note={edits.background.note} theme={theme} />
       </SettingsSection>
       {USAGE_SOURCES.map((cli) => {
         const rows = sortProviders(providers.data.filter((provider) => provider.cli === cli)).map((provider) => ({ provider, control: edits.provider(provider) }));
@@ -102,7 +102,7 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
                 );
               })}
             </SettingsCard>
-            <SaveFailureNote note={rows.map(({ control }) => control.note).find(Boolean) ?? null} colors={theme.colors} />
+            <SaveFailureNote note={rows.map(({ control }) => control.note).find(Boolean) ?? null} theme={theme} />
           </SettingsSection>
         );
       })}
@@ -128,7 +128,7 @@ export function ProviderSettingsScreen({ theme, host }: PluginSurfaceProps) {
           </View>
         ) : null
       ) : settings.status === "loading" ? (
-        <Text style={{ color: theme.colors.foreground }}>Loading provider settings…</Text>
+        <Text style={unsizedText(theme)}>Loading provider settings…</Text>
       ) : (
         <SettingsSection title="Provider settings">
           <SettingsCard>
@@ -148,7 +148,7 @@ export function ProviderSettingsScreen({ theme, host }: PluginSurfaceProps) {
               />
             ) : null}
           </SettingsCard>
-          <SaveFailureNote note={edits.documentReset.note} colors={theme.colors} />
+          <SaveFailureNote note={edits.documentReset.note} theme={theme} />
         </SettingsSection>
       )}
       <ResumeSettings theme={theme} />

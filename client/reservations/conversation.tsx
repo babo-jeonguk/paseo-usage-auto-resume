@@ -59,8 +59,8 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
   const action = useMutation(edits.action);
   const resume = useMutation(edits.resume);
   const { colors } = theme;
-  const muted = mutedText(colors);
-  const text = bodyText(colors);
+  const muted = mutedText(theme);
+  const text = bodyText(theme);
   const busy = action.isPending || resume.isPending || !!job?.sending;
   const disabled = busy || query.isError || query.isPending;
   const locks = editorLocks(session);
@@ -74,15 +74,15 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
       accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: unavailable }}
       disabled={unavailable} onPress={onPress} style={({ pressed }) => outlined(colors, pressed, unavailable)}
     >
-      <Icon name={icon} size={16} color={colors.foreground} /><Text style={text}>{label}</Text>
+      <Icon name={icon} size={16} color={colors.foreground} /><Text style={{ ...text, flexShrink: 1 }}>{label}</Text>
     </Pressable>
   );
   return (
     <PopoverBody>
       <View testID={`resume-conversation-${agentId}`} style={{ padding: 16, gap: 16, width: "100%", maxWidth: 360 }}>
         {!layout.compact ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Text accessibilityRole="header" style={headingText(colors)}>Auto Resume</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8 }}>
+            <Text accessibilityRole="header" style={headingText(theme)}>Auto Resume</Text>
             {job?.background ? <Text style={muted}>Background</Text> : null}
           </View>
         ) : job?.background ? (
@@ -104,8 +104,8 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
             onSave={(dueAt) => action.mutate({ kind: "move", job, dueAt })} onCancel={() => dispatch({ type: "cancel" })} /> : (
             <View style={{ gap: 4 }}>
               <Text style={muted}>{dayLabel(job.dueAt, now)}</Text>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <Text style={clockText(colors)}>{clockLabel(job.dueAt)}</Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                <Text style={clockText(theme)}>{clockLabel(job.dueAt)}</Text>
                 <Pressable
                   accessibilityRole="button" accessibilityLabel="Change time" accessibilityState={{ disabled: changeLocked }}
                   disabled={changeLocked} hitSlop={6} onPress={() => dispatch(openEditor("time", job))}
@@ -122,7 +122,7 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
                   Next check {relativeLabel(job.dueAt, now)}
                 </SpokenText>
               ) : null}
-              <View style={{ flexDirection: "row", gap: 6, marginTop: 6 }}>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
                 {delayChoices(job, now).map((choice) => {
                   const unavailable = changeLocked || !!choice.problem;
                   return (
@@ -133,7 +133,7 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
                       onPress={() => action.mutate({ kind: "move", job, dueAt: choice.dueAt })}
                       style={({ pressed }) => ({ ...outlined(colors, pressed, unavailable), paddingVertical: 4, paddingHorizontal: 10, borderRadius: 999 })}
                     >
-                      <Text style={chipText(colors)}>{choice.label}</Text>
+                      <Text style={chipText(theme)}>{choice.label}</Text>
                     </Pressable>
                   );
                 })}
@@ -197,28 +197,30 @@ function ResumeNow({ theme, disabled, pending, onSend }: {
 }) {
   const [confirming, setConfirming] = useState(false);
   const { colors } = theme;
+  const text = bodyText(theme);
+  const shared = { flexGrow: 1, flexShrink: 1, flexBasis: text.fontSize * 8 };
   const primary = (label: string, onPress: () => void, icon?: string) => (
     <Pressable
       accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
-      style={({ pressed }) => ({ ...filled(colors, pressed, disabled), flex: confirming ? 1 : undefined })}
+      style={({ pressed }) => ({ ...filled(colors, pressed, disabled), ...(confirming ? shared : null) })}
     >
       {icon ? <Icon name={icon} size={16} color={colors.accentForeground} /> : null}
-      <Text style={accentText(colors)}>{label}</Text>
+      <Text style={{ ...accentText(theme), flexShrink: 1 }}>{label}</Text>
     </Pressable>
   );
   if (pending) return <View style={outlined(colors, false)}><ActivityIndicator size="small" color={colors.foregroundMuted} /></View>;
   if (!confirming) return primary("Resume now", () => setConfirming(true), "Play");
   return (
     <View style={{ gap: 8 }}>
-      <Text accessibilityLiveRegion="polite" style={bodyText(colors)}>
+      <Text accessibilityLiveRegion="polite" style={text}>
         Send the continue now?
       </Text>
-      <View style={{ flexDirection: "row", gap: 8 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <Pressable
           accessibilityRole="button" accessibilityLabel="Cancel" onPress={() => setConfirming(false)}
-          style={({ pressed }) => ({ ...outlined(colors, pressed), flex: 1 })}
+          style={({ pressed }) => ({ ...outlined(colors, pressed), ...shared })}
         >
-          <Text style={bodyText(colors)}>Cancel</Text>
+          <Text style={text}>Cancel</Text>
         </Pressable>
         {primary("Send", () => { setConfirming(false); onSend(); })}
       </View>

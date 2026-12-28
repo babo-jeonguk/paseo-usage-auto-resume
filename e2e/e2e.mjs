@@ -159,7 +159,7 @@ try {
       assert.match(upd, /updated/, upd);
       const rev = await pluginRevision();
       assert.ok(rev && rev !== oldRevision, 'revision ' + rev);
-      await patchInstalled();
+      await patchInstalled({ observeNavigation: UI && !MIN });
       const updatedProviders = await discovered(suites, `providers ${suites.join(',')} after the update`, 120000);
       const jobAfter = await jobOf(legacyAgent.id);
       assert.deepEqual(jobAfter, jobBefore, 'job changed by the update');

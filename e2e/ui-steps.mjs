@@ -29,6 +29,18 @@ export async function uiPhase(run) {
   const iso = (ms) => new Date(ms).toISOString();
   const pill = () => page.getByRole('button', { name: 'Auto Resume', exact: true }).filter({ hasText: /^(Resume|Tmr|Mon|Tue|Wed|Thu|Fri|Sat|Sun|Check|Resuming|Unavailable)\b/ });
   const toast = (t) => page.getByText(t, { exact: true });
+  const openFromList = async (title, agentId) => {
+    const prefix = 'e2e-open ';
+    const [message] = await Promise.all([
+      page.waitForEvent('console', { predicate: (event) => event.text().startsWith(prefix), timeout: 45000 }),
+      page.getByRole('button', { name: `Open ${title}`, exact: true }).click(),
+    ]);
+    const { supported, input } = JSON.parse(message.text().slice(prefix.length));
+    assert.deepEqual(input, supported ? { agentId, focusHost: true } : { agentId });
+    const tab = page.getByTestId('workspace-tab-agent_' + agentId);
+    await expect(tab).toBeVisible({ timeout: 45000 });
+    await expect(tab).toHaveAttribute('aria-selected', 'true', { timeout: 45000 });
+  };
   const openConversation = async (a) => {
     await page.goto(origin);
     await page.getByRole('button', { name: /^UAR E2E/ }).first().click({ timeout: 60000 });
@@ -444,8 +456,7 @@ export async function uiPhase(run) {
 
     await guarded(15, 'screen row Open goes to its conversation', async () => {
       await openScreen();
-      await page.getByRole('button', { name: `Open ${T1}`, exact: true }).click();
-      await expect(page.getByTestId('workspace-tab-agent_' + r1.id)).toBeVisible({ timeout: 45000 });
+      await openFromList(T1, r1.id);
       await expect(pill()).toBeVisible({ timeout: 45000 });
       return `conversation of "${T1}" opened with its Auto Resume pill`;
     });
@@ -503,12 +514,13 @@ export async function uiPhase(run) {
       return `${job.dueAt} pill appeared ${ms} ms after the reservation was stored, with the conversation already open (no reload)`;
     });
 
-    await guarded(12, 'Recent activity (UI) shows continued, resume-now, skipped, canceled outcomes', async () => {
+    await guarded(12, 'Recent activity (UI) shows continued, resume-now, skipped, canceled outcomes and opens the skipped conversation', async () => {
       await page.goto(origin);
       await page.getByRole('button', { name: 'Auto Resume', exact: true }).first().click({ timeout: 60000 });
       const header = page.getByRole('button', { name: /^Recent activity in the last 24 hours/ });
       await expect(header).toBeVisible({ timeout: 60000 });
       const summary = await header.innerText();
+      await expect(page.getByRole('button', { name: `Open ${T1}`, exact: true })).toHaveCount(0);
       await header.click();
       await expect(page.getByText('Claude Sub', { exact: true }).first()).toBeVisible({ timeout: 15000 });
       const seen = [];
@@ -518,6 +530,7 @@ export async function uiPhase(run) {
       }
       await shot('ui-6-recent-activity');
       assert.ok(seen.filter((s) => s.endsWith(':y')).length >= 4, seen.join(' '));
+      await openFromList(T1, r1.id);
       return `header "${summary.replace(/\s+/g, ' ')}"; rows ${seen.join(', ')}; chip "Claude Sub"`;
     });
 

@@ -222,6 +222,10 @@ Instructions survive edits, postponement and replanning. They accompany one cont
 
 ### Activity and refresh
 
+Opening a conversation from a reservation or **Recent activity** selects only the destination host in the sidebar and clears project and label filters when the client supports host focus. Older clients keep their usual navigation behavior. Clients without navigation show no open button.
+
+The reservation list, conversation controls and plugin settings follow Paseo’s interface text size. The extra instructions and continue prompt editors follow the content size. Clients that supply no font sizes keep the original sizes.
+
 **Recent activity**, below the list, shows how reservations ended in the last 24 hours, up to 200 results: continued, could not be sent, skipped while off, canceled with its reason, gave up after the retry bound, or dropped by a restart. Only final results are recorded. Time changes, switches and postponements are not. It starts collapsed with a count by kind, refreshes with the list, and opens the conversation when the agent still exists. An archived agent's button is shown but turned off. An agent deleted since keeps the title recorded at the time. Results that Resume now caused are marked **Resume now**.
 
 Rows in **Auto Resume** and **Recent activity** name their provider by its current name in Paseo, read from Paseo's provider list without an account or usage check, so a renamed profile shows its new name on the next refresh. A provider Paseo no longer lists, or a server too old to send the name, shows the plugin's built-in name for Claude, Codex, Antigravity, OpenCode, Claude Main and Antigravity Main, and the provider ID otherwise. A long name is cut short on one line. Reservations and results are still stored and matched by provider ID.
