@@ -66,7 +66,12 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
   };
 
   const newContinues = continueEvidence({ requests: allRequests, apis: API, defaultMark, waitFor, sleep, handOver: () => rpc('auto-resume.list') });
-  const pluginInfo = async () => { const j = JSON.parse(await paseo('plugin', 'ls', PLUGIN, '--json')); return Array.isArray(j) ? j.find((p) => p.id === PLUGIN) ?? j[0] : j; };
+  const pluginInfo = async () => {
+    const records = [JSON.parse(await paseo('plugin', 'ls', PLUGIN, '--json'))].flat();
+    const info = records.find((p) => p.id === PLUGIN) ?? (records.length === 1 && records[0].id === undefined ? records[0] : null);
+    assert.ok(info, `paseo plugin ls does not show ${PLUGIN}: ${JSON.stringify(records).slice(0, 300)}`);
+    return info;
+  };
   const pluginDir = async () => { const i = await pluginInfo(); return i.path ?? i.directory ?? i.dir; };
   const pluginRevision = async () => { const i = await pluginInfo(); return i.installation?.currentRevision ?? i.commit ?? i.revision ?? ''; };
   const patchInstalled = async ({ observeNavigation = false } = {}) => {

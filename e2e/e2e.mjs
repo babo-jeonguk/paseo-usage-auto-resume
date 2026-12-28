@@ -9,7 +9,7 @@ import { paseoHost, startLocalServices, writeDaemonHome } from './support/daemon
 import { API, limitWith, providerConfig } from './support/providers.mjs';
 import { makeSandbox, pathEntries } from './support/sandbox.mjs';
 import { scenarios } from './support/scenarios.mjs';
-import { PLUGIN, pluginSession } from './support/session.mjs';
+import { PLUGIN, pluginErrors, pluginSession } from './support/session.mjs';
 import { refuseShallowSource } from './support/source.mjs';
 import { iso, sleep, waitFor } from './support/waits.mjs';
 
@@ -23,7 +23,6 @@ const ONLY = (args.only ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const wants = (id) => ONLY.length === 0 || ONLY.includes(String(id));
 const GIT_SOURCE = args.source ?? 'git:babo-jeonguk/paseo-usage-auto-resume';
 const OLD_REF = args.from ?? 'v1.2.2', NEW_REF = args.to ?? 'main';
-let oldRevision = '', sharedSuite;
 // Must be part of `DEFAULT_CONTINUE_PROMPT` in shared/prompt.ts: with another text the run would not recognize a
 // continue sent with the built-in prompt. The check only looks for the text somewhere in that file.
 const DEFAULT_MARK = 'Continue the unfinished work from where it stopped.';
@@ -43,16 +42,26 @@ const { paseo, run } = host;
 const results = [];
 const loopDelay = monitorEventLoopDelay({ resolution: 100 }); loopDelay.enable();
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
-const step = async (item, suite, name, fn) => {
-  try { const ev = await fn(); results.push({ item, suite, ok: true, name, ev: String(ev ?? '') }); log(`OK   [${item}/${suite}] ${name} :: ${ev ?? ''}`); return true; }
-  catch (e) { results.push({ item, suite, ok: false, name, ev: String(e?.message ?? e).slice(0, 700) }); log(`FAIL [${item}/${suite}] ${name} :: ${String(e?.message ?? e).slice(0, 400)}`); return false; }
+// A later item may only use what an earlier one finished proving: `value` exists only when every check in `fn` passed.
+const observe = async (item, suite, name, fn) => {
+  try {
+    const { detail, value } = await fn();
+    results.push({ item, suite, ok: true, name, ev: String(detail ?? '') }); log(`OK   [${item}/${suite}] ${name} :: ${detail ?? ''}`);
+    return { value };
+  } catch (e) {
+    const cause = String(e?.message ?? e);
+    results.push({ item, suite, ok: false, name, ev: cause.slice(0, 700) }); log(`FAIL [${item}/${suite}] ${name} :: ${cause.slice(0, 400)}`);
+    return { missing: `unproved, item ${item} (${name}) failed: ${cause}` };
+  }
 };
+const proved = (observation) => { assert.ok(!observation.missing, observation.missing); return observation.value; };
+const step = async (item, suite, name, fn) => !(await observe(item, suite, name, async () => ({ detail: await fn() }))).missing;
 const note = (item, suite, name, ev) => { results.push({ item, suite, ok: null, name, ev }); log(`NOTE [${item}/${suite}] ${name} :: ${ev}`); };
 
 const resources = runResources(host);
 const session = pluginSession({ resources, paseo, sandbox, defaultMark: DEFAULT_MARK, openCodeModel: args.model });
 const { rpc, jobsFile, historyFile, readJobs, readHistory, writeJobs, jobOf, editJob, setUsage, setModel, allRequests, writeSettings, setResumeBackground, newContinues,
-  pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors, mkAgent, timelineText, agentStatus, agentCount, probeFor, hit } = session;
+  pluginDir, pluginRevision, patchInstalled, discovered, mkAgent, timelineText, agentStatus, agentCount, probeFor, hit } = session;
 const scenario = scenarios(session);
 // A release that predates a provider cannot discover it, so item 1 expects only the suites that release supports; item
 // 2 checks the version under test.
@@ -61,6 +70,14 @@ const installedSources = async () => {
   const list = /USAGE_SOURCES[^=]*=\s*\[([^\]]*)\]/.exec(source)?.[1] ?? '';
   return [...list.matchAll(/"([a-z]+)"/g)].map((match) => match[1]);
 };
+// Paseo reports the full commit, so a ref that is one must match it. A branch or tag has no commit to compare with here.
+const installedRevision = async (ref) => {
+  const revision = await pluginRevision();
+  assert.ok(revision, `no revision reported for ${ref}`);
+  if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(ref)) assert.equal(revision.toLowerCase(), ref.toLowerCase(), 'installed commit');
+  return revision;
+};
+const listed = async (agentId) => (await rpc('auto-resume.list')).jobs.filter((j) => j.agentId === agentId).map(({ dueAt, enabled }) => ({ agentId, dueAt, enabled }));
 const noted = (item, suite, { note: text, evidence }) => { if (text) note(item, suite, 'row after the continue', text); return evidence; };
 
 const checkProviderOff = (S, provider, title) => step(9, S, 'turning the provider off cancels its pending reservations (settings file edit)', () => scenario.providerOff(S, provider, title));
@@ -105,82 +122,88 @@ try {
     const { runOverload } = await import('./overload.mjs');
     await runOverload({ suites, step, client: () => resources.client, rpc, mkAgent, setModel, jobOf, readHistory, waitFor, sleep, API, out, paseoVersion: host.version, daemonLog, binaries: { claude: args.claude, codex: args.codex, antigravity: args.agy }, run, baseEnv });
   } else {
-  await step(1, 'claude', `install ${OLD_REF} through paseo plugin install (git source + ref)`, async () => {
+  const bootstrap = await observe(1, 'plugin', `install ${OLD_REF} through paseo plugin install (git source + ref)`, async () => {
     await paseo('plugin', 'install', GIT_SOURCE, '--ref', OLD_REF, '--json');
     const ls = await paseo('plugin', 'ls', PLUGIN);
     assert.match(ls, /usage-auto-resume\s+running/, ls);
-    const rev = await pluginRevision();
-    assert.ok(rev, 'no revision reported');
-    oldRevision = rev;
+    const revision = await installedRevision(OLD_REF);
     assert.deepEqual(await rpc('auto-resume.list'), { jobs: [] });
-    // Provider discovery settles a few seconds after the daemon starts.
     const supported = await installedSources();
     assert.ok(supported.length, 'could not read the installed provider list');
-    const expected = suites.filter((s) => supported.includes(s));
-    sharedSuite = expected[0];
-    const provs = await discovered(expected, `providers ${expected.join(',')} discovered`, 90000);
+    const eligibleIds = suites.filter((s) => supported.includes(s));
+    // Provider discovery settles a few seconds after the daemon starts.
+    if (eligibleIds.length) await discovered(eligibleIds, `providers ${eligibleIds.join(',')} discovered`, 90000);
     const plog = await paseo('plugin', 'logs', PLUGIN);
     assert.doesNotMatch(plog, /error|failed/i, plog.slice(0, 300));
-    return `status running, revision ${rev}, ${OLD_REF} supports ${supported.join(',')}, providers ${provs.join(',')}, plugin logs clean`;
+    await patchInstalled();
+    return { detail: `status running, revision ${revision}, ${OLD_REF} supports ${supported.join(',')}, discovered ${eligibleIds.join(',') || 'none requested'}, plugin logs clean`, value: { revision, eligibleIds } };
   });
-  await patchInstalled();
 
-  let legacyJob = null, legacyAgent = null;
-  if (suites.includes('claude')) {
-    legacyAgent = await mkAgent('Legacy reservation');
-    const mark = (await pluginLogLines()).length;
-    await setModel('claude', { mode: 'limit', resetInSec: 5 * 3600 });
-    await resources.client.sendAgentMessage(legacyAgent.id, 'Work on the task.');
-    legacyJob = await waitFor(async () => { const j = await jobOf(legacyAgent.id); return j?.state === 'pending' ? j : null; }, `${OLD_REF} reservation`, 90000, 1000).catch(() => null);
-    await setModel('claude', { mode: 'text' });
-    await sleep(3000);
-    const probe = await probeFor(legacyAgent.id);
-    note(2, 'claude', `${OLD_REF} baseline on Paseo ${host.version}`, `real CLI limit hit -> reservation by ${OLD_REF}: ${legacyJob ? 'YES (due ' + legacyJob.dueAt + ')' : 'NO'}; turn_end probe: ${probe.join(' | ') || 'none'}; agent status ${await agentStatus(legacyAgent.id)}`);
-  }
-
-  let seeded = false;
-  if (suites.includes('claude')) {
-    await step(2, 'claude', `reservation + history on ${OLD_REF} survive the update to ${NEW_REF}`, async () => {
-      if (!legacyJob) {
+  const legacy = suites.includes('claude') ? await observe(2, 'claude', `reservation + history stored by ${OLD_REF} before the update`, async () => {
+    proved(bootstrap);
+    const agents = [];
+    const addAgent = async (title) => { const agent = await mkAgent(title); agents.push(agent.id); return agent.id; };
+    try {
+      let agentId = await addAgent('Legacy reservation'), seeded = false;
+      await setModel('claude', { mode: 'limit', resetInSec: 5 * 3600 });
+      await resources.client.sendAgentMessage(agentId, 'Work on the task.');
+      const made = await waitFor(async () => { const j = await jobOf(agentId); return j?.state === 'pending' ? j : null; }, `${OLD_REF} reservation`, 90000, 1000)
+        .catch((e) => { if (String(e?.message).startsWith('Timeout:')) return null; throw e; });
+      await setModel('claude', { mode: 'text' });
+      await sleep(3000);
+      const probe = await probeFor(agentId);
+      note(2, 'claude', `${OLD_REF} baseline on Paseo ${host.version}`, `real CLI limit hit -> reservation by ${OLD_REF}: ${made ? 'YES (due ' + made.dueAt + ')' : 'NO'}; turn_end probe: ${probe.join(' | ') || 'none'}; agent status ${await agentStatus(agentId)}`);
+      if (!made) {
         // v1.2.2 on Paseo 0.13 does not detect a normal turn end that carries only the notice: seed one.
-        const agent = await mkAgent('Seeded legacy reservation');
-        seeded = true; legacyAgent = agent;
-        await writeJobs([{ agentId: agent.id, provider: 'claude', resetAt: null, dueAt: iso(Date.now() + 5 * 3600000), baseline: null, attempts: 0, state: 'pending', enabled: true, retries: 0 }]);
-        await waitFor(async () => (await rpc('auto-resume.list')).jobs.some((j) => j.agentId === agent.id), `seeded job listed by ${OLD_REF}`, 60000);
+        agentId = await addAgent('Seeded legacy reservation'); seeded = true;
+        await writeJobs([{ agentId, provider: 'claude', resetAt: null, dueAt: iso(Date.now() + 5 * 3600000), baseline: null, attempts: 0, state: 'pending', enabled: true, retries: 0 }]);
+        await waitFor(async () => (await listed(agentId)).length, `seeded job listed by ${OLD_REF}`, 60000);
       }
       const ago = (m) => iso(Date.now() - m * 60000);
-      const h = await readHistory();
       await writeFile(historyFile, JSON.stringify({ version: 1, entries: [
-        ...h, { id: 'e2e-h1', at: ago(90), agentId: legacyAgent.id, provider: 'claude', outcome: 'canceled', reason: 'new_message', title: 'Old canceled' },
+        ...await readHistory(), { id: 'e2e-h1', at: ago(90), agentId, provider: 'claude', outcome: 'canceled', reason: 'new_message', title: 'Old canceled' },
         { id: 'e2e-h2', at: ago(30), agentId: 'gone-agent', provider: 'claude', outcome: 'continued', title: 'Old finished task' }] }, null, 2));
-      const jobBefore = await jobOf(legacyAgent.id), histBefore = await readFile(historyFile, 'utf8');
-      const listBefore = (await rpc('auto-resume.list')).jobs.find((j) => j.agentId === legacyAgent.id);
-      assert.ok(listBefore, `${OLD_REF} lists the reservation`);
-      const upd = await paseo('plugin', 'update', PLUGIN, '--ref', NEW_REF, '--yes');
-      assert.match(upd, /updated/, upd);
-      const rev = await pluginRevision();
-      assert.ok(rev && rev !== oldRevision, 'revision ' + rev);
-      await patchInstalled({ observeNavigation: UI && !MIN });
-      const updatedProviders = await discovered(suites, `providers ${suites.join(',')} after the update`, 120000);
-      const jobAfter = await jobOf(legacyAgent.id);
-      assert.deepEqual(jobAfter, jobBefore, 'job changed by the update');
-      assert.ok((await rpc('auto-resume.list')).jobs.some((j) => j.agentId === legacyAgent.id), 'PR lists the reservation');
-      const histAfter = await readFile(historyFile, 'utf8');
-      assert.equal(histAfter, histBefore, 'history.json changed by the update');
-      assert.ok((await rpc('auto-resume.history')).entries.length >= JSON.parse(histBefore).entries.length, 'PR history RPC reads the earlier entries');
-      return `created on ${OLD_REF} ${seeded ? `(seeded jobs.json: ${OLD_REF} made no reservation on this Paseo)` : '(by the real hook)'}; updated to ${rev.slice(0, 7)} via plugin update --ref; providers ${updatedProviders.join(',')}; job + history.json byte-identical, listed by the new version, its history RPC reads the ${JSON.parse(histBefore).entries.length} earlier entries (v1.2.2 itself has no history/resume-now/note RPCs)`;
-    });
-  } else {
-    await step(2, 'plugin', `update to ${NEW_REF} and discover every requested provider`, async () => {
-      const upd = await paseo('plugin', 'update', PLUGIN, '--ref', NEW_REF, '--yes');
-      assert.match(upd, /updated/, upd);
-      await patchInstalled();
-      const ids = await discovered(suites, `providers ${suites.join(',')} after the update`, 120000);
-      return `updated to ${NEW_REF}; providers ${ids.join(',')}`;
-    });
-  }
-  if (legacyAgent) { await resources.client.archiveAgent(legacyAgent.id).catch(() => {}); await sleep(1500); }
+      const job = await jobOf(agentId), rows = await listed(agentId), history = await readFile(historyFile, 'utf8');
+      assert.ok(job, `${OLD_REF} has no stored reservation for the agent`);
+      assert.equal(rows.length, 1, `${OLD_REF} lists the reservation`);
+      const origin = seeded ? `seeded jobs.json: ${OLD_REF} made no reservation on this Paseo` : 'by the real hook';
+      return { detail: `reservation due ${job.dueAt} (${origin})`, value: { agents, agentId, origin, job, rows, history } };
+    } catch (e) {
+      await setModel('claude', { mode: 'text' });
+      for (const id of agents) await resources.client.archiveAgent(id).catch(() => {});
+      throw e;
+    }
+  }) : null;
 
+  const writer = await observe(2, 'plugin', `update to ${NEW_REF} and discover every requested provider`, async () => {
+    const { revision: before } = proved(bootstrap);
+    const upd = await paseo('plugin', 'update', PLUGIN, '--ref', NEW_REF, '--yes');
+    assert.match(upd, /updated/, upd);
+    const revision = await installedRevision(NEW_REF);
+    assert.notEqual(revision, before, `${NEW_REF} is the revision already installed from ${OLD_REF}`);
+    await patchInstalled({ observeNavigation: suites.includes('claude') && UI && !MIN });
+    const discoveredIds = await discovered(suites, `providers ${suites.join(',')} after the update`, 120000);
+    return { detail: `updated to ${NEW_REF} at revision ${revision}, from ${before}; providers ${discoveredIds.join(',')}`, value: { revision, discoveredIds } };
+  });
+
+  if (legacy) {
+    await step(2, 'claude', `reservation + history on ${OLD_REF} survive the update to ${NEW_REF}`, async () => {
+      const { agentId, origin, job, rows, history } = proved(legacy), { revision } = proved(writer);
+      assert.deepEqual(await jobOf(agentId), job, 'job changed by the update');
+      assert.deepEqual(await listed(agentId), rows, `${NEW_REF} lists the reservation unchanged`);
+      assert.equal(await readFile(historyFile, 'utf8'), history, 'history.json changed by the update');
+      const earlier = JSON.parse(history).entries, { entries } = await rpc('auto-resume.history');
+      // The RPC shows a live agent's current title, so the title is not compared.
+      const known = ({ id, at, agentId: agent, provider, outcome, reason }) => ({ id, at, agent, provider, outcome, reason });
+      for (const entry of earlier) assert.deepEqual(entries.filter((h) => h.id === entry.id).map(known), [known(entry)], `history RPC entry ${entry.id}`);
+      return `created on ${OLD_REF} (${origin}); updated to ${revision.slice(0, 7)} via plugin update --ref; job + history.json byte-identical, listed by the new version, its history RPC returns the ${earlier.length} earlier entries (v1.2.2 itself has no history/resume-now/note RPCs)`;
+    });
+    for (const id of legacy.value?.agents ?? []) await resources.client.archiveAgent(id).catch(() => {});
+    await sleep(1500);
+  }
+
+  if (writer.missing) note('scenarios', 'plugin', `the items between 2 and 12 not run: they test ${NEW_REF}`, writer.missing);
+  else {
   if (suites.includes('claude')) {
     const S = 'claude';
     const a = await mkAgent('Limit detect');
@@ -540,55 +563,86 @@ try {
     const list = (await rpc('auto-resume.providers')).providers.map((p) => `${p.id}/${p.cli}`);
     note(20, 'opencode', 'auto-resume.providers after the run (item 1 retries discovery now)', JSON.stringify({ providers: list }));
   }
+  }
 
-  let carried = null, historyBefore = [];
-  const carriedOver = async () => (await rpc('auto-resume.list')).jobs.filter((j) => j.agentId === carried.agentId).map(({ agentId, dueAt, enabled }) => ({ agentId, dueAt, enabled }));
-  await step(13, sharedSuite, `${NEW_REF} makes, moves and turns off the reservation to roll back with`, async () => {
-    assert.ok(sharedSuite, `${OLD_REF} supports none of ${suites.join(',')}`);
-    const agent = await mkAgent('Carried over the rollback', sharedSuite), agentId = agent.id;
+  const prepared = await observe(13, 'plugin', `${NEW_REF} makes, moves and turns off the reservation to roll back with`, async () => {
+    const { eligibleIds } = proved(bootstrap), { discoveredIds } = proved(writer);
+    const { status, values } = await rpc('settings.providers.read');
+    assert.equal(status, 'ready', 'provider settings unreadable');
+    const suite = eligibleIds.find((id) => discoveredIds.includes(id) && !values.disabledProviders.includes(id));
+    assert.ok(suite, `reservation compatibility not exercised: ${OLD_REF} and ${NEW_REF} share no enabled provider among ${suites.join(',')}`);
+    const agent = await mkAgent('Carried over the rollback', suite), agentId = agent.id;
     // The second prompt replaces the first reservation, so every run has a history entry to keep.
-    await hit(agent, sharedSuite, limitWith(sharedSuite, 7200));
-    const { id, dueAt } = await hit(agent, sharedSuite, limitWith(sharedSuite, 7200));
-    await waitFor(async () => (await readHistory()).some((h) => h.agentId === agentId && h.reason === 'new_message'), 'history of the replaced reservation', 60000, 500);
+    const first = await hit(agent, suite, limitWith(suite, 7200));
+    const { id, dueAt, provider } = await hit(agent, suite, limitWith(suite, 7200));
+    assert.notEqual(id, first.id, 'the second stop kept the first reservation');
+    assert.equal(provider, suite, 'provider of the reservation');
+    const witness = await waitFor(async () => (await readHistory()).find((h) => h.agentId === agentId && h.provider === suite && h.outcome === 'canceled' && h.reason === 'new_message'),
+      'history of the replaced reservation', 60000, 500);
     // A rescan by the older version would make a reservation that is on and due at the stated reset.
     const newDueAt = iso(Date.now() + 5 * 3600000);
     assert.deepEqual(await rpc('auto-resume.reschedule', { agentId, id, dueAt, newDueAt }), { changed: true, dueAt: newDueAt });
     assert.deepEqual(await rpc('auto-resume.set-enabled', { agentId, id, dueAt: newDueAt, enabled: false }), { changed: true });
-    carried = { agentId, dueAt: newDueAt, enabled: false };
-    assert.deepEqual(await carriedOver(), [carried]);
-    historyBefore = await readHistory();
-    return `due ${newDueAt} instead of ${dueAt}, off; ${historyBefore.length} history entries`;
+    const expected = { agentId, dueAt: newDueAt, enabled: false };
+    assert.deepEqual(await listed(agentId), [expected], `${NEW_REF} lists the reservation as changed`);
+    return { detail: `${suite}: due ${newDueAt} instead of ${dueAt}, off; replaced reservation in the history as ${witness.id}`, value: { suite, expected, witness } };
   });
 
-  const hist = (await rpc('auto-resume.history')).entries;
   await step(12, 'rpc', 'history RPC shows the outcomes', async () => {
-    const labels = hist.map((h) => `${h.title}: ${h.outcome}${h.reason ? '/' + h.reason : ''}${h.trigger ? ' (' + h.trigger + ')' : ''}`);
-    assert.ok(labels.length >= 1);
+    proved(writer);
+    const { entries } = await rpc('auto-resume.history');
+    const labels = entries.map((h) => `${h.title}: ${h.outcome}${h.reason ? '/' + h.reason : ''}${h.trigger ? ' (' + h.trigger + ')' : ''}`);
+    assert.ok(labels.length >= 1, 'no outcomes');
     return labels.join(' ; ');
   });
 
-  await step(14, 'log', 'daemon log has no plugin errors', async () => {
-    await sleep(5000);
-    const { lines, bad } = await pluginErrors();
-    // This must stay before the rollback: the older version may rightly complain about data it does not know.
-    const all = (await readFile(daemonLog, 'utf8')).split(/\r?\n/).filter((l) => /"level":(50|60)/.test(l)).map((l) => { try { const j = JSON.parse(l); return `${j.module ?? ''}: ${String(j.msg ?? '').slice(0, 160)}`; } catch { return l.slice(0, 160); } });
-    results.push({ item: 14, suite: 'log-detail', ok: null, name: 'plugin log lines / level>=50 lines', ev: JSON.stringify({ pluginLines: lines.length, bad, level50: all.slice(0, 20) }) });
-    assert.equal(bad.length, 0, 'plugin error lines: ' + bad.join(' || '));
-    return `${lines.length} [usage-auto-resume] lines (excluding probe), 0 error lines; level>=50 daemon lines: ${all.length}`;
+  // Work still running may save an entry or log an error, and both belong to the version under test.
+  await sleep(5000);
+  const sharedSuite = prepared.value?.suite ?? 'plugin';
+  const baseline = await observe(13, sharedSuite, 'stored history to compare after the rollback', async () => {
+    const { witness } = proved(prepared), prefix = await readHistory();
+    assert.deepEqual(prefix.filter((h) => h.id === witness.id), [witness], 'history entry of the replaced reservation');
+    return { detail: `${prefix.length} entries`, value: prefix };
   });
 
-  await step(13, sharedSuite, `roll back to ${OLD_REF}: loads and reads the newer data`, async () => {
-    assert.ok(carried, 'no reservation was prepared');
+  // The rollback must be the next thing the plugin does: the older version may rightly complain about data it does not know.
+  await step(14, 'log', 'daemon log has no plugin errors before the rollback', async () => {
+    const text = await readFile(daemonLog, 'utf8'), bad = pluginErrors(text), all = text.split(/\r?\n/);
+    const own = all.filter((l) => l.includes(`[${PLUGIN}]`) && !/e2e-(probe|outcome)/.test(l));
+    const level50 = all.filter((l) => /"level":(50|60)/.test(l)).map((l) => { try { const j = JSON.parse(l); return `${j.module ?? ''}: ${String(j.msg ?? '').slice(0, 160)}`; } catch { return l.slice(0, 160); } });
+    results.push({ item: 14, suite: 'log-detail', ok: null, name: 'plugin log lines / level>=50 lines', ev: JSON.stringify({ pluginLines: own.length, bad, level50: level50.slice(0, 20) }) });
+    assert.equal(bad.length, 0, 'plugin error lines: ' + bad.join(' || '));
+    return `${own.length} [usage-auto-resume] lines (excluding probe), 0 error lines; level>=50 daemon lines: ${level50.length}`;
+  });
+
+  const reader = await observe(13, 'plugin', `roll back to ${OLD_REF}: the first installed revision runs again`, async () => {
+    const { revision } = proved(bootstrap);
+    proved(writer);
     const upd = await paseo('plugin', 'update', PLUGIN, '--ref', OLD_REF, '--yes');
     assert.match(upd, /updated/, upd);
-    const rev = await pluginRevision();
-    assert.equal(rev, oldRevision, 'back on the revision first installed');
+    assert.equal(await installedRevision(OLD_REF), revision, 'back on the revision first installed');
     await patchInstalled();
-    assert.deepEqual(await carriedOver(), [carried], `${OLD_REF} lists the reservation unchanged`);
-    await discovered([sharedSuite], `provider ${sharedSuite} on ${OLD_REF}`, 90000);
+    return { detail: `revision ${revision} running`, value: revision };
+  });
+
+  await step(13, sharedSuite, `${OLD_REF} lists the reservation of ${NEW_REF} unchanged`, async () => {
+    proved(reader);
+    const { suite, expected } = proved(prepared), rows = await listed(expected.agentId);
+    const why = Date.now() >= Date.parse(expected.dueAt) ? 'unproved, the reservation came due during the run' : `${OLD_REF} lists something else`;
+    assert.deepEqual(rows, [expected], `${why}: ${JSON.stringify(rows)}`);
+    await discovered([suite], `provider ${suite} on ${OLD_REF}`, 90000);
+    return `due ${expected.dueAt}, off; provider ${suite} discovered`;
+  });
+
+  await step(13, sharedSuite, 'stored history prefix preserved by the rollback', async () => {
+    proved(reader);
+    const prefix = proved(baseline);
     await sleep(2000);
-    assert.deepEqual((await readHistory()).slice(0, historyBefore.length), historyBefore, 'stored history entries changed by the rollback');
-    return `rev ${rev.slice(0, 7)} running; it lists the reservation with its time and switch; ${historyBefore.length} stored history entries kept`;
+    const after = await readHistory();
+    // The plugin keeps 24 hours and 200 entries (server/reservations/history.ts).
+    const trimmed = after.length >= 200 || prefix.some((h) => Date.now() - Date.parse(h.at) >= 24 * 3600000);
+    assert.deepEqual(after.slice(0, prefix.length), prefix, trimmed ? 'unproved, the plugin dropped old entries by its own limits' : 'stored history entries changed by the rollback');
+    return `${prefix.length} stored history entries kept in order`;
   });
   }
 } catch (e) {
