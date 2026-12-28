@@ -1,0 +1,25 @@
+{
+  "provenance": {
+    "kind": "real-cli-fake-model-api",
+    "paseoVersion": "0.22.4",
+    "cliVersion": "1.6.4",
+    "platform": "linux"
+  },
+  "source": "antigravity",
+  "outcome": {
+    "kind": "completed"
+  },
+  "timeline": [
+    {
+      "type": "user_message",
+      "text": "Reply with Done.",
+      "messageId": "8ba97cff-820b-437c-b676-6d975f3b1dbb",
+      "clientMessageId": "8ba97cff-820b-437c-b676-6d975f3b1dbb"
+    },
+    {
+      "type": "assistant_message",
+      "text": "\n⚠ Our servers are experiencing high traffic right now, please try again in a minute. (agent executor error: generating and executing: Error 503, Message: No capacity available for model on the server, Status: UNAVAILABLE, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:cloudcode-pa.googleapis.com reason:MODEL_CAPACITY_EXHAUSTED]])\n",
+      "messageId": "step-1"
+    }
+  ]
+}
