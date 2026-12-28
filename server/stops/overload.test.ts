@@ -18,7 +18,7 @@ test("every provider has a captured final result", () => {
   assert.deepEqual([...new Set(fixtures.map(f => f.source))].sort(), [...sources].sort());
 });
 
-test("real CLI final results match only their provider, including Claude's completed notice", () => {
+test("real CLI final results match only their provider, including completed notices", () => {
   for (const f of fixtures) {
     const turn = latestPromptEvidence(f.outcome, f.timeline);
     assert.equal(detectLimitStop(turn, new Date()), null, `${f.source} as a limit`);
@@ -80,4 +80,25 @@ test("Claude's closing notice joins the chunks of one message, also with another
     const items: AgentTimelineItem[] = [chunk("API Error: 529 ", "m"), row, chunk("Overloaded.", last)];
     assert.equal(detectOverloadStop(latestPromptEvidence({ kind: "completed" }, items), "claude"), stops, last);
   }
+});
+
+test("Antigravity's completed form is only its CLI's whole one-line notice", () => {
+  const closing = (text: string) => latestPromptEvidence({ kind: "completed" }, [{ type: "assistant_message", text }]);
+  const executor = "agent executor error: generating and executing: Error 503, Message: No capacity available for model on the server, Status: UNAVAILABLE, Details: [map[reason:MODEL_CAPACITY_EXHAUSTED]]";
+  const notice = `⚠ Our servers are experiencing high traffic right now, please try again in a minute. (${executor})`;
+  for (const text of [notice, `\n${notice}\n`, `⚠ ${executor}`]) assert.equal(detectOverloadStop(closing(text), "antigravity"), true, text);
+  for (const text of [
+    notice.replace("⚠ ", ""),
+    `The run stopped with "${notice}"`,
+    `${notice} means the model had no capacity.`,
+    `The run stopped with:\n${notice}`,
+    `${notice}\nDone.`,
+    `⚠ The run stopped.\n(${executor})`,
+    notice.replace("reason:MODEL_CAPACITY_EXHAUSTED", ""),
+    notice.replace("Error 503", "Error 500"),
+    notice.replace("right now", "x".repeat(800)),
+    notice.replace("right now", "billing"),
+    notice.replace("right now", "authentication"),
+  ]) assert.equal(detectOverloadStop(closing(text), "antigravity"), false, text);
+  assert.equal(detectOverloadStop({ ...closing(notice), outcome: { kind: "failed", error: { message: "agent exited" } } }, "antigravity"), false);
 });

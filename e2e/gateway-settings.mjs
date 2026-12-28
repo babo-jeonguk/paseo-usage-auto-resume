@@ -43,7 +43,10 @@ export async function gatewaySettings(page, provider, url, shot, settingsDir) {
   assert.ok(await hint.isVisible(), 'focus exit preserves a hovered shield explanation');
   await page.mouse.move(0, 0);
   await hint.waitFor({ state: 'hidden' });
+  assert.equal(await actions(url).getAttribute('aria-expanded'), 'false');
   await actions(url).click();
+  await button('Remove trust for ' + url).waitFor();
+  assert.equal(await actions(url).getAttribute('aria-expanded'), 'true');
   await button('Remove trust for ' + url).click();
   await empty.waitFor();
   await trust.waitFor();

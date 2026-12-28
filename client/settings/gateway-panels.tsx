@@ -30,7 +30,6 @@ function Disclosure({ title, detail, name, open, onToggle, theme, children }: {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={name}
-        accessibilityState={{ expanded: open }}
         aria-expanded={open}
         onPress={onToggle}
         hitSlop={6}

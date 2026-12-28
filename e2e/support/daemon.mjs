@@ -77,6 +77,6 @@ export async function paseoHost({ cliDir, sandbox: { home, env, files }, webUi =
     launchDaemon: session.launchDaemon, connect: session.connect,
     endOwnedProcesses: () => endOwnedProcesses({ [RUN_ID]: env[RUN_ID] }),
     requestStop: () => paseo('daemon', 'stop'),
-    workerPid: async () => JSON.parse(await paseo('status', '--json')).pid ?? null,
+    workerPid: async () => JSON.parse(await paseo('status', '--json')).workerPid ?? null,
   };
 }

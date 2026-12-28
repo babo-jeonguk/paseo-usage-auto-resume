@@ -29,16 +29,47 @@ export function failureKind(error) {
   return error?.killed || String(error?.message).startsWith('Timeout:') ? 'timeout' : 'error';
 }
 
+const FATAL = new Map([
+  ['Unhandled promise rejection — daemon crashing', 'unhandled promise rejection'],
+  ['Uncaught exception — daemon crashing', 'uncaught exception'],
+]);
+const RESTART = '[DaemonRunner] Worker crashed (code 1). Restarting worker...';
+const TASKKILL = /^Command failed: taskkill(?: \/(?:PID \d+|T|F))+(?:\r?\n|$)/;
+
+function fatalRecord(line) {
+  let record;
+  try { record = JSON.parse(line); } catch { return null; }
+  const label = record?.level === 60 ? FATAL.get(record.msg) : undefined;
+  if (!label) return null;
+  const { code, message } = record.err ?? {};
+  return [`Fatal record: ${label}`, ...(Number.isSafeInteger(code) ? [`error code ${code}`] : []),
+    ...(typeof message === 'string' && TASKKILL.test(message) ? ['failed command: taskkill'] : [])].join('; ');
+}
+
+// Told in fixed words, since lines this far from the failure can hold prompts or paths.
+function earlierCrash(lines, end) {
+  const found = [];
+  let fatal = null, restarted = false;
+  for (let i = 0; i < end && !(fatal && restarted); i++) {
+    if (!restarted && lines[i] === RESTART) {
+      restarted = true;
+      found.push('Supervisor record: worker crashed (code 1), restarting');
+    } else if (!fatal && lines[i].startsWith('{') && (fatal = fatalRecord(lines[i]))) found.push(fatal);
+  }
+  return found.length ? ['First crash record of each kind earlier in the daemon log, in log order and not necessarily one incident:', ...found] : [];
+}
+
 // For the run's own output, never for its result. The daemon and its log are gone when a CI run ends.
 export function failureReport(error, { client, log }) {
   let text;
   // An unreadable log must not replace the failure being reported.
   try { text = log(); } catch (cause) { text = `unreadable: ${cause?.message ?? cause}`; }
-  const lines = text.split(/\r?\n/).filter(Boolean).slice(-40)
+  const all = text.split(/\r?\n/).filter(Boolean);
+  const lines = all.slice(-40)
     // The daemon writes a line's message at its end.
     .map((line) => line.length > 1000 ? `${line.slice(0, 700)} … ${line.slice(-300)}` : line);
   const connection = client ? `${client.getConnectionState().status}; last error: ${client.lastError ?? 'none'}` : 'closed by the run';
-  return [inspect(error), `Connection to the daemon: ${connection}`, `Last ${lines.length} lines of the daemon log:`, ...lines].join('\n');
+  return [inspect(error), `Connection to the daemon: ${connection}`, ...earlierCrash(all, all.length - 40), `Last ${lines.length} lines of the daemon log:`, ...lines].join('\n');
 }
 
 export const resultName = ({ platform, paseo, provider, suite }) => `${platform}-paseo-${paseo}-${provider}-${suite}.json`;

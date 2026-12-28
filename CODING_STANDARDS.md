@@ -38,6 +38,8 @@ The floor is the minimum Paseo version in [paseo-plugin.json](paseo-plugin.json)
 
 A test should fail when the promised outcome breaks and survive a change in how it is achieved. Flag assertions that can pass on pre-existing state, depend on incidental scheduling or derive the expected result from the decision under test. Ground assumptions about external systems in independently observed behavior. If expected behavior fails a check, first narrow the check to the subject it is meant to judge instead of exempting the failure.
 
+When a supervisor can restart a process, test that startup output cannot bury the original failure. Keep a bounded summary of the evidence alongside the latest log lines. Do not infer the cause from a disconnect alone.
+
 ## Comments
 
 Express constraints through names, types and tests wherever possible. Keep a comment only for a reason, external constraint or attribution that would otherwise be lost at that site. Flag comments that excuse a fragile design or substitute for enforcing its constraints. Keep change history in version control and name tests for the behavior they protect.
