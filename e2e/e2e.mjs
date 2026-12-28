@@ -23,7 +23,7 @@ const ONLY = (args.only ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const wants = (id) => ONLY.length === 0 || ONLY.includes(String(id));
 const GIT_SOURCE = args.source ?? 'git:babo-jeonguk/paseo-usage-auto-resume';
 const OLD_REF = args.from ?? 'v1.2.2', NEW_REF = args.to ?? 'main';
-let oldRevision = '';
+let oldRevision = '', sharedSuite;
 // Must be part of `DEFAULT_CONTINUE_PROMPT` in shared/prompt.ts: with another text the run would not recognize a
 // continue sent with the built-in prompt. The check only looks for the text somewhere in that file.
 const DEFAULT_MARK = 'Continue the unfinished work from where it stopped.';
@@ -117,6 +117,7 @@ try {
     const supported = await installedSources();
     assert.ok(supported.length, 'could not read the installed provider list');
     const expected = suites.filter((s) => supported.includes(s));
+    sharedSuite = expected[0];
     const provs = await discovered(expected, `providers ${expected.join(',')} discovered`, 90000);
     const plog = await paseo('plugin', 'logs', PLUGIN);
     assert.doesNotMatch(plog, /error|failed/i, plog.slice(0, 300));
@@ -540,6 +541,25 @@ try {
     note(20, 'opencode', 'auto-resume.providers after the run (item 1 retries discovery now)', JSON.stringify({ providers: list }));
   }
 
+  let carried = null, historyBefore = [];
+  const carriedOver = async () => (await rpc('auto-resume.list')).jobs.filter((j) => j.agentId === carried.agentId).map(({ agentId, dueAt, enabled }) => ({ agentId, dueAt, enabled }));
+  await step(13, sharedSuite, `${NEW_REF} makes, moves and turns off the reservation to roll back with`, async () => {
+    assert.ok(sharedSuite, `${OLD_REF} supports none of ${suites.join(',')}`);
+    const agent = await mkAgent('Carried over the rollback', sharedSuite), agentId = agent.id;
+    // The second prompt replaces the first reservation, so every run has a history entry to keep.
+    await hit(agent, sharedSuite, limitWith(sharedSuite, 7200));
+    const { id, dueAt } = await hit(agent, sharedSuite, limitWith(sharedSuite, 7200));
+    await waitFor(async () => (await readHistory()).some((h) => h.agentId === agentId && h.reason === 'new_message'), 'history of the replaced reservation', 60000, 500);
+    // A rescan by the older version would make a reservation that is on and due at the stated reset.
+    const newDueAt = iso(Date.now() + 5 * 3600000);
+    assert.deepEqual(await rpc('auto-resume.reschedule', { agentId, id, dueAt, newDueAt }), { changed: true, dueAt: newDueAt });
+    assert.deepEqual(await rpc('auto-resume.set-enabled', { agentId, id, dueAt: newDueAt, enabled: false }), { changed: true });
+    carried = { agentId, dueAt: newDueAt, enabled: false };
+    assert.deepEqual(await carriedOver(), [carried]);
+    historyBefore = await readHistory();
+    return `due ${newDueAt} instead of ${dueAt}, off; ${historyBefore.length} history entries`;
+  });
+
   const hist = (await rpc('auto-resume.history')).entries;
   await step(12, 'rpc', 'history RPC shows the outcomes', async () => {
     const labels = hist.map((h) => `${h.title}: ${h.outcome}${h.reason ? '/' + h.reason : ''}${h.trigger ? ' (' + h.trigger + ')' : ''}`);
@@ -547,12 +567,7 @@ try {
     return labels.join(' ; ');
   });
 
-  // Turned off and due in hours, so no check during the rollback may change it, and a rescan could not make the same one.
-  const carried = { agentId: (await mkAgent('Carried over the rollback', suites[0])).id, dueAt: iso(Date.now() + 5 * 3600000), enabled: false };
-  await writeJobs([...await readJobs(), { ...carried, id: 'e2e-carried', provider: suites[0], resetAt: null, baseline: null, attempts: 0, retries: 0, state: 'pending' }]);
-  const carriedOver = async () => (await rpc('auto-resume.list')).jobs.filter((j) => j.agentId === carried.agentId).map(({ agentId, dueAt, enabled }) => ({ agentId, dueAt, enabled }));
-
-  await step(14, 'log', 'daemon log has no plugin errors apart from intended ones', async () => {
+  await step(14, 'log', 'daemon log has no plugin errors', async () => {
     await sleep(5000);
     const { lines, bad } = await pluginErrors();
     // This must stay before the rollback: the older version may rightly complain about data it does not know.
@@ -562,20 +577,18 @@ try {
     return `${lines.length} [usage-auto-resume] lines (excluding probe), 0 error lines; level>=50 daemon lines: ${all.length}`;
   });
 
-  await step(13, 'claude', `roll back to ${OLD_REF}: loads and reads the newer data`, async () => {
-    const histBefore = await readFile(historyFile, 'utf8');
-    assert.deepEqual(await carriedOver(), [carried], 'reservation listed before the rollback');
+  await step(13, sharedSuite, `roll back to ${OLD_REF}: loads and reads the newer data`, async () => {
+    assert.ok(carried, 'no reservation was prepared');
     const upd = await paseo('plugin', 'update', PLUGIN, '--ref', OLD_REF, '--yes');
     assert.match(upd, /updated/, upd);
     const rev = await pluginRevision();
     assert.equal(rev, oldRevision, 'back on the revision first installed');
     await patchInstalled();
     assert.deepEqual(await carriedOver(), [carried], `${OLD_REF} lists the reservation unchanged`);
-    assert.ok((await rpc('auto-resume.providers')).providers.length > 0);
+    await discovered([sharedSuite], `provider ${sharedSuite} on ${OLD_REF}`, 90000);
     await sleep(2000);
-    const entriesAfter = JSON.parse(await readFile(historyFile, 'utf8')).entries, entriesBefore = JSON.parse(histBefore).entries;
-    assert.deepEqual(entriesAfter.slice(0, entriesBefore.length), entriesBefore, 'history.json entries changed by rollback');
-    return `rev ${rev.slice(0, 7)} running; list RPC shows the carried reservation unchanged, providers RPC fine, history.json untouched (v1.2.2 has no history RPC)`;
+    assert.deepEqual((await readHistory()).slice(0, historyBefore.length), historyBefore, 'stored history entries changed by the rollback');
+    return `rev ${rev.slice(0, 7)} running; it lists the reservation with its time and switch; ${historyBefore.length} stored history entries kept`;
   });
   }
 } catch (e) {
