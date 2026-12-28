@@ -22,7 +22,7 @@ Pinned versions                          Check workflow
 | Does a committed change survive a real limit on one Paseo and provider? | `npm run test:simulation -- --paseo 0.16.0 --provider claude --cli-path <executable>` ([options](../tests/simulation/README.md)) |
 | Does one commit pass the checks and bundles, unaffected by later edits? | `npm run test:snapshot` ([guide](snapshot.md)) |
 | Does that commit also pass this platform's weekly simulations? | `npm run test:release` |
-| Do installation, update, rollback and the web app work? | `npm run test:e2e -- <options>` ([guide](../e2e/README.md)) |
+| Do installation, update, rollback and the web app work? | The [End-to-end workflow](../e2e/README.md#run-on-github), or `npm run test:e2e -- <options>` ([guide](../e2e/README.md)) |
 | Do the desktop and Android apps work? | See [native app testing](native-app-testing.md) |
 
 `test:bundle`, `test:simulation`, `test:snapshot` and `test:release` need the pinned Paseo CLIs:

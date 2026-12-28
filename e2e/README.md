@@ -1,6 +1,6 @@
 # End-to-end simulation
 
-Installs the plugin into a real, isolated Paseo daemon and drives its main features with the real Claude Code, Codex, Antigravity (`agy`) and OpenCode CLIs. Linux and Windows run the same scripts. Run it by hand before a release or after a Paseo upgrade; it is not part of `npm run check` or CI. The [isolated daemon simulation](../tests/simulation/README.md) shares its code and runs the core items for one Paseo version and provider without GitHub.
+Installs the plugin into a real, isolated Paseo daemon and drives its main features with the real Claude Code, Codex, Antigravity (`agy`) and OpenCode CLIs. Linux and Windows run the same scripts. Run it before a release or after a Paseo upgrade, on [GitHub](#run-on-github) or by hand; it is not part of `npm run check` or the Check workflow. The [isolated daemon simulation](../tests/simulation/README.md) shares its code and runs the core items for one Paseo version and provider without GitHub.
 
 ## What is real and what is fake
 
@@ -97,6 +97,23 @@ Items 17 and 18 turn the background switch through Paseo's settings API (`settin
 Items 6 and 7 report what the continue led to, from the final reads: whether its turn ended, whether the plugin handled that turn end (the delivered reservation is no longer being sent), whether a limit notice in the provider's error form followed it, and which reservation is left. They pass when the turn ended and was handled and either no row is left with no notice after the continue, or, for Antigravity only, a new pending reservation other than the one just continued is left after such a notice, which is a NOTE. A notice that cannot be read fails. On Paseo 0.16, agy can replay the earlier 429 after the continue's reply (seen in some runs, not all) and the plugin reserves it again, which is a NOTE; on Paseo 0.17.0-beta.1 and 0.17.1 no replay was seen and the row is cleared.
 
 Time is advanced through the reschedule RPC, or by editing `jobs.json` to a past due time and letting the real tick fire. The tick cannot move a reservation earlier than its reset plus two minutes.
+
+## Run on GitHub
+
+The [End-to-end workflow](../.github/workflows/e2e.yml) runs the simulation with the pinned CLIs on Linux, one job per lane. It also runs on pull requests from this repository that change the simulation.
+
+```bash
+gh workflow run e2e.yml --ref main [-f from=<release>] [-f to=<commit>]
+```
+
+`from` defaults to the latest tag and `to` to the head of the selected branch. Both must be pushed.
+
+| Lane | Runs |
+|---|---|
+| `newest`, `oldest` | All four suites with `--ui 1` on the newest or oldest [pinned Paseo](../tests/simulation/paseo-versions.mjs) |
+| `upgrade` | The [upgrade check](#upgrade-check) from the oldest to the newest pin |
+
+Each job uploads its results directory, including the daemon log and screenshots. Overload retry, Windows and macOS are not covered; run those by hand.
 
 ## Upgrade check
 
