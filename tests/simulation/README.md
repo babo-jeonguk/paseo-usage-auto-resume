@@ -1,6 +1,6 @@
 # Isolated daemon simulation
 
-Installs the checked-out commit into a real, isolated Paseo daemon and drives it with one real provider CLI against a fake model API. A run covers one Paseo version and one provider. What is real and what is replaced is described in the [end-to-end README](../../e2e/README.md#what-is-real-and-what-is-fake); both share its code. The end-to-end run stays the manual check for releases, the web app and upgrades from a published release.
+Installs the checked-out commit into a real, isolated Paseo daemon and drives it with one real provider CLI against a fake model API. A run covers one Paseo version and one provider. What is real and what is replaced is described in the [end-to-end README](../../e2e/README.md#what-is-real-and-what-is-fake); both share its code. Releases, the web app and updates from a published release are checked by the [end-to-end run](../../e2e/README.md#run-on-github), outside the Check workflow.
 
 ## Run
 

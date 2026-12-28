@@ -20,7 +20,8 @@ if (!Object.hasOwn(LANES, lane)) throw new Error(`unknown lane ${lane}; choose o
 if (!FROM || !TO) throw new Error('FROM and TO must name the release to update from and the commit to test');
 const { paseo, suites, flags } = LANES[lane];
 const binaries = [];
-for (const { id, provider } of simulationInstalls().filter((install) => suites.includes(install.provider))) {
+for (const provider of suites) {
+  const { id } = simulationInstalls().find((install) => install.provider === provider);
   const cli = await installCli({ id, root: join(RUNNER_TEMP, id) });
   console.log(`${provider} ${cli.version}`);
   binaries.push(provider === 'antigravity' ? '--agy' : `--${provider}`, cli.cliPath);

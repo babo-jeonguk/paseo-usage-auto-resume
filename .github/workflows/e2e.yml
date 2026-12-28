@@ -5,11 +5,13 @@ on:
     paths:
       - .github/workflows/e2e.yml
       - e2e/**
+      - '!e2e/*.md'
       - tests/ci/e2e.mjs
+      - tests/simulation/paseo-versions.mjs
   workflow_dispatch:
     inputs:
       from:
-        description: 'Release to update from and roll back to (default: the latest tag before the tested commit)'
+        description: 'Release to update from and roll back to (default: the newest one the tested commit contains)'
         type: string
       to:
         description: 'Commit to test (default: the head of the selected branch)'
@@ -59,7 +61,10 @@ jobs:
         env:
           INPUT_FROM: ${{ inputs.from }}
           TO: ${{ inputs.to || github.event.pull_request.head.sha || github.sha }}
-        run: FROM="${INPUT_FROM:-$(git describe --tags --abbrev=0 "$TO^")}" node tests/ci/e2e.mjs '${{ matrix.lane }}'
+        run: |
+          TO=$(git rev-parse --verify "$TO^{commit}")
+          export FROM="${INPUT_FROM:-$(git tag --merged "$TO" --no-contains "$TO" --sort=-v:refname 'v*' | head -1)}"
+          node tests/ci/e2e.mjs '${{ matrix.lane }}'
       - uses: actions/upload-artifact@v7
         if: always()
         with:

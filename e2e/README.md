@@ -100,13 +100,13 @@ Time is advanced through the reschedule RPC, or by editing `jobs.json` to a past
 
 ## Run on GitHub
 
-The [End-to-end workflow](../.github/workflows/e2e.yml) runs the simulation with the pinned CLIs on Linux, one job per lane. It also runs on pull requests from this repository that change the simulation.
+The [End-to-end workflow](../.github/workflows/e2e.yml) runs the simulation with the pinned CLIs on Linux, one job per lane. It also runs on pull requests from this repository that change the simulation or the pinned Paseo versions.
 
 ```bash
 gh workflow run e2e.yml --ref main [-f from=<release>] [-f to=<commit>]
 ```
 
-`to` defaults to the head of the selected branch and `from` to the latest tag before `to`. Both must be pushed.
+`to` defaults to the head of the selected branch, and `from` to the newest release `to` contains, other than `to` itself. Both must be pushed.
 
 | Lane | Runs |
 |---|---|
