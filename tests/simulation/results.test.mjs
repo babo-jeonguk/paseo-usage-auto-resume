@@ -32,6 +32,23 @@ test('a failure tells why the connection was lost and how the daemon log ends', 
   for (const part of [/Error: first/, /unreadable: EBUSY/]) assert.match(unread, part);
 });
 
+test('a worker restart cannot push the daemon failure out of the report', () => {
+  const fatal = JSON.stringify({
+    level: 60, msg: 'Unhandled promise rejection — daemon crashing',
+    err: { message: 'Command failed: taskkill /PID 7860 /T /F\nprivate detail', code: 42, stderr: 'private detail' },
+  });
+  const restart = '[DaemonRunner] Worker crashed (code 1). Restarting worker...';
+  const bootstrap = Array.from({ length: 55 }, (_, i) => 'loaded plugin ' + i);
+  const client = { getConnectionState: () => ({ status: 'disconnected' }), lastError: 'Transport closed (code 1006)' };
+  const report = (...early) => failureReport(new Error('Timeout: a continue to antigravity'), { client, log: () => [...early, ...bootstrap].join('\r\n') });
+  const output = report(fatal, restart);
+  for (const part of [/Timeout: a continue to antigravity/, /1006/, /unhandled promise rejection/i, /taskkill/, /\b42\b/, /worker crashed/i, /loaded plugin 54$/]) assert.match(output, part);
+  assert.doesNotMatch(output, /private detail|7860|loaded plugin 14\b/);
+  assert.match(report(restart, fatal), /worker crashed[\s\S]*unhandled promise rejection/i);
+  const noise = JSON.stringify({ level: 30, msg: 'Loaded plugin', output: fatal });
+  assert.doesNotMatch(report(noise, '{broken', 'private detail'), /taskkill|worker crashed|unhandled promise rejection|private detail/i);
+});
+
 test('an option that is unknown or has no value is refused before a run', () => {
   const names = { values: ['--paseo', '--provider'], flags: ['--require-isolated-network'] };
   const value = readOptions(['--paseo', '0.16.2', '--require-isolated-network'], names);
