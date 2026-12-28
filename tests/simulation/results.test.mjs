@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { lanes } from './lanes.mjs';
 import { readOptions } from './options.mjs';
-import { concludeRun, createResult, failureKind, laneProblems, resultName, writeResult } from './results.mjs';
+import { concludeRun, createResult, failureKind, failureReport, laneProblems, resultName, writeResult } from './results.mjs';
 import { expectedChecks } from './suites.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -19,6 +19,15 @@ const passing = (over = {}) => {
   return recorder.finish({ requests: { claude: 4 }, refused: 0 });
 };
 const problems = (results, expected = [lane]) => laneProblems(results, { lanes: expected, sha: SHA });
+
+test('a failure tells why the connection was lost and how the daemon log ends', () => {
+  const log = () => `${Array.from({ length: 50 }, (_, line) => `line ${line}`).join('\n')}\n{"metrics":"${'x'.repeat(5000)}","msg":"the daemon crashed"}\n`;
+  const client = { getConnectionState: () => ({ status: 'disconnected' }), lastError: 'Transport closed (code 1006)' };
+  const report = failureReport(new Error('Transport not connected', { cause: new Error('socket hang up') }), { client, log });
+  for (const part of [/Transport not connected/, /socket hang up/, /disconnected; last error: Transport closed \(code 1006\)/, /"msg":"the daemon crashed"}$/]) assert.match(report, part);
+  assert.doesNotMatch(report, /^line 0$|x{1000}/m);
+  assert.match(failureReport(new Error('later'), { client: null, log }), /closed by the run/);
+});
 
 test('an option that is unknown or has no value is refused before a run', () => {
   const names = { values: ['--paseo', '--provider'], flags: ['--require-isolated-network'] };
