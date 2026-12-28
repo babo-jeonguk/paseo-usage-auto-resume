@@ -110,7 +110,7 @@ test('a process of the run that the system refuses to end fails the run, but doe
 });
 
 test('the daemon gives each CLI what keeps a pinned install from replacing itself', async (t) => {
-  const providers = await providerConfig({ root: await folder(t), suites: Object.keys(PROVIDERS), binaries: {}, paseoVersion: '0.22.4', modelUrl: 'http://127.0.0.1:1', proxyUrl: 'http://127.0.0.1:2' });
+  const providers = await providerConfig({ root: await folder(t), suites: Object.keys(PROVIDERS), binaries: {}, modelUrl: 'http://127.0.0.1:1', proxyUrl: 'http://127.0.0.1:2' });
   const given = (name, policy) => Object.fromEntries(Object.keys(policy).map((key) => [key, providers[name].env[key]]));
   for (const [name, { selfUpdate }] of Object.entries(PROVIDERS)) {
     assert.equal(selfUpdate, SELF_UPDATE_OFF[name], `${name}: the catalog and the daemon share one policy`);

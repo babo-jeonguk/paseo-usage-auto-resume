@@ -10,7 +10,7 @@ The following are real:
 - The CLIs.
 - The plugin's hooks, 30-second tick, settings, store and history.
 
-During UI checks the harness wraps the installed screen’s navigation to log the host capability and the exact request before forwarding it to Paseo. Both Open buttons must send the expected request and select the destination tab.
+During UI checks the harness wraps the installed screen’s navigation to log the exact request before forwarding it to Paseo. Both Open buttons must send the expected request and select the destination tab.
 
 Three things are replaced:
 - **Model APIs.** `fake-models.mjs` serves Anthropic Messages, OpenAI Responses, Gemini and OpenAI-compatible chat completions on one local port. Each answers normally or with its usage-limit error.
@@ -27,14 +27,14 @@ No model request leaves the host and no real account is used. Each CLI runs with
 ## Requirements
 
 - Node 22 or later.
-- `@getpaseo/cli` **0.16.0 or later**, installed in its own prefix: `npm i --prefix /tmp/paseo-<v> @getpaseo/cli@<v>`. Do not use the CLI that runs your own daemon's home. The plugin requires Paseo 0.16, so older daemons cannot install it.
+- `@getpaseo/cli` **0.18.2 or later**, installed in its own prefix: `npm i --prefix /tmp/paseo-<v> @getpaseo/cli@<v>`. Do not use the CLI that runs your own daemon's home. The plugin requires Paseo 0.18.2, so older daemons cannot install it.
 - The CLIs to test (`claude`, `codex`, `agy`, and `opencode` for `--suites opencode`). Windows also needs Git on `PATH` for the GitHub install; portable MinGit is enough.
 - `--ui 1` needs Playwright and a Chromium-based browser. Set `PW_ROOT` to the `node_modules` directory that holds `playwright`. `CHROME` picks the browser binary; without it, Linux uses Playwright's Chromium and Windows uses the installed Microsoft Edge, so Windows needs no browser download (`npm i --prefix <dir> playwright` is enough).
 
 ## Run
 
 ```bash
-node e2e/e2e.mjs --label linux-0.16.0 --cli /tmp/paseo-0.16.0/node_modules/@getpaseo/cli \
+node e2e/e2e.mjs --label linux-0.18.2 --cli /tmp/paseo-0.18.2/node_modules/@getpaseo/cli \
   --root /tmp/uar-e2e-run --suites claude,codex,antigravity,opencode \
   --claude ~/.local/bin/claude --codex ~/.local/bin/codex --agy ~/.local/bin/agy --opencode ~/.opencode/bin/opencode \
   --from v1.3.2 --to main [--ui 1] [--min 1] [--only 17,18]
@@ -50,7 +50,7 @@ node e2e/e2e.mjs --label linux-0.16.0 --cli /tmp/paseo-0.16.0/node_modules/@getp
 | `--min 1` | Skips items 9–11, 16, the newer sections (17–20) and the `--ui 1` phase |
 | `--ui 1` | Also runs `ui-steps.mjs` in the web app (items 4, 5, 6, 9, 12, 15, 21, 22 and 23). On Paseo 0.19 and later it answers **Allow** when the app asks whether to run the plugin |
 | `--only` | Runs only the listed newer sections (`17`, `18`, `19`, `20`); items 1–16 always run |
-| `--agy` | Path to the `agy` binary. The harness configures it as `[path]` on Paseo 0.16 and as `[path, "acp", "--disable-telemetry"]` on Paseo 0.17 and later, which starts Antigravity as an ACP server |
+| `--agy` | Path to the `agy` binary. The harness configures it as `[path, "acp", "--disable-telemetry"]`, which starts Antigravity as an ACP server |
 | `--opencode` | Path to the `opencode` binary, for `--suites opencode` |
 | `--model` | OpenCode model the fake `opencode-go` provider serves (default `opencode-go/deepseek-v4.1-flash`) |
 | `--upgrade-cli` | A newer `@getpaseo/cli` directory; see [Upgrade check](#upgrade-check) |
@@ -96,7 +96,7 @@ Each run writes `results.json` (one row per checked item), `daemon.log` and `mod
 
 Items 17 and 18 turn the background switch through Paseo's settings API (`settings.providers.write`), because a direct file edit does not notify the plugin's settings subscribers. Codex and Antigravity run items 3, 6, 7, 9, 11 and 16; OpenCode runs 19a–c instead of item 3, because its limit message carries no reset. The fake-request total, the refused connections and the harness's longest event-loop stall (`loopMaxMs`) are printed in the final `SUMMARY` line. The harness keeps one daemon session open for the whole run, and the daemon closes a session that sends nothing for 45 seconds, so the harness must not block its event loop: it runs the `paseo` CLI asynchronously.
 
-Items 6 and 7 report what the continue led to, from the final reads: whether its turn ended, whether the plugin handled that turn end (the delivered reservation is no longer being sent), whether a limit notice in the provider's error form followed it, and which reservation is left. They pass when the turn ended and was handled and either no row is left with no notice after the continue, or, for Antigravity only, a new pending reservation other than the one just continued is left after such a notice, which is a NOTE. A notice that cannot be read fails. On Paseo 0.16, agy can replay the earlier 429 after the continue's reply (seen in some runs, not all) and the plugin reserves it again, which is a NOTE; on Paseo 0.17.0-beta.1 and 0.17.1 no replay was seen and the row is cleared.
+Items 6 and 7 report what the continue led to, from the final reads: whether its turn ended, whether the plugin handled that turn end (the delivered reservation is no longer being sent), whether a limit notice in the provider's error form followed it, and which reservation is left. They pass when the turn ended and was handled and either no row is left with no notice after the continue, or, for Antigravity only, a new pending reservation other than the one just continued is left after such a notice, which is a NOTE. A notice that cannot be read fails. The NOTE covers agy replaying the earlier 429 after the continue's reply, which makes the plugin reserve it again. It was seen in some runs on Paseo 0.16 and in none on 0.17.0-beta.1 or 0.17.1, where the row is cleared.
 
 Time is advanced through the reschedule RPC, or by editing `jobs.json` to a past due time and letting the real tick fire. The tick cannot move a reservation earlier than its reset plus two minutes.
 
@@ -122,14 +122,12 @@ Each job uploads its results directory, including the daemon log and screenshots
 Reservations made on one Paseo version must survive the next. Run this when the Paseo line changes:
 
 ```bash
-node e2e/e2e.mjs --label upgrade-0.16-0.17 --cli /tmp/paseo-0.16.2/node_modules/@getpaseo/cli \
-  --upgrade-cli /tmp/paseo-0.17.1/node_modules/@getpaseo/cli --root /tmp/uar-e2e-upgrade --suites codex,antigravity \
+node e2e/e2e.mjs --label upgrade-0.18-0.19 --cli /tmp/paseo-0.18.2/node_modules/@getpaseo/cli \
+  --upgrade-cli /tmp/paseo-0.19.3/node_modules/@getpaseo/cli --root /tmp/uar-e2e-upgrade --suites codex,antigravity \
   --codex ~/.local/bin/codex --agy ~/.local/bin/agy --from v1.3.2 --to main --min 1
 ```
 
-With `--upgrade-cli`, each Codex and Antigravity suite makes its limit (item 3) and tick reservations on the `--cli` version. The `upgrade` step then stops the daemon, switches to the newer CLI on the same home, rewrites the `--agy` command for that version, checks that every reservation is still listed, and opens the conversation of the tick reservation as the app does, which loads the agent on the newer version. The other agent stays closed. Items 6 and 7 then send them on the newer version, through **Resume now** and the tick. Each must send exactly one continue into the same agent; a reservation canceled as `model_changed` fails the item. Paseo's own restart recovery stays off during the upgrade check; restart-recovery items 18a, 18b and 18d turn it on.
-
-For Paseo 0.16 to 0.17, Codex needs CLI 0.121.0 or later to reopen a conversation that 0.16 started.
+With `--upgrade-cli`, each Codex and Antigravity suite makes its limit (item 3) and tick reservations on the `--cli` version. The `upgrade` step then stops the daemon, switches to the newer CLI on the same home, checks that every reservation is still listed, and opens the conversation of the tick reservation as the app does, which loads the agent on the newer version. The other agent stays closed. Items 6 and 7 then send them on the newer version, through **Resume now** and the tick. Each must send exactly one continue into the same agent; a reservation canceled as `model_changed` fails the item. Paseo's own restart recovery stays off during the upgrade check; restart-recovery items 18a, 18b and 18d turn it on.
 
 ## Not covered
 

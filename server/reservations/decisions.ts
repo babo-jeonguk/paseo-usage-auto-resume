@@ -63,8 +63,8 @@ export function turnAction(row: ResumeJob | null, agent: PaseoAgent | null, even
 
 /**
  * COMPAT(antigravityModelSuffix): added in v0.17.0, remove once floor >= v0.17.0 and no reservation saved on 0.16 remains.
- * Paseo 0.16 saved an Antigravity model as `<model>-<thinking level>`. Paseo 0.17 reports the model and one of these
- * thinking levels apart.
+ * A reservation saved on Paseo 0.16 holds its Antigravity model as `<model>-<thinking level>` and can still be pending
+ * after an upgrade to a supported Paseo, which reports the model and one of these thinking levels apart.
  */
 const ANTIGRAVITY_THINKING_SUFFIXES = new Set(["xhigh", "high", "medium", "low", "minimal"]);
 

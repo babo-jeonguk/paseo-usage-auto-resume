@@ -21,7 +21,7 @@ At the scheduled time, the plugin checks whether it can send the message. If the
 
 ## Requirements
 
-- **Paseo app and daemon 0.16.0 or later** with plugins enabled in **Settings → Plugins**.
+- **Paseo app and daemon 0.18.2 or later** with plugins enabled in **Settings → Plugins**.
 - Sign in to the provider CLI on the daemon host or configure a [trusted gateway](#trusted-gateways) for Claude or Codex.
 - **OpenCode 2.2.2 or later** for OpenCode agents.
 
@@ -34,7 +34,9 @@ At the scheduled time, the plugin checks whether it can send the message. If the
 
 The plugin excludes known API billing routes. Parent agents manage their own subagents. See [account verification](docs/accounts.md) for supported sign-ins and exceptions.
 
-On Paseo 0.17+, include `acp` in custom Antigravity launch commands. Reopening a Codex conversation from Paseo 0.16 on 0.17+ requires Codex CLI 0.121.0 or later.
+Include `acp` in custom Antigravity launch commands.
+
+If you still have Codex conversations started on Paseo 0.16, reopening them requires Codex CLI 0.121.0 or later.
 
 ## Install
 
@@ -56,7 +58,7 @@ If you see **Waiting for account verification** or **Waiting for usage verificat
 | Change several at once | Use the header switch for all pending resumes shown. |
 | Resume later | Select **+10m** or choose a time. Changing the time turns the resume on. |
 | Add a one-time message | Add **Extra instructions** to the reservation. |
-| Return to the conversation | Select the arrow icon beside the switch, when available. On supported clients, opening a conversation from a reservation or **Recent activity** selects only its host and clears project and label filters. |
+| Return to the conversation | Select the arrow icon beside the switch, when available. Opening a conversation from a reservation or **Recent activity** selects only its host and clears project and label filters. |
 | Check what happened | Expand **Recent activity** for results from the last 24 hours. |
 
 In the conversation, select **Auto Resume** beside the message box. If your limit lifted early, select **Resume now** and confirm. This also works when the switch is off. Required account and usage checks still apply.

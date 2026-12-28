@@ -31,7 +31,7 @@ async function use({ sandbox }, work) {
   host = await paseoHost({ cliDir, sandbox, clientId: 'uar-native-android' });
   resources = runResources(host);
   await resources.use(async () => {
-    await startFixture({ resources, sandbox, args, paseoVersion: host.version });
+    await startFixture({ resources, sandbox, args });
     await work();
   }, { deadlineMs: 60 * 60_000 });
 }

@@ -19,7 +19,7 @@ Pinned versions                          Check workflow
 | --- | --- |
 | Do types, tests and lint pass? | `npm run check` |
 | Does every pinned Paseo build and load the plugin? | `npm run test:bundle` |
-| Does a committed change survive a real limit on one Paseo and provider? | `npm run test:simulation -- --paseo 0.16.0 --provider claude --cli-path <executable>` ([options](../tests/simulation/README.md)) |
+| Does a committed change survive a real limit on one Paseo and provider? | `npm run test:simulation -- --paseo 0.18.2 --provider claude --cli-path <executable>` ([options](../tests/simulation/README.md)) |
 | Does one commit pass the checks and bundles, unaffected by later edits? | `npm run test:snapshot` ([guide](snapshot.md)) |
 | Does that commit also pass this platform's weekly simulations? | `npm run test:release` |
 | Do installation, update, rollback and the web app work? | The [End-to-end workflow](../e2e/README.md#run-on-github), or `npm run test:e2e -- <options>` ([guide](../e2e/README.md)) |
@@ -33,10 +33,10 @@ npm ci --prefix tests/simulation --ignore-scripts
 
 ## Reproduce a failed SDK lane
 
-Work in a disposable clean checkout, because the patch replaces the installed SDK. For Paseo 0.16.0, run
+Work in a disposable clean checkout, because the patch replaces the installed SDK. For Paseo 0.18.2, run
 
 ```sh
-git apply tests/ci/sdk-locks/0.16.0.patch
+git apply tests/ci/sdk-locks/0.18.2.patch
 npm ci --ignore-scripts
 git restore package.json package-lock.json
 npm run check

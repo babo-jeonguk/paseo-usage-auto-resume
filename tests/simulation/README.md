@@ -8,7 +8,7 @@ Needs Node 24, Git, the provider's CLI and the pinned Paseo versions:
 
 ```bash
 npm ci --prefix tests/simulation --ignore-scripts
-node tests/simulation/run.mjs --paseo 0.16.0 --provider claude --cli-path "$(command -v claude)"
+node tests/simulation/run.mjs --paseo 0.18.2 --provider claude --cli-path "$(command -v claude)"
 ```
 
 | Option | Meaning |
@@ -29,7 +29,7 @@ CLIs get a proxy that refuses every connection, but a program can ignore a proxy
 
 ```bash
 unshare --map-root-user --net bash -c 'ip link set lo up && exec unshare --map-user="$1" --map-group="$2" "${@:3}"' bash "$(id -u)" "$(id -g)" \
-  node tests/simulation/run.mjs --require-isolated-network --paseo 0.16.0 --provider claude --cli-path "$(command -v claude)"
+  node tests/simulation/run.mjs --require-isolated-network --paseo 0.18.2 --provider claude --cli-path "$(command -v claude)"
 ```
 
 Only bringing loopback up needs root. The inner `unshare` gives your own user back, because the Claude runs fail as root. Where the system does not let users create namespaces, as on Ubuntu 24.04, create it with `sudo` and drop to your user as the simulation job in [check.yml](../../.github/workflows/check.yml) does.

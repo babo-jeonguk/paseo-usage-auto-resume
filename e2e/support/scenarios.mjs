@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { API, agyCmd, limitWith } from './providers.mjs';
+import { API, limitWith } from './providers.mjs';
 import { PLUGIN } from './session.mjs';
 import { iso, sleep, waitFor } from './waits.mjs';
 
@@ -133,13 +131,10 @@ export function scenarios(s) {
     return `status ${status} after the restart; 1 continue reached the model in the same agent's timeline, history continued; Resume now on another closed agent: ${pressed.evidence}`;
   };
 
-  const upgrade = async (host, home, limited, cliDir, agy) => {
+  const upgrade = async (host, limited, cliDir) => {
     const from = host.version;
     await resources.stop();
     host.switchTo(cliDir);
-    const file = join(home, 'config.json'), current = JSON.parse(await readFile(file, 'utf8'));
-    if (current.agents?.providers?.antigravity) Object.assign(current.agents.providers.antigravity, agyCmd(agy, host.version));
-    await writeFile(file, JSON.stringify(current, null, 2));
     await resources.start();
     const listed = (await rpc('auto-resume.list')).jobs;
     const runtime = [];
@@ -150,7 +145,9 @@ export function scenarios(s) {
       // Opening a conversation, as the app does, loads the agent on the newer Paseo, which may report its model differently
       // from the one the reservation saved. The other agent must stay closed, as it is when its user presses Resume now on
       // the Auto Resume screen without opening the conversation first.
+      assert.equal(await agentStatus(ticked.agent.id), 'closed', `${ticked.agent.title} status before its conversation was opened`);
       await resources.client.fetchAgentTimeline(ticked.agent.id, { direction: 'tail', limit: 30 });
+      assert.equal(await agentStatus(ticked.agent.id), 'idle', `${ticked.agent.title} status after its conversation was opened`);
       assert.equal(await agentStatus(manual.agent.id), 'closed', `${manual.agent.title} status before Resume now`);
       const info = (await resources.client.fetchAgent(ticked.agent.id))?.agent?.runtimeInfo;
       runtime.push(`${ticked.job.model ?? 'none'} -> ${info?.model ?? 'none'}${info?.thinkingOptionId ? ' + ' + info.thinkingOptionId : ''}`);

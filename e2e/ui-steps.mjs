@@ -35,9 +35,8 @@ export async function uiPhase(run) {
       page.waitForEvent('console', { predicate: (event) => event.text().startsWith(prefix), timeout: 45000 }),
       page.getByRole('button', { name: `Open ${title}`, exact: true }).click(),
     ]);
-    const { supported, input } = JSON.parse(message.text().slice(prefix.length));
-    // COMPAT(focusHost): added in v0.17.0, remove `supported` and the request without `focusHost` once floor >= v0.17.0.
-    assert.deepEqual(input, supported ? { agentId, focusHost: true } : { agentId });
+    const { input } = JSON.parse(message.text().slice(prefix.length));
+    assert.deepEqual(input, { agentId, focusHost: true });
     const tab = page.getByTestId('workspace-tab-agent_' + agentId);
     await expect(tab).toBeVisible({ timeout: 45000 });
     await expect(tab).toHaveAttribute('aria-selected', 'true', { timeout: 45000 });
@@ -83,9 +82,7 @@ export async function uiPhase(run) {
       await expect(radio(left)).toHaveAttribute('aria-checked', 'false');
     }
   };
-  // Paseo 0.16.0 opens the installed plugin's row as a detail page that renders its settings; there
-  // is no Settings button in the row. An "Updates" row with the same name can sit above the
-  // installed one, so take the last match.
+  // An "Updates" row with the same name can sit above the installed one, so take the last match.
   let pluginRowSnapshot = '';
   const openSettings = async () => {
     await page.goto(origin);

@@ -22,9 +22,9 @@ async function replaceFile(path, text) {
   }
 }
 
-export async function startFixture({ resources, sandbox, args, paseoVersion }) {
+export async function startFixture({ resources, sandbox, args }) {
   const { modelUrl, proxyUrl } = await startLocalServices(resources, sandbox.files);
-  const providers = await providerConfig({ root: sandbox.root, suites: ['claude'], binaries: { claude: args.claude }, paseoVersion, modelUrl, proxyUrl });
+  const providers = await providerConfig({ root: sandbox.root, suites: ['claude'], binaries: { claude: args.claude }, modelUrl, proxyUrl });
   await writeDaemonHome(sandbox.home, { providers });
   await resources.start();
 }

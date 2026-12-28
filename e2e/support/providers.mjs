@@ -11,15 +11,11 @@ export const SELF_UPDATE_OFF = {
 };
 
 const withCmd = (bin) => bin ? { command: [bin] } : {};
-// Paseo 0.17 runs Antigravity as an ACP server and requires the subcommand in a command override.
-export const agyCmd = (bin, paseoVersion) => {
-  // COMPAT(antigravityAcp): added in v0.17.0, remove the version check and the command without `acp` once floor >= v0.17.0.
-  const [major, minor] = paseoVersion.split('.').map(Number);
-  return !bin ? {} : major > 0 || minor >= 17 ? { command: [bin, 'acp', '--disable-telemetry'] } : { command: [bin] };
-};
+// Paseo runs Antigravity as an ACP server and requires the subcommand in a command override.
+const agyCmd = (bin) => bin ? { command: [bin, 'acp', '--disable-telemetry'] } : {};
 
 // Each CLI gets an empty config home under `root` and the fake API and refusing proxy as its only endpoints.
-export async function providerConfig({ root, suites, binaries, paseoVersion, modelUrl, proxyUrl, openCodeModel = OPENCODE_MODEL, claudeExtra = {} }) {
+export async function providerConfig({ root, suites, binaries, modelUrl, proxyUrl, openCodeModel = OPENCODE_MODEL, claudeExtra = {} }) {
   const proxyEnv = { HTTPS_PROXY: proxyUrl, HTTP_PROXY: proxyUrl, NO_PROXY: '127.0.0.1,localhost', https_proxy: proxyUrl, http_proxy: proxyUrl, no_proxy: '127.0.0.1,localhost' };
   const claudeEnv = (dir) => ({ CLAUDE_CODE_OAUTH_TOKEN: 'e2e-fixture-only', ANTHROPIC_BASE_URL: modelUrl, CLAUDE_CONFIG_DIR: join(root, dir),
     ...claudeExtra, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', ...SELF_UPDATE_OFF.claude, ...proxyEnv });
@@ -38,7 +34,7 @@ export async function providerConfig({ root, suites, binaries, paseoVersion, mod
     const agyHome = join(root, 'agy-home');
     await mkdir(join(agyHome, '.gemini', 'antigravity-cli'), { recursive: true });
     await writeFile(join(agyHome, '.gemini', 'antigravity-cli', 'settings.json'), '{"modelProvider":"gemini"}');
-    providers.antigravity = { ...agyCmd(binaries.antigravity, paseoVersion), env: { HOME: agyHome, USERPROFILE: agyHome, GEMINI_API_KEY: 'e2e-fixture-only', GOOGLE_GEMINI_BASE_URL: modelUrl, ...SELF_UPDATE_OFF.antigravity, ...proxyEnv } };
+    providers.antigravity = { ...agyCmd(binaries.antigravity), env: { HOME: agyHome, USERPROFILE: agyHome, GEMINI_API_KEY: 'e2e-fixture-only', GOOGLE_GEMINI_BASE_URL: modelUrl, ...SELF_UPDATE_OFF.antigravity, ...proxyEnv } };
   }
   if (suites.includes('opencode')) {
     // OpenCode keeps config/data/state/cache under XDG homes; its opencode-go provider points at the

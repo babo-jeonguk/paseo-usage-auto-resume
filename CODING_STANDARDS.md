@@ -24,12 +24,12 @@ Trace permission to act back to the evidence for this agent, session and route. 
 
 ## Paseo compatibility
 
-The app and the daemon update separately, so one side's version does not tell what the other supports. Branch on whether the running side supplies the feature, such as `theme.fontSize` or `navigation.supportsFocusHost`, rather than on a version number. If the feature itself cannot be detected, another that first shipped in the same release can stand in for it. Say so at the check. Only the E2E harness, which chooses its Paseo, may compare versions. Keep the checks for a feature in one module.
+The app and the daemon update separately, so one side's version does not tell what the other supports. Branch on whether the running side supplies the feature, such as `theme.fontSize`, rather than on a version number. If the feature itself cannot be detected, another that first shipped in the same release can stand in for it. Say so at the check. Only the E2E harness, which chooses its Paseo, may compare versions. Keep the checks for a feature in one module.
 
 Tag every shim for an older Paseo at the site that must be deleted. Name the first Paseo version that has the feature, any other condition for removal, such as saved data, and what to keep if only part of the site goes:
 
 ```ts
-// COMPAT(focusHost): added in v0.17.0, remove once floor >= v0.17.0.
+// COMPAT(themeFontSize): added in v0.21.0, remove once floor >= v0.21.0.
 ```
 
 The floor is the minimum Paseo version in [paseo-plugin.json](paseo-plugin.json). When raising it, run `git grep "COMPAT("` and remove the shims it no longer needs. Flag compatibility hidden in an untagged fallback, including `??`.

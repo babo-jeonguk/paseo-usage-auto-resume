@@ -25,8 +25,8 @@ const checks = {
     state.manual = await limited('Resume now');
     return state.tick.evidence;
   },
-  async upgraded({ host, home, scenario, state, upgradeCli, binary }) {
-    return scenario.upgrade(host, home, [{ manual: state.manual, tick: state.tick }], upgradeCli, binary);
+  async upgraded({ host, scenario, state, upgradeCli }) {
+    return scenario.upgrade(host, [{ manual: state.manual, tick: state.tick }], upgradeCli);
   },
   async 'tick-continues-once'({ session: s, scenario, provider, state }) {
     const result = noted(await scenario.tick(provider, state.tick.agent, state.tick.job));

@@ -10,7 +10,7 @@ You can close the app while the Paseo daemon keeps running. If you come back ear
 
 ## Requirements
 
-Use Paseo app and daemon **0.16.0 or later** with plugins enabled. Keep the daemon host awake. Sign in to the provider CLI there or configure a trusted Claude or Codex gateway.
+Use Paseo app and daemon **0.18.2 or later** with plugins enabled. Keep the daemon host awake. Sign in to the provider CLI there or configure a trusted Claude or Codex gateway.
 
 For direct subscriptions, the plugin checks ChatGPT, claude.ai and OpenCode Go usage before sending. If Claude confirms that a setup token cannot read the profile, the plugin follows the limit notice instead. Other verification failures delay the resume. Antigravity follows the limit notice. OpenCode free models rely on recorded free-usage limits. OpenCode requires **2.2.2 or later**.
 

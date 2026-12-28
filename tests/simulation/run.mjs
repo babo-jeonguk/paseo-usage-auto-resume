@@ -96,7 +96,7 @@ const { sha, sandbox, binary, upgradeCli, host } = await prepare().catch((error)
 
 const resources = runResources(host);
 const session = pluginSession({ resources, paseo: host.paseo, sandbox, defaultMark: DEFAULT_CONTINUE_PROMPT });
-const context = { session, resources, host, provider, sha, binary, upgradeCli, home: sandbox.home, scenario: scenarios(session), state: {}, source };
+const context = { session, resources, host, provider, sha, upgradeCli, scenario: scenarios(session), state: {}, source };
 const ports = [];
 const told = new WeakSet();
 const connected = () => { try { return resources.client; } catch { return null; } };
@@ -131,7 +131,7 @@ try {
   await resources.use(async () => {
     const { modelUrl, proxyUrl } = await startLocalServices(resources, sandbox.files);
     ports.push(portOf(modelUrl), portOf(proxyUrl));
-    await writeDaemonHome(sandbox.home, { recoveryMark: 'unused', providers: await providerConfig({ root, suites: [provider], binaries: { [provider]: binary }, paseoVersion: host.version, modelUrl, proxyUrl }) });
+    await writeDaemonHome(sandbox.home, { recoveryMark: 'unused', providers: await providerConfig({ root, suites: [provider], binaries: { [provider]: binary }, modelUrl, proxyUrl }) });
     await resources.start();
     await session.openWorkspace('UAR simulation');
     for (const { id, run } of suiteChecks({ suite, provider })) await timed(id, () => run(context));

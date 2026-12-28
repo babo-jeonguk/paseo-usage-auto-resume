@@ -13,7 +13,8 @@ export function lanes(profile, versions = paseoPackages.keys()) {
     return PROVIDERS.map(provider => ({ ...job, provider, suite: full ? 'full' : 'smoke' }));
   });
   if (profile === 'pr') return checks;
-  // Codex and Antigravity change how Paseo runs them after the oldest line.
+  // Paseo has changed how it runs Codex and Antigravity from one line to the next, which puts their saved conversations
+  // at risk in an upgrade.
   const target = jobs.find(job => job.platform === 'linux' && job.paseo === second);
   if (!target) throw new Error('Weekly upgrades require two pinned Paseo versions');
   return checks.concat(['codex', 'antigravity'].map(provider => ({ ...target, provider, suite: 'upgrade', upgradeFrom: oldest })));
