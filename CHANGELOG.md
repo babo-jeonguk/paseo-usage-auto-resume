@@ -2,6 +2,28 @@
 
 All notable user-facing changes to Usage Auto Resume are documented in this file.
 
+## 1.5.0 - 2026-12-28
+
+### Added
+
+- Added trusted subscription gateways for Claude and Codex: once you confirm a provider's gateway address in the plugin settings, its agents resume after the gateway's usage limit notice. An address found in the provider's configuration is suggested, and nothing is trusted until you confirm it (#57 by @kushaldotdev, #62 by @sudosz, #81, #82, #83)
+- Added usage checks before sending through a trusted codex-lb gateway; when its usage cannot be read, the resume follows the limit notice (#62 by @sudosz)
+
+### Changed
+
+- Changed a Claude gateway set only in Claude's settings files to count as API billing until you trust it, like one set in the environment (#57 by @kushaldotdev, #83)
+
+### Fixed
+
+- Fixed all other reservations being lost when the reservation file could not be read for a moment while one was being changed (#77)
+- Fixed a stop missed during a daemon crash getting no reservation when a continue was being sent to that agent at the time (#72)
+- Fixed a turn that ended late, or while another prompt was queued, creating, finishing or clearing the reservation of a different turn (#63)
+- Fixed a continue being sent, canceled or postponed on an outdated check when the agent's session was closed, reopened or replaced during the check (#64)
+- Fixed the **Resume now** question staying open for a new reservation at the same time as the one it was asked for (#69)
+- Fixed the time editor closing and losing the typed time when that time was no longer allowed on **Save** (#69)
+- Fixed a failed change in the **Auto Resume** list undoing changes to other reservations, and a reservation that had moved being shown as changed (#67, #71)
+- Fixed the log quoting part of a damaged reservation or history file, which could include extra instructions (#95)
+
 ## 1.4.6 - 2026-12-21
 
 ### Changed
