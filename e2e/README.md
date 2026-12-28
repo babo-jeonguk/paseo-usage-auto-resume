@@ -106,7 +106,7 @@ The [End-to-end workflow](../.github/workflows/e2e.yml) runs the simulation with
 gh workflow run e2e.yml --ref main [-f from=<release>] [-f to=<commit>]
 ```
 
-`from` defaults to the latest tag and `to` to the head of the selected branch. Both must be pushed.
+`to` defaults to the head of the selected branch and `from` to the latest tag before `to`. Both must be pushed.
 
 | Lane | Runs |
 |---|---|
