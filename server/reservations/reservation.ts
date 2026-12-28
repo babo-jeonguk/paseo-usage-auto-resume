@@ -1,6 +1,6 @@
 import type { Waiting } from "../../shared/rpc";
 import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS } from "../../shared/schedule";
-import { ACCOUNT_CHANGED, canceled, CLI_CHANGED, isLater, laterTime, NEW_MESSAGE, type Outcome } from "./decisions";
+import { ACCOUNT_CHANGED, canceled, CLI_CHANGED, isLater, laterTime, NEW_MESSAGE, type Cancellation, type Outcome } from "./decisions";
 import { usageHold, type SubscriptionCheck } from "../accounts/quota";
 import { sameRoute, withRoute, type LaunchContext } from "../session/session-launch";
 import type { ResumeJob, StoredRow } from "./reservation-row";
@@ -72,7 +72,7 @@ export type PlannedStop = Omit<Stop, "plan"> & { plan: Plan | (() => Plan | null
 
 export type Replan =
   | null
-  | { write: ResumeJob; end?: Outcome }
+  | { write: ResumeJob; end?: Cancellation }
   | { end: Outcome };
 
 /**
@@ -135,7 +135,7 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
  * The new message must be checked here as well as at the turn event: another stop may have stored this reservation
  * after that event read the agent.
  */
-function priorOf(current: ResumeJob | null, stop: Pick<Stop, "provider" | "cli" | "baseline">): { kept: ResumeJob | null; previous: ResumeJob | null; end?: Outcome } {
+function priorOf(current: ResumeJob | null, stop: Pick<Stop, "provider" | "cli" | "baseline">): { kept: ResumeJob | null; previous: ResumeJob | null; end?: Cancellation } {
   if (current && current.provider !== stop.provider) {
     return { kept: null, previous: null, end: current.state === "pending" ? canceled("provider_changed", `provider changed to ${stop.provider}`) : undefined };
   }

@@ -10,8 +10,6 @@ export function defaultStorePath(): string {
   return join(home, "plugin-data", "usage-auto-resume", "jobs.json");
 }
 
-const isJob = (row: StoredRow): row is ResumeJob => row.state !== "settled";
-
 /** Only `row` shows settled stops. To every other reader their agents have no reservation. */
 export function createJobStore(path = defaultStorePath(), onChange?: () => void) {
   const file = createRowFile<StoredRow>({
@@ -24,7 +22,7 @@ export function createJobStore(path = defaultStorePath(), onChange?: () => void)
 
   return {
     conflicts: createConflictStore(join(dirname(path), "route-conflicts.json")),
-    list: async () => (await file.list()).filter(isJob),
+    list: async () => (await file.list()).flatMap((row) => reservationOf(row) ?? []),
     row: async (agentId: string) => (await file.list()).find((row) => row.agentId === agentId) ?? null,
     update: (
       agentId: string,
@@ -36,9 +34,8 @@ export function createJobStore(path = defaultStorePath(), onChange?: () => void)
         if (changed === undefined || (changed === null && row === null)) return { result: reservationOf(row) };
         const rest = rows.filter((entry) => entry.agentId !== agentId);
         if (changed === null) return { rows: rest, result: null };
-        if (changed.state === "settled") return { rows: [...rest, changed], result: null };
-        const next = { ...changed, id: changed.id ?? randomUUID() };
-        return { rows: [...rest, next], result: next };
+        const next: StoredRow = changed.state === "settled" ? changed : { ...changed, id: changed.id ?? randomUUID() };
+        return { rows: [...rest, next], result: reservationOf(next) };
       }),
   };
 }
