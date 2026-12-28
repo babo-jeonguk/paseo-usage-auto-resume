@@ -1,4 +1,4 @@
-import type { ResumeJob } from "./reservation-row";
+import { reservationOf, type ResumeJob, type StoredRow } from "./reservation-row";
 import type { JobStore } from "./store";
 
 export async function pinOf(store: JobStore, agentId: string, dueAt?: string): Promise<{ id: string; dueAt: string }> {
@@ -7,5 +7,7 @@ export async function pinOf(store: JobStore, agentId: string, dueAt?: string): P
 }
 
 /** Changes the agent's reservation; without one the file stays as it is. */
-export const edited = (patch: Partial<ResumeJob>) => (row: { state: string } | null): ResumeJob | undefined =>
-  row && "dueAt" in row ? { ...(row as ResumeJob), ...patch } : undefined;
+export const edited = (patch: Partial<ResumeJob>) => (row: StoredRow | null): ResumeJob | undefined => {
+  const job = reservationOf(row);
+  return job ? { ...job, ...patch } : undefined;
+};
