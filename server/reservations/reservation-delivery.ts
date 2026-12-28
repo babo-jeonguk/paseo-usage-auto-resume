@@ -1,7 +1,7 @@
 import type { ResumeNowResult, Waiting } from "../../shared/rpc";
 import { isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../../shared/settings";
 import { forGatewayCheck, type SubscriptionReader } from "../accounts/account-request";
-import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, CLI_CHANGED, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
+import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, CLI_CHANGED, laterTime, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { continuePrompt } from "./continue-prompt";
 import type { GatewayTrust, ProviderTrust } from "../accounts/gateway-trust";
 import type { AgentRead, Paseo } from "../paseo/paseo";
@@ -146,7 +146,11 @@ export function createReservationDelivery(deps: {
       if (gate && typeof gate === "object") return cancel({ ...gate, title });
       if (gate === "wait") return { result: "busy" };
       if (gate === "skip") {
-        const removed = await rows.retire(job.agentId, { kind: "checkedSkip", checked: job, at }, { outcome: "skipped", detail: "turned off in Auto Resume" });
+        const removed = await rows.retire(
+          job.agentId,
+          { kind: "checkedSkip", checked: job },
+          { outcome: "skipped", detail: "turned off in Auto Resume", through: laterTime(job.baseline, at.toISOString()) },
+        );
         return removed ? { result: "skipped" } : stale();
       }
       return agent!;

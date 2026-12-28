@@ -39,23 +39,26 @@ export type StoredJob = z.infer<typeof JobSchema>;
 export type ResumeJob = StoredJob & { id: string };
 
 /**
- * What stays of a reservation that was skipped while turned off. Without it a scan would take the agent's stop for one
- * the plugin missed, and reserve it again.
+ * What stays of a reservation whose ending is settled (see `ENDING_STATUS`). Without it a scan would take the agent's
+ * stop for one the plugin missed, and reserve it again.
  */
-const SkippedStopSchema = z.object({
-  state: z.literal("skipped"),
+const SettledStopSchema = z.object({
+  state: z.literal("settled"),
   agentId: z.string(),
   provider: z.string(),
-  skippedAt: z.string(),
+  through: z.string(),
 });
 
-export type SkippedStop = z.infer<typeof SkippedStopSchema>;
+export type SettledStop = z.infer<typeof SettledStopSchema>;
 
-/** An agent has one row in the job file: its reservation or its skipped stop. */
-export type StoredRow = ResumeJob | SkippedStop;
+/** An agent has one row in the job file: its reservation or its settled stop. */
+export type StoredRow = ResumeJob | SettledStop;
+
+export const reservationOf = (row: StoredRow | null): ResumeJob | null =>
+  row !== null && row.state !== "settled" ? row : null;
 
 export const decodeRow = (raw: unknown): StoredRow | null =>
-  decodeResumeJob(raw) ?? SkippedStopSchema.safeParse(raw).data ?? null;
+  decodeResumeJob(raw) ?? SettledStopSchema.safeParse(raw).data ?? null;
 
 function decodeResumeJob(raw: unknown): ResumeJob | null {
   const checked = JobSchema.safeParse(raw);

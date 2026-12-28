@@ -10,7 +10,7 @@ import {
 } from "./reservation";
 import type { AtWrite } from "../session/session-freshness";
 import type { LaunchContext } from "../session/session-launch";
-import type { ResumeJob, SkippedStop } from "./reservation-row";
+import { reservationOf, type ResumeJob, type StoredRow } from "./reservation-row";
 import type { JobStore } from "./store";
 
 type FullPin = Required<Pin>;
@@ -19,6 +19,12 @@ type Origin = { kind: "scan" } | { kind: "turn"; seen: TurnSeen };
 type Remember = { identity?: string; launch?: ResumeJob["launch"] };
 type Hold = Remember & { renewsAt: Date | null; waiting: Waiting; usedUp: boolean; at: Date };
 type PlanFacts = { ended: { row: ResumeJob; outcome: Outcome } | null; written: ResumeJob | null };
+
+type Decision<T> =
+  | { kind: "leave"; result: T }
+  | { kind: "save"; job: ResumeJob; result: T }
+  | { kind: "end"; ending: Outcome; result: T }
+  | { kind: "clearSent"; result: T };
 
 type Claim =
   | { result: "claimed"; ticket: ClaimTicket }
@@ -31,8 +37,8 @@ type SendEnd =
 
 export interface StoredReservations {
   list(): Promise<ResumeJob[]>;
-  /** Only spares a scan the account check. `plan` asks again inside its write. */
-  scanWaits(stop: Pick<Stop, "agentId" | "provider" | "baseline">): Promise<boolean>;
+  /** Reads the agent's row once: tells a scan to leave its stop alone, or gives the reservation it has now. */
+  beforePlan(agentId: string, scan?: Pick<Stop, "provider" | "baseline">): Promise<{ previous: ResumeJob | null } | null>;
   plan(planned: PlannedStop, kind: "limit" | "overload", origin: Origin, guard: AtWrite, title: string | null): Promise<ResumeJob | null>;
   retire(agentId: string, request: Exclude<Retire, { kind: "turnSent" }>, outcome: Outcome, guard?: AtWrite): Promise<boolean>;
   clearFinished(agentId: string, seen: ResumeJob | null): Promise<void>;
@@ -68,13 +74,27 @@ export function createStoredReservations(deps: {
 
   async function transact<T>(
     agentId: string,
-    decide: (current: ResumeJob | null, skipped: SkippedStop | null) => { next: ResumeJob | SkippedStop | null | undefined; result: T },
+    decide: (current: ResumeJob | null, row: StoredRow | null) => Decision<T>,
   ): Promise<T> {
     let result!: T;
-    await store.update(agentId, (current, skipped) => {
-      const decided = decide(current, skipped);
-      result = decided.result;
-      return decided.next;
+    await store.update(agentId, (row) => {
+      const current = reservationOf(row);
+      const decision = decide(current, row);
+      result = decision.result;
+      switch (decision.kind) {
+        case "leave":
+          return undefined;
+        case "save":
+          return decision.job;
+        case "clearSent":
+          return current?.state === "sent" ? null : undefined;
+        case "end": {
+          if (!current) return undefined;
+          const through = decision.ending.through;
+          if (through === undefined) return null;
+          return { state: "settled", agentId, provider: current.provider, through };
+        }
+      }
     });
     return result;
   }
@@ -86,21 +106,23 @@ export function createStoredReservations(deps: {
     guard: AtWrite,
     title: string | null,
   ): Promise<ResumeJob | null> {
-    const outcome = await transact<PlanFacts>(planned.agentId, (current, skipped) => {
-      if (!guard()) return { next: undefined, result: { ended: null, written: null } };
-      const owned = origin.kind === "scan" ? !scanWaits(current ?? skipped, planned) : turnOwns(current, origin.seen);
-      if (!owned) return { next: undefined, result: { ended: null, written: null } };
+    const outcome = await transact<PlanFacts>(planned.agentId, (current, row) => {
+      if (!guard()) return { kind: "leave", result: { ended: null, written: null } };
+      const owned = origin.kind === "scan" ? !scanWaits(row, planned) : turnOwns(current, origin.seen);
+      if (!owned) return { kind: "leave", result: { ended: null, written: null } };
       const schedule = typeof planned.plan === "function" ? planned.plan() : planned.plan;
-      if (!schedule) return { next: undefined, result: { ended: null, written: null } };
+      if (!schedule) return { kind: "leave", result: { ended: null, written: null } };
       const stop: Stop = { ...planned, plan: schedule };
       const next = kind === "overload" ? replanOverload(current, stop, random) : replan(current, stop);
-      if (!next) return { next: undefined, result: { ended: null, written: null } };
+      if (!next) return { kind: "leave", result: { ended: null, written: null } };
       const ended = next.end && current ? { row: current, outcome: next.end } : null;
       if (ended) log(`${ended.outcome.outcome} ${stop.agentId}: ${ended.outcome.detail}`);
-      const job = next.write;
-      if (!job) return { next: null, result: { ended, written: null } };
-      log(`scheduled ${stop.agentId} (${stop.provider}) for ${job.dueAt}; ${job.kind === "overload" ? `overload retry ${job.overloadStep} of 3` : stop.plan.kind === "retry" ? `retry ${job.retries} of ${RETRY_DELAYS_MS.length}` : `reset ${job.resetAt ?? "unknown"}`}`);
-      return { next: job, result: { ended, written: job } };
+      if ("write" in next) {
+        const job = next.write;
+        log(`scheduled ${stop.agentId} (${stop.provider}) for ${job.dueAt}; ${job.kind === "overload" ? `overload retry ${job.overloadStep} of 3` : stop.plan.kind === "retry" ? `retry ${job.retries} of ${RETRY_DELAYS_MS.length}` : `reset ${job.resetAt ?? "unknown"}`}`);
+        return { kind: "save", job, result: { ended, written: job } };
+      }
+      return { kind: "end", ending: next.end, result: { ended, written: null } };
     });
     // The history must be written after `transact`, not inside it: every other change of a reservation would otherwise
     // wait for the history file.
@@ -115,14 +137,11 @@ export function createStoredReservations(deps: {
     guard?: AtWrite,
   ): Promise<boolean> {
     const removed = await transact<ResumeJob | null>(agentId, (current) => {
-      if (guard && !guard()) return { next: undefined, result: null };
+      if (guard && !guard()) return { kind: "leave", result: null };
       const r = retirement(current, request);
-      if (r === "removed") {
-        const skipped = request.kind === "checkedSkip"
-          ? { state: "skipped" as const, agentId, provider: request.checked.provider, skippedAt: request.at.toISOString() } : null;
-        return { next: skipped, result: current };
-      }
-      return { next: r === "cleared" ? null : undefined, result: null };
+      if (r === "removed") return { kind: "end", ending: outcome, result: current };
+      if (r === "cleared") return { kind: "clearSent", result: null };
+      return { kind: "leave", result: null };
     });
     if (!removed) return false;
     log(outcome.outcome === "interrupted" ? `dropped interrupted continue for ${agentId}` : `${outcome.outcome} ${agentId}: ${outcome.detail}`);
@@ -131,15 +150,20 @@ export function createStoredReservations(deps: {
   }
 
   async function clearFinished(agentId: string, seen: ResumeJob | null): Promise<void> {
-    await transact(agentId, (current) => ({
-      next: retirement(current, { kind: "turnSent", seen }) === "cleared" ? null : undefined,
-      result: undefined,
-    }));
+    await transact(agentId, (current) => {
+      if (retirement(current, { kind: "turnSent", seen }) === "cleared") return { kind: "clearSent", result: undefined };
+      return { kind: "leave", result: undefined };
+    });
   }
 
   const unsavedRoutes = new Map<string, (row: ResumeJob) => ResumeJob | undefined>();
   async function saveRoute(agentId: string, route: (row: ResumeJob) => ResumeJob | undefined): Promise<void> {
-    await transact(agentId, (row) => ({ next: row ? route(row) : undefined, result: undefined }));
+    await transact(agentId, (current) => {
+      if (!current) return { kind: "leave", result: undefined };
+      const next = route(current);
+      if (!next) return { kind: "leave", result: undefined };
+      return { kind: "save", job: next, result: undefined };
+    });
     if (unsavedRoutes.get(agentId) === route) unsavedRoutes.delete(agentId);
   }
 
@@ -165,10 +189,10 @@ export function createStoredReservations(deps: {
     if (!current()) return "stale";
     if (!verified(checked, facts)) return "kept";
     const applied = await transact<boolean>(checked.agentId, (row) => {
-      if (!current() || !row || !isSameJob(row, checked)) return { next: undefined, result: false };
+      if (!current() || !row || !isSameJob(row, checked)) return { kind: "leave", result: false };
       const next = verified(row, facts);
-      if (!next) return { next: undefined, result: false };
-      return { next, result: true };
+      if (!next) return { kind: "leave", result: false };
+      return { kind: "save", job: next, result: true };
     });
     if (!applied && !current()) return "stale";
     return "kept";
@@ -177,11 +201,9 @@ export function createStoredReservations(deps: {
   async function postpone(checked: ResumeJob, hold: Hold, current: AtWrite): Promise<"postponed" | "stale"> {
     if (!current()) return "stale";
     return transact<"postponed" | "stale">(checked.agentId, (row) => {
-      if (!current()) return { next: undefined, result: "stale" };
-      return {
-        next: row && isSameJob(row, checked) && row.enabled ? postponed(row, hold) : undefined,
-        result: "postponed",
-      };
+      if (!current()) return { kind: "leave", result: "stale" };
+      if (!row || !isSameJob(row, checked) || !row.enabled) return { kind: "leave", result: "postponed" };
+      return { kind: "save", job: postponed(row, hold), result: "postponed" };
     });
   }
 
@@ -198,9 +220,9 @@ export function createStoredReservations(deps: {
     const claimId = randomUUID();
     return transact<Claim>(checked.agentId, (current) => {
       const lost: Claim = { result: current?.state === "sending" ? "sending" : "changed" };
-      if (!claimEligible(current, checked, mode) || !guard()) return { next: undefined, result: lost };
+      if (!claimEligible(current, checked, mode) || !guard()) return { kind: "leave", result: lost };
       const next = claimed(current, facts.identity, facts.launch, claimId);
-      return { next, result: { result: "claimed", ticket: { prior: current, checked, claimId, launch: next.launch } } };
+      return { kind: "save", job: next, result: { result: "claimed", ticket: { prior: current, checked, claimId, launch: next.launch } } };
     });
   }
 
@@ -209,8 +231,10 @@ export function createStoredReservations(deps: {
       end.kind === "restore" ? "restore" : end.kind === "failed" ? "failed" : "sent";
     await transact(ticket.prior.agentId, (current) => {
       const next = finishClaim(current, ticket, action);
-      const reopened = next && action === "restore" ? unsavedRoutes.get(next.agentId)?.(next) : undefined;
-      return { next: reopened ?? next, result: undefined };
+      if (next === undefined) return { kind: "leave", result: undefined };
+      if (next === null) return { kind: "end", ending: { outcome: "send_failed" }, result: undefined };
+      const reopened = action === "restore" ? unsavedRoutes.get(next.agentId)?.(next) : undefined;
+      return { kind: "save", job: reopened ?? next, result: undefined };
     });
     const row = ticket.checked;
     if (end.kind === "sent") {
@@ -224,9 +248,9 @@ export function createStoredReservations(deps: {
 
   async function setEnabled(agentId: string, pin: FullPin, enabled: boolean): Promise<boolean> {
     return transact<boolean>(agentId, (current) => {
-      if (pinned(current, pin) !== "pending") return { next: undefined, result: false };
+      if (pinned(current, pin) !== "pending") return { kind: "leave", result: false };
       log(`${enabled ? "turned on" : "turned off"} ${agentId}`);
-      return { next: switched(current!, enabled), result: true };
+      return { kind: "save", job: switched(current!, enabled), result: true };
     });
   }
 
@@ -234,9 +258,9 @@ export function createStoredReservations(deps: {
     let changed = 0;
     for (const { agentId, ...pin } of jobs) {
       const flipped = await transact<boolean>(agentId, (current) => {
-        if (pinned(current, pin) !== "pending" || current!.enabled === enabled) return { next: undefined, result: false };
+        if (pinned(current, pin) !== "pending" || current!.enabled === enabled) return { kind: "leave", result: false };
         log(`${enabled ? "turned on" : "turned off"} ${agentId}`);
-        return { next: switched(current!, enabled), result: true };
+        return { kind: "save", job: switched(current!, enabled), result: true };
       });
       if (flipped) changed += 1;
     }
@@ -247,9 +271,9 @@ export function createStoredReservations(deps: {
     const text = note.trim();
     return transact<SetNoteResult>(agentId, (current) => {
       const state = pinned(current, { id: pin.id });
-      if (state !== "pending") return { next: undefined, result: { changed: false, reason: state } };
+      if (state !== "pending") return { kind: "leave", result: { changed: false, reason: state } };
       log(`note ${text ? "updated" : "removed"} for ${agentId}`);
-      return { next: noted(current!, text), result: { changed: true } };
+      return { kind: "save", job: noted(current!, text), result: { changed: true } };
     });
   }
 
@@ -258,24 +282,28 @@ export function createStoredReservations(deps: {
     const target = new Date(dueAt);
     return transact<RescheduleResult>(agentId, (current) => {
       const state = pinned(current, pin);
-      if (state !== "pending") return { next: undefined, result: { changed: false, reason: state } };
-      if (!current) return { next: undefined, result: { changed: false, reason: "changed" } };
+      if (state !== "pending") return { kind: "leave", result: { changed: false, reason: state } };
+      if (!current) return { kind: "leave", result: { changed: false, reason: "changed" } };
       const { earliest, earliestMinute, latest } = rescheduleWindow(current.resetAt, at.getTime());
       if (target.getTime() < earliest) {
-        return { next: undefined, result: { changed: false, reason: "too-early", earliest: new Date(earliestMinute).toISOString() } };
+        return { kind: "leave", result: { changed: false, reason: "too-early", earliest: new Date(earliestMinute).toISOString() } };
       }
       if (target.getTime() > latest) {
-        return { next: undefined, result: { changed: false, reason: "too-late" } };
+        return { kind: "leave", result: { changed: false, reason: "too-late" } };
       }
       const next = target.toISOString();
       log(`rescheduled ${agentId} for ${next} (was ${current.dueAt}${current.enabled ? "" : "; turned on"})`);
-      return { next: rescheduled(current, next), result: { changed: true, dueAt: next } };
+      return { kind: "save", job: rescheduled(current, next), result: { changed: true, dueAt: next } };
     });
   }
 
   return {
     list: () => store.list(),
-    scanWaits: async (stop) => scanWaits(await store.row(stop.agentId), stop),
+    beforePlan: async (agentId, scan) => {
+      const row = await store.row(agentId);
+      if (scan && scanWaits(row, scan)) return null;
+      return { previous: reservationOf(row) };
+    },
     plan,
     retire,
     clearFinished,

@@ -93,9 +93,9 @@ test("a due-time cancel acts only on the row it checked, ignoring the switch and
 
 test("a skip needs the checked row still turned off, so turning it back on wins", () => {
   const checked = job({ enabled: false });
-  assert.equal(of(job({ enabled: false }), { kind: "checkedSkip", checked, at: new Date(T2) }), "removed");
-  assert.equal(of(job({ enabled: true }), { kind: "checkedSkip", checked, at: new Date(T2) }), "kept");
-  assert.equal(of(job({ enabled: false, dueAt: "2026-10-06T09:00:00.000Z" }), { kind: "checkedSkip", checked, at: new Date(T2) }), "kept");
+  assert.equal(of(job({ enabled: false }), { kind: "checkedSkip", checked }), "removed");
+  assert.equal(of(job({ enabled: true }), { kind: "checkedSkip", checked }), "kept");
+  assert.equal(of(job({ enabled: false, dueAt: "2026-10-06T09:00:00.000Z" }), { kind: "checkedSkip", checked }), "kept");
 });
 
 test("archiving removes any pending reservation, clears a sent record quietly, and lets a send finish", () => {

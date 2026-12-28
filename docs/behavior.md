@@ -45,7 +45,7 @@ Schedule a known reset two minutes after renewal and at least one minute from pl
 
 Codex and Claude use applicable five-hour and weekly windows. Codex can supply a model-specific reset through `model_usage.available_at`. [OpenCode](accounts.md#opencode) uses Go windows or the recorded free-limit delay. [Trusted gateways](accounts.md#route-and-usage) follow the notice unless codex-lb provides usable usage data.
 
-Credit and spending notices count as limits. Credits affect whether a window can be exceeded. Refilling them cannot restart a completed retry sequence. A new limit plan based on exhaustion resets that sequence. Limit and overload stops share a ceiling of 24 consecutive continues. Read-only checks consume no attempts.
+Credit and spending notices count as limits. Credits affect whether a window can be exceeded. Refilling them cannot restart a completed retry sequence. A new limit plan based on exhaustion resets that sequence. Limit and overload stops share a ceiling of 24 consecutive continues. Read-only checks consume no attempts. After giving up at a bound, no [scan](#startup-scan) reserves that stop again.
 
 ## Which reservation can change
 
@@ -268,9 +268,9 @@ The startup scan searches up to 200 idle, error or closed agents active in the p
 
 Codex, Antigravity and OpenCode recovery checks error notices. Claude and Antigravity also check notices in their latest 20 timeline items, judged like a turn that ended normally (Paseo 0.17 ends an Antigravity limit turn that way, with the notice as the last answer), and an agent whose timeline cannot be read for its own reason is logged and skipped.
 
-A missed stop is scheduled unless the agent already has a reservation that is being sent, or pending for the stop's provider, or the stop's reservation was skipped while turned off. After a sent continue of the same provider it counts as one more automatic continue, and a reservation of a provider the agent has left is replaced as for a turn's stop.
+A missed stop is scheduled unless the agent already has a reservation that is being sent, or pending for the stop's provider, or the stop is settled. A stop is settled when its reservation was skipped while turned off, or gave up at a [retry bound](#scheduling-a-limit) or after the last [overload retry](#retry-stages). A stop whose reservation ended in any other way can be scheduled again. After a sent continue of the same provider it counts as one more automatic continue, and a reservation of a provider the agent has left is replaced as for a turn's stop.
 
-After a skip, a scan schedules the agent again on the same provider only if its last prompt is later than the check that skipped it. Renaming the agent, restoring it from the archive or changing the provider's CLI does not count, and neither does a prompt time that is missing or, after a Paseo crash, out of date, so a later stop can then be missed. A stop seen live, or on another provider, is scheduled as usual.
+After a settled stop, a scan schedules the agent again on the same provider only if its last prompt is later than the check that skipped it or the stop that was given up. Renaming the agent, restoring it from the archive or changing the provider's CLI does not count, and neither does a prompt time that is missing or, after a Paseo crash, out of date, so a later stop can then be missed. A stop seen live, or on another provider, is scheduled as usual.
 
 A closed agent is judged only by the error notice Paseo kept on it, which lasts until the agent's next turn. Paseo 0.21 can close an eligible agent after about an hour of inactivity. Paseo also moves a closed agent's last-change time when it is marked read or unread, renamed, labelled or restored from the archive, so a closed agent is recovered only when its last prompt is within the 12 hours too, and a reset the notice gives as a wait is counted from that last change, which can make the continue later than the reset, never earlier.
 
@@ -310,7 +310,7 @@ Continue prompts are sent through Paseo to the existing agent and its provider. 
 | Stored data | Location |
 | --- | --- |
 | Resume jobs, CLI, hashed account/model identity (and OpenCode Go credential/model identity), sanitized launch/store selectors, Keychain lookup username, boolean credential-presence flags, one-way fingerprints of automation tokens and session gateway routes, and reservations' extra instructions until they are sent or the reservation ends | `$PASEO_HOME/plugin-data/usage-auto-resume/jobs.json` |
-| Agent ID and provider of a reservation skipped while turned off, and the time of the check that skipped it, until the agent's next reservation | `$PASEO_HOME/plugin-data/usage-auto-resume/jobs.json` |
+| Agent ID and provider of a [settled stop](#startup-scan), and the time up to which it covers prompts, until the agent's next reservation | `$PASEO_HOME/plugin-data/usage-auto-resume/jobs.json` |
 | Agent ID and provider for an unresolved route conflict until a fresh session opens or the agent is forgotten | `$PASEO_HOME/plugin-data/usage-auto-resume/route-conflicts.json` |
 | Recent activity: result and reason, agent ID, provider and the conversation title when recorded, kept for 24 hours | `$PASEO_HOME/plugin-data/usage-auto-resume/history.json` |
 | Provider switches, the background-agents switch and each provider's trusted gateway base URLs | `$PASEO_HOME/plugin-settings/usage-auto-resume/providers.json` |

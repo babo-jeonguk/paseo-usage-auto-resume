@@ -74,19 +74,19 @@ test("a saved field this version cannot read is dropped or mapped alone, and rea
   assert.equal(await readFile(path, "utf8"), text);
 });
 
-test("a skipped stop is no job, and stays through other changes until its agent has a new one", async () => {
+test("a settled stop is no reservation, and stays through other changes until its agent has a new one", async () => {
   const store = createJobStore(join(dir, "jobs.json"));
-  const skip = (agentId: string, skippedAt: string) => ({ state: "skipped" as const, agentId, provider: "codex", skippedAt });
-  const first = skip("a1", "2026-10-06T05:02:00.000Z");
+  const settled = (agentId: string, through: string) => ({ state: "settled" as const, agentId, provider: "codex", through });
+  const first = settled("a1", "2026-10-06T05:02:00.000Z");
   await store.update("a1", () => first);
-  await store.update("a1", (current) => { assert.equal(current, null); return null; });
+  assert.equal(await store.update("a1", (current) => { assert.deepEqual(current, first); return undefined; }), null);
   await store.update("a2", () => row("a2"));
-  await store.update("a3", () => skip("a3", "2027-10-06T05:02:00.000Z"));
+  await store.update("a3", () => settled("a3", "2027-10-06T05:02:00.000Z"));
   assert.deepEqual((await store.list()).map((job) => job.agentId), ["a2"]);
   assert.deepEqual(await createJobStore(join(dir, "jobs.json")).row("a1"), first);
 
   await store.update("a1", () => row("a1"));
   assert.equal((await store.row("a1"))?.state, "pending");
   await store.update("a1", () => null);
-  assert.equal(await store.row("a1"), null, "the new job left no skipped stop behind it");
+  assert.equal(await store.row("a1"), null, "the new job left no settled stop behind it");
 });

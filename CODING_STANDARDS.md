@@ -34,7 +34,7 @@ The floor is the minimum Paseo version in [paseo-plugin.json](paseo-plugin.json)
 
 ## Tests
 
-A test should fail when the promised outcome breaks and survive a change in how it is achieved. Flag assertions that can pass on pre-existing state, depend on incidental scheduling or derive the expected result from the decision under test. Ground assumptions about external systems in independently observed behavior.
+A test should fail when the promised outcome breaks and survive a change in how it is achieved. Flag assertions that can pass on pre-existing state, depend on incidental scheduling or derive the expected result from the decision under test. Ground assumptions about external systems in independently observed behavior. If expected behavior fails a check, first narrow the check to the subject it is meant to judge instead of exempting the failure.
 
 ## Comments
 

@@ -18,7 +18,7 @@ const stop = (plan: Plan, fields: Partial<Stop> = {}): Stop => ({ id: "r2", agen
 const reset = stop({ kind: "reset", resetAt: RESET });
 const retry = stop({ kind: "retry" });
 const written = (result: ReturnType<typeof replan>) => {
-  assert.ok(result?.write, JSON.stringify(result));
+  assert.ok(result && "write" in result, JSON.stringify(result));
   return result.write;
 };
 const ended = (result: ReturnType<typeof replan>) => result?.end?.reason ?? null;
@@ -145,6 +145,13 @@ test("verification metadata on a held check binds an unset identity and updates 
   assert.deepEqual(bound, { ...base, identity: "account-a", launch });
   assert.equal(verified(bound, { identity: "account-b" }), undefined, "an already bound identity is kept and causes no write");
   assert.equal(verified(base, {}), undefined, "empty verification metadata causes no write");
+});
+
+test("a give-up covers its own prompt when that is dated after the stop", () => {
+  const spent = job({ state: "sent", attempts: 3, retries: 3 });
+  const late = { baseline: LATER, stoppedAt: "2026-10-06T02:59:59.000Z" };
+  assert.equal(replan(spent, { ...retry, ...late })?.end?.through, LATER);
+  assert.equal(replanOverload({ ...spent, kind: "overload", overloadStep: 3 }, { ...reset, ...late }, () => 0.5)?.end?.through, LATER);
 });
 
 test("capacity stages keep pending jobs, advance only after sending, and share the total bound", () => {
