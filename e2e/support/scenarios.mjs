@@ -57,7 +57,7 @@ export function scenarios(s) {
     const after = await s.afterContinue(agent.id, job.id, settleMs(S));
     const note = s.judgeContinue(S, after);
     assert.equal((await readHistory()).find((e) => e.agentId === agent.id && e.outcome === 'continued')?.trigger, 'manual');
-    return { note, evidence: `${blocked ? 'used_up and unverified blocked first; ' : 'no usage check for antigravity; '}sent exactly 1 continue; ${after.text}; history trigger=manual` };
+    return { note, evidence: `${blocked ? 'used_up and unverified blocked first; ' : S === 'antigravity' ? 'no usage check for antigravity; ' : ''}sent exactly 1 continue; ${after.text}; history trigger=manual` };
   };
 
   const tick = async (S, agent, job) => {

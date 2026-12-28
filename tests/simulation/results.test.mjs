@@ -25,8 +25,11 @@ test('a failure tells why the connection was lost and how the daemon log ends', 
   const client = { getConnectionState: () => ({ status: 'disconnected' }), lastError: 'Transport closed (code 1006)' };
   const report = failureReport(new Error('Transport not connected', { cause: new Error('socket hang up') }), { client, log });
   for (const part of [/Transport not connected/, /socket hang up/, /disconnected; last error: Transport closed \(code 1006\)/, /"msg":"the daemon crashed"}$/]) assert.match(report, part);
-  assert.doesNotMatch(report, /^line 0$|x{1000}/m);
+  assert.match(report, /^line 11$/m);
+  assert.doesNotMatch(report, /^line 10$|x{1000}/m);
   assert.match(failureReport(new Error('later'), { client: null, log }), /closed by the run/);
+  const unread = failureReport(new Error('first'), { client, log: () => { throw new Error('EBUSY'); } });
+  for (const part of [/Error: first/, /unreadable: EBUSY/]) assert.match(unread, part);
 });
 
 test('an option that is unknown or has no value is refused before a run', () => {
