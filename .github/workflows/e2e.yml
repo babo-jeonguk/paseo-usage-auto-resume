@@ -1,0 +1,75 @@
+name: End-to-end
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/e2e.yml
+      - e2e/**
+      - '!e2e/*.md'
+      - tests/ci/e2e.mjs
+      - tests/simulation/paseo-versions.mjs
+  workflow_dispatch:
+    inputs:
+      from:
+        description: 'Release to update from and roll back to (default: the newest one the tested commit contains)'
+        type: string
+      to:
+        description: 'Commit to test (default: the head of the selected branch)'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  e2e:
+    # The run installs the plugin from this repository, which does not hold a fork's commits.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: e2e (${{ matrix.lane }})
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [newest, oldest, upgrade]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            tests/simulation/package-lock.json
+            package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm ci --prefix tests/simulation --ignore-scripts --no-audit --no-fund
+      - name: Install the browser
+        if: matrix.lane != 'upgrade'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/playwright" --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          cd "$RUNNER_TEMP/playwright"
+          npx playwright install --with-deps chromium
+          echo "PW_ROOT=$PWD/node_modules/" >> "$GITHUB_ENV"
+          echo "CHROME=$(node -p "require('playwright').chromium.executablePath()")" >> "$GITHUB_ENV"
+      - name: Run the simulation
+        env:
+          INPUT_FROM: ${{ inputs.from }}
+          TO: ${{ inputs.to || github.event.pull_request.head.sha || github.sha }}
+        run: |
+          TO=$(git rev-parse --verify "$TO^{commit}")
+          export FROM="${INPUT_FROM:-$(git tag --merged "$TO" --no-contains "$TO" --sort=-v:refname 'v*' | head -1)}"
+          node tests/ci/e2e.mjs '${{ matrix.lane }}'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: e2e-${{ matrix.lane }}
+          path: test-results/e2e/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
