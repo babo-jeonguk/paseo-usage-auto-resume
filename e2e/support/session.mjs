@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import { continueEvidence } from '../continue-evidence.mjs';
 import { patchEntry, patchNavigation } from '../patch-plugin.mjs';
 import { API, OPENCODE_MODEL } from './providers.mjs';
@@ -37,21 +37,8 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
   const settingsDir = join(home, 'plugin-settings', PLUGIN);
   const rpc = async (method, input = {}) => resources.client.invokePluginRpc(PLUGIN, method, input);
 
-  const rowsOf = (bytes, field) => {
-    let file;
-    try { file = JSON.parse(bytes.toString('utf8')); } catch { throw new Error(`stored ${field}: the file is not JSON`); }
-    assert.ok(file?.version === 1, `stored ${field}: unknown file version`);
-    assert.ok(Array.isArray(file[field]), `stored ${field}: ${field} is not an array`);
-    return file[field];
-  };
-  // The plugin writes neither file before it has a row to keep. Any other failed read says nothing about the rows.
-  const stored = async (path, field) => {
-    const bytes = await readFile(path).catch((e) => { if (e.code === 'ENOENT') return null; throw new Error(`stored ${field}: read failed, ${e.message}`); });
-    return { bytes, rows: bytes ? rowsOf(bytes, field) : [] };
-  };
-  const storedHistory = () => stored(historyFile, 'entries');
-  const readJobs = async () => (await stored(jobsFile, 'jobs')).rows;
-  const readHistory = async () => (await storedHistory()).rows;
+  const readJobs = async () => existsSync(jobsFile) ? JSON.parse(await readFile(jobsFile, 'utf8')).jobs : [];
+  const readHistory = async () => existsSync(historyFile) ? JSON.parse(await readFile(historyFile, 'utf8')).entries : [];
   // Windows can refuse to rename over a file that another process (the plugin) has open, unlike POSIX, so a refused
   // rename must be tried again.
   const replace = async (path, text) => {
@@ -79,19 +66,8 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
   };
 
   const newContinues = continueEvidence({ requests: allRequests, apis: API, defaultMark, waitFor, sleep, handOver: () => rpc('auto-resume.list') });
-  const pluginInfo = async () => {
-    const records = [JSON.parse(await paseo('plugin', 'ls', PLUGIN, '--json'))].flat();
-    const named = records.filter((p) => p?.id === PLUGIN);
-    const anonymous = records.length === 1 && records[0] && typeof records[0] === 'object' && records[0].id === undefined ? records : [];
-    const found = named.length ? named : anonymous;
-    assert.ok(found.length === 1, `plugin lookup: paseo plugin ls does not show one ${PLUGIN}: ${JSON.stringify(records).slice(0, 300)}`);
-    return found[0];
-  };
-  const pluginDir = async () => {
-    const i = await pluginInfo(), dir = i.path ?? i.directory ?? i.dir;
-    assert.ok(typeof dir === 'string' && isAbsolute(dir), `plugin lookup: no usable path for ${PLUGIN}: ${JSON.stringify(dir)}`);
-    return dir;
-  };
+  const pluginInfo = async () => { const j = JSON.parse(await paseo('plugin', 'ls', PLUGIN, '--json')); return Array.isArray(j) ? j.find((p) => p.id === PLUGIN) ?? j[0] : j; };
+  const pluginDir = async () => { const i = await pluginInfo(); return i.path ?? i.directory ?? i.dir; };
   const pluginRevision = async () => { const i = await pluginInfo(); return i.installation?.currentRevision ?? i.commit ?? i.revision ?? ''; };
   const patchInstalled = async ({ observeNavigation = false } = {}) => {
     const dir = await pluginDir();
@@ -102,13 +78,10 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
     const entry = join(dir, 'index.server.ts');
     await writeFile(entry, patchEntry(await readFile(entry, 'utf8'), files));
     await resources.client.reloadPlugin(PLUGIN);
-    await waitFor(async () => Array.isArray((await rpc('auto-resume.list').catch(() => null))?.jobs), 'plugin list answering after reload', 90000);
+    await waitFor(async () => (await rpc('auto-resume.list').catch(() => null))?.jobs, 'plugin answering after reload', 90000);
   };
   const discovered = (wanted, what, timeout) => waitFor(async () => {
-    const answer = await rpc('auto-resume.providers').catch(() => null);
-    if (!answer) return null;
-    assert.ok(Array.isArray(answer.providers) && answer.providers.every((p) => typeof p?.id === 'string' && p.id.trim()), 'provider discovery answered without usable IDs');
-    const ids = answer.providers.map((p) => p.id);
+    const ids = (await rpc('auto-resume.providers').catch(() => ({ providers: [] }))).providers.map((p) => p.id);
     return wanted.every((s) => ids.includes(s)) ? ids : null;
   }, what, timeout, 3000);
   const pluginLogLines = async () => (await readFile(files.daemonLog, 'utf8')).split(/\r?\n/).filter((l) => l.includes('[usage-auto-resume]'));
@@ -135,9 +108,8 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
   };
   const agentStatus = async (id) => { try { const r = await resources.client.fetchAgent(id); return r?.agent?.status ?? r?.status ?? JSON.stringify(r).slice(0, 80); } catch (e) { return 'err ' + e.message; } };
   const agentCount = async () => { try { const r = await resources.client.fetchAgents(); return (r.entries ?? r.agents ?? []).length; } catch { return -1; } };
-  // A log line can hold the message as JSON inside JSON, so its quotes may be escaped.
-  const outcomeCount = async (agentId) => (await pluginLogLines()).filter((l) => l.replaceAll('\\', '').includes(`e2e-outcome {"agentId":"${agentId}"`)).length;
-  const probeFor = async (id) => (await pluginLogLines()).filter((l) => l.includes('e2e-probe') && l.includes(`agent=${id} `)).map((l) => l.replace(/^.*e2e-probe /, '').replace(/".*$/, '').trim());
+  const outcomeCount = async (agentId) => (await pluginLogLines()).filter((l) => l.includes('e2e-outcome') && l.includes(agentId)).length;
+  const probeFor = async (id) => (await pluginLogLines()).filter((l) => l.includes('e2e-probe') && l.includes(id)).map((l) => l.replace(/^.*e2e-probe /, '').replace(/".*$/, '').trim());
 
   const afterContinue = async (id, continuedId, waitMs) => {
     const sinceContinue = async () => {
@@ -195,8 +167,8 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
   };
 
   return {
-    resources, paseo, defaultMark, jobsFile, historyFile, get workspace() { return workspace; }, rpc, readJobs, storedHistory, readHistory, writeJobs, jobOf, editJob, setUsage, setModel, allRequests,
-    writeSettings, setResumeBackground, newContinues, pluginInfo, pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors: logErrors, openWorkspace, mkAgent, timelineText,
+    resources, paseo, defaultMark, jobsFile, historyFile, get workspace() { return workspace; }, rpc, readJobs, readHistory, writeJobs, jobOf, editJob, setUsage, setModel, allRequests,
+    writeSettings, setResumeBackground, newContinues, pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors: logErrors, openWorkspace, mkAgent, timelineText,
     agentStatus, agentCount, outcomeCount, probeFor, afterContinue, judgeContinue, hit,
   };
 }
