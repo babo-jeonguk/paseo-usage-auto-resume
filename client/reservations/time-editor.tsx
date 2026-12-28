@@ -91,7 +91,7 @@ export function TimeEditor(props: {
           <Pressable
             key={choice.offset}
             accessibilityRole="radio"
-            accessibilityState={{ checked: active }}
+            aria-checked={active}
             hitSlop={{ top: 6, bottom: 6 }}
             onPress={() => props.onChange({ ...entry, day: choice.offset })}
             style={[styles.segment, active ? styles.segmentActive : null]}
@@ -137,7 +137,6 @@ export function TimeEditor(props: {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Save time"
-            accessibilityState={{ disabled: blocked }}
             hitSlop={8}
             disabled={blocked}
             onPress={save}

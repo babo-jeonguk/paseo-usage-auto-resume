@@ -54,13 +54,13 @@ function PromptEditor({ settings, prompt, theme }: { settings: ReadyResumeSettin
         <SaveFailureNote note={prompt.note} theme={theme} />
         <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}>
           <Pressable
-            accessibilityRole="button" accessibilityLabel="Reset to default" accessibilityState={{ disabled: !canReset }}
+            accessibilityRole="button" accessibilityLabel="Reset to default"
             disabled={!canReset} onPress={() => void prompt.resetToDefault(clearDraft)} style={({ pressed }) => outlined(colors, pressed, !canReset)}
           >
             <Text style={bodyText(theme)}>Reset to default</Text>
           </Pressable>
           <Pressable
-            accessibilityRole="button" accessibilityLabel="Save" accessibilityState={{ disabled: !canSave, busy: settings.saving }}
+            accessibilityRole="button" accessibilityLabel="Save" aria-busy={settings.saving}
             disabled={!canSave} onPress={() => void prompt.save(text, clearDraft)}
             style={({ pressed }) => filled(colors, pressed, !canSave)}
           >
@@ -131,7 +131,7 @@ function OverloadRetrySetting({ value, disabled, onValueChange, theme }: {
             accessibilityRole="button"
             accessibilityLabel={`About ${OVERLOAD_RETRY_LABEL}`}
             accessibilityHint="Shows what this setting does."
-            accessibilityState={{ expanded: open }}
+            aria-expanded={open}
             hitSlop={8}
             onFocus={show}
             onBlur={dismiss}

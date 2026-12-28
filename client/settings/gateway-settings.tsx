@@ -21,7 +21,7 @@ function Action({ text, label = text, primary = false, disabled, onPress, theme 
 }) {
   return (
     <Pressable
-      accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
+      accessibilityRole="button" accessibilityLabel={label}
       disabled={disabled} onPress={onPress}
       style={({ pressed }) => (primary ? filled : outlined)(theme.colors, pressed, disabled)}
     >
@@ -210,7 +210,7 @@ export function GatewaySettings({ provider, discovery, urls, saving, draft, onDr
         )}
         <Pressable
           accessibilityRole="button" accessibilityLabel={`Gateway actions for ${entry.url} for ${label}`}
-          accessibilityState={{ expanded: entry.menu !== null, disabled: entry.actions.disabled }} aria-expanded={entry.menu !== null}
+          aria-expanded={entry.menu !== null}
           disabled={entry.actions.disabled} hitSlop={4}
           onPress={entry.actions.press}
           style={({ pressed }) => iconButton(colors, pressed || entry.menu !== null, entry.actions.disabled)}
@@ -247,7 +247,7 @@ export function GatewaySettings({ provider, discovery, urls, saving, draft, onDr
       {panel.others.length ? <Section title="Other gateways" theme={theme}>{panel.others.map((entry) => row(entry))}</Section> : null}
       {"field" in footer ? field(footer.field) : (
         <Pressable
-          accessibilityRole="button" accessibilityLabel={`Add gateway for ${label}`} accessibilityState={{ disabled: footer.add.disabled }}
+          accessibilityRole="button" accessibilityLabel={`Add gateway for ${label}`}
           disabled={footer.add.disabled} hitSlop={6}
           onPress={footer.add.press}
           style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 6, minHeight: 32, opacity: footer.add.disabled ? 0.4 : pressed ? 0.7 : 1 })}
