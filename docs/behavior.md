@@ -162,7 +162,7 @@ The `resume.overloadRetry` setting defaults to false. It enables Codex, Claude a
 | --- | --- |
 | Codex | Failure with the exact [capacity notice](../server/stops/fixtures/overload-codex.json). |
 | Claude | Failure code `overloaded_error`, or a final `API Error:` notice of at most 300 characters with a 529 status, repeated 529 give-up or `overloaded_error` body. A completed turn can qualify through its closing assistant message. A suggestion to switch models does not qualify on its own. |
-| Antigravity | Failure code `MODEL_CAPACITY_EXHAUSTED`, or a failure message containing the executor's 503 with that reason. A completed turn can qualify when its whole closing assistant message is the CLI's notice: one line of at most 800 characters that starts with `⚠` and ends with that 503 error. An answer that quotes or explains the error does not qualify. |
+| Antigravity | Failure code `MODEL_CAPACITY_EXHAUSTED`, or a failure message containing the executor's 503 with that reason. A completed turn can qualify when its whole closing assistant message is the CLI's notice: one line of at most 800 characters that starts with `⚠` and ends with that 503 error. Ordinary answers that mention the error do not qualify, but the plugin cannot tell an answer that repeats the whole notice from the notice itself. |
 
 Billing, context, authentication and permission errors override a capacity match. Exclude canceled turns, generic server errors, stream interruptions, policy capacity and Flex capacity.
 
