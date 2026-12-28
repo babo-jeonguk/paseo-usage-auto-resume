@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { createJobStore } from "./store";
+import { edited } from "./test-pins";
 
 let dir: string;
 
@@ -50,7 +51,7 @@ test("a row saved before reservations had ids keeps one derived id until a chang
   await writeFile(path, JSON.stringify({ version: 1, jobs: [row("a1"), row("a2")] }));
   const store = createJobStore(path);
   assert.deepEqual((await store.list()).map((job) => job.id), ["a1@2026-10-06T05:02:00.000Z", "a2@2026-10-06T05:02:00.000Z"]);
-  const next = await store.update("a1", (current) => ({ ...current!, dueAt: "2026-10-06T06:00:00.000Z" }));
+  const next = await store.update("a1", edited({ dueAt: "2026-10-06T06:00:00.000Z" }));
   assert.equal(next?.id, "a1@2026-10-06T05:02:00.000Z");
   const saved = JSON.parse(await readFile(path, "utf8")) as { jobs: Array<{ id: string }> };
   assert.deepEqual(saved.jobs.map((job) => job.id), ["a2@2026-10-06T05:02:00.000Z", "a1@2026-10-06T05:02:00.000Z"], "the changed row goes last");

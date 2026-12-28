@@ -15,6 +15,7 @@ import { createReservationDelivery } from "./reservation-delivery";
 import { createSessionFreshness } from "../session/session-freshness";
 import type { ResumeJob } from "./reservation-row";
 import { createJobStore } from "./store";
+import { edited } from "./test-pins";
 import { routeFingerprint } from "../session/session-launch";
 import { createStoredReservations } from "./stored-reservations";
 import { scriptedPaseo, unreadable, type PaseoScript } from "../paseo/test-paseo";
@@ -160,7 +161,7 @@ test("only the tick skips a reservation that is turned off, unless it was turned
   const skipped = await world(t, job({ enabled: false }));
   assert.deepEqual(await skipped.attempt("auto"), { result: "skipped" });
   assert.deepEqual(await skipped.results(), ["skipped"]);
-  const back = await world(t, job({ enabled: false }), { agents: [async () => { await back.store.update("a1", (row) => ({ ...row!, enabled: true })); return agent(); }] });
+  const back = await world(t, job({ enabled: false }), { agents: [async () => { await back.store.update("a1", edited({ enabled: true })); return agent(); }] });
   assert.deepEqual(await back.attempt("auto"), { result: "changed" });
   assert.equal((await back.row())!.enabled, true);
   const manual = await world(t, job({ enabled: false }));
@@ -264,7 +265,7 @@ test("a session replaced after the claim gives the exact row back, and never a n
   const other = await world(t, row, {
     resume: async () => {
       other.sessions.closed("a1");
-      await other.store.update("a1", (current) => ({ ...current!, claimId: "someone else" }));
+      await other.store.update("a1", edited({ claimId: "someone else" }));
       return labs();
     },
   });
@@ -275,7 +276,7 @@ test("a session replaced after the claim gives the exact row back, and never a n
 test("the continue carries the note and prompt as they are when the claim is won", async (t) => {
   const custom = await world(t, job(), {
     resume: labs({ continuePrompt: "Go." }),
-    agents: [agent(), async () => { await custom.store.update("a1", (row) => ({ ...row!, note: "just saved" })); return agent(); }],
+    agents: [agent(), async () => { await custom.store.update("a1", edited({ note: "just saved" })); return agent(); }],
   });
   await custom.attempt("auto");
   assert.deepEqual(custom.sent, [continuePrompt({ custom: "Go.", note: "just saved" })]);
