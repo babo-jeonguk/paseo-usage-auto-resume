@@ -547,7 +547,13 @@ try {
     return labels.join(' ; ');
   });
 
+  // Turned off and due in hours, so no check during the rollback may change it, and a rescan could not make the same one.
+  const carried = { agentId: (await mkAgent('Carried over the rollback', suites[0])).id, dueAt: iso(Date.now() + 5 * 3600000), enabled: false };
+  await writeJobs([...await readJobs(), { ...carried, id: 'e2e-carried', provider: suites[0], resetAt: null, baseline: null, attempts: 0, retries: 0, state: 'pending' }]);
+  const carriedOver = async () => (await rpc('auto-resume.list')).jobs.filter((j) => j.agentId === carried.agentId).map(({ agentId, dueAt, enabled }) => ({ agentId, dueAt, enabled }));
+
   await step(14, 'log', 'daemon log has no plugin errors apart from intended ones', async () => {
+    await sleep(5000);
     const { lines, bad } = await pluginErrors();
     // This must stay before the rollback: the older version may rightly complain about data it does not know.
     const all = (await readFile(daemonLog, 'utf8')).split(/\r?\n/).filter((l) => /"level":(50|60)/.test(l)).map((l) => { try { const j = JSON.parse(l); return `${j.module ?? ''}: ${String(j.msg ?? '').slice(0, 160)}`; } catch { return l.slice(0, 160); } });
@@ -557,24 +563,19 @@ try {
   });
 
   await step(13, 'claude', `roll back to ${OLD_REF}: loads and reads the newer data`, async () => {
-    await sleep(5000);
     const histBefore = await readFile(historyFile, 'utf8');
-    // A job due during the rollback may rightly be sent, so only later ones must survive it.
-    const pending = (await readJobs()).filter((j) => j.state === 'pending' && Date.parse(j.dueAt) > Date.now() + 10 * 60000).map((j) => j.agentId);
-    assert.ok(pending.length > 0, 'no later job to carry over');
+    assert.deepEqual(await carriedOver(), [carried], 'reservation listed before the rollback');
     const upd = await paseo('plugin', 'update', PLUGIN, '--ref', OLD_REF, '--yes');
     assert.match(upd, /updated/, upd);
     const rev = await pluginRevision();
     assert.equal(rev, oldRevision, 'back on the revision first installed');
     await patchInstalled();
-    const list = (await rpc('auto-resume.list')).jobs;
-    const missing = pending.filter((id) => !list.some((j) => j.agentId === id));
-    assert.deepEqual(missing, [], `${OLD_REF} does not list every pending job written by the newer version`);
+    assert.deepEqual(await carriedOver(), [carried], `${OLD_REF} lists the reservation unchanged`);
     assert.ok((await rpc('auto-resume.providers')).providers.length > 0);
     await sleep(2000);
     const entriesAfter = JSON.parse(await readFile(historyFile, 'utf8')).entries, entriesBefore = JSON.parse(histBefore).entries;
     assert.deepEqual(entriesAfter.slice(0, entriesBefore.length), entriesBefore, 'history.json entries changed by rollback');
-    return `rev ${rev.slice(0, 7)} running; list RPC shows ${list.length} reservations from the newer jobs.json (${pending.length} not due soon), providers RPC fine, history.json untouched (v1.2.2 has no history RPC)`;
+    return `rev ${rev.slice(0, 7)} running; list RPC shows the carried reservation unchanged, providers RPC fine, history.json untouched (v1.2.2 has no history RPC)`;
   });
   }
 } catch (e) {

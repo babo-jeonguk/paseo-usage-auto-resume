@@ -78,7 +78,7 @@ Each run writes `results.json` (one row per checked item), `daemon.log` and `mod
 | 10 | A new message cancels the reservation |
 | 11 | The startup scan finds a stop missed while the plugin was off |
 | 12 | Recent activity and history |
-| 13 | Rolling back to `--from` |
+| 13 | Rolling back to `--from`, which keeps a reservation and the history |
 | 14 | No plugin errors in the daemon log, checked before the rollback of 13 |
 | 15 | The Auto Resume screen: day sections, a weekly wait shown as days and spoken in words, a row's +10m, Change time, extra instructions, Open and switch, and Turn all off/on (`--ui 1`) |
 | 16 | Reservations whose agents a daemon restart closed are continued, one at its due time and one by the first **Resume now** |
