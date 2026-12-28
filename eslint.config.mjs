@@ -24,6 +24,11 @@ const sides = [
   ],
 ];
 
+const clientControlState = {
+  selector: "JSXAttribute[name.name='accessibilityState']",
+  message: "The web does not read accessibilityState. Use the matching aria-* prop, which native reads too, and `disabled` to lock a Pressable.",
+};
+
 const importDirection = sides.flatMap(side => side.flatMap((line, index) => line.map((folder) => {
   const lower = side.slice(index + 1).flat();
   const open = [folder, ...lower].map(to => posix.relative(folder, `${to}/file`).slice(0, -"file".length).replaceAll(".", "\\."));
@@ -40,7 +45,7 @@ const importDirection = sides.flatMap(side => side.flatMap((line, index) => line
       }, {
         selector: "ImportExpression:not([source.type='Literal']), CallExpression[callee.name='require']:not([arguments.0.type='Literal'])",
         message: "Write the path as a plain string: lint cannot see where a computed one leads.",
-      }],
+      }, ...(folder.startsWith("client/") ? [clientControlState] : [])],
     },
   };
 })));
@@ -55,6 +60,7 @@ export default defineConfig([
     rules: { "no-restricted-syntax": ["error", { selector: "Program", message: "This folder has no place in the import order: add it to sides in eslint.config.mjs." }] },
   },
   ...importDirection,
+  { files: ["index.client.tsx"], rules: { "no-restricted-syntax": ["error", clientControlState] } },
   {
     files: ["**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
     plugins: { comments: commentRules },

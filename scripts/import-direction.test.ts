@@ -70,3 +70,42 @@ test("a comment does not turn a rule off", async () => {
   const [message] = await findings("server/session/a.ts", [`import "../accounts/b"; // eslint-disable-line`]);
   assert.match(message!, /imports only from.*has no effect/);
 });
+
+test("client code gives a control's state only in the form the web reads too", async () => {
+  const refused = [
+    "<Pressable accessibilityState={{ disabled: locked }} disabled={locked} />;",
+    "<Pressable accessibilityState={{ expanded: open }} aria-expanded={open} />;",
+    "<Native.Pressable accessibilityState={state} />;",
+  ];
+  const allowed = [
+    "<Pressable disabled={locked} aria-expanded={open} />;",
+    "<Pressable aria-checked={false} />;",
+    "<Pressable aria-busy={saving} disabled={saving || unchanged} />;",
+    "<View aria-disabled accessibilityRole='button' accessibilityLabel='Save' accessibilityHint='Saves' />;",
+    "void { accessibilityState: 1 };",
+  ];
+  for (const file of ["client/common/a.tsx", "client/reservations/a.tsx", "client/settings/a.tsx", "index.client.tsx"]) {
+    const found = await findings(file, [...refused, ...allowed]);
+    for (const [index, line] of refused.entries()) assert.match(found[index]!, /accessibilityState/, `${file}: ${line}`);
+    assert.deepEqual(found.slice(refused.length), allowed.map(() => ""), file);
+  }
+});
+
+test("the control state rule and the import rules hold in the same client file", async () => {
+  for (const [folder, beside] of [["client/common", "reservations"], ["client/reservations", "settings"], ["client/settings", "reservations"]]) {
+    const [state, closed, computed, own] = await findings(`${folder}/a.tsx`, [
+      "<Pressable accessibilityState={state} />;",
+      `void import("../${beside}/b");`,
+      "void import(path);",
+      'void import("./b");',
+    ]);
+    assert.match(state!, /accessibilityState/, folder);
+    assert.match(closed!, /imports only from/, folder);
+    assert.match(computed!, /plain string/, folder);
+    assert.equal(own, "", folder);
+  }
+});
+
+test("the control state rule covers client code only", async () => {
+  assert.deepEqual(await findings("scripts/a.tsx", ["<Pressable accessibilityState={state} />;"]), [""]);
+});
