@@ -588,13 +588,11 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
       contentContainerStyle={styles.content}
       keyboardShouldPersistTaps="handled"
       refreshControl={
-        layout.compact ? (
-          <RefreshControl
-            refreshing={query.isRefetching}
-            onRefresh={refresh}
-            tintColor={theme.colors.foregroundMuted}
-          />
-        ) : undefined
+        <RefreshControl
+          refreshing={query.isRefetching}
+          onRefresh={refresh}
+          tintColor={theme.colors.foregroundMuted}
+        />
       }
     >
       {query.isError && query.data ? (
