@@ -42,3 +42,19 @@ const observed = (store: ReturnType<typeof createJobStore>): ReturnType<typeof c
   if (!['store: observed(', 'readSubscription: fixtureReader', 'e2e-probe', 'e2e-outcome'].every((marker) => out.includes(marker))) throw new Error('entry patch failed');
   return out;
 }
+
+// Observe the request at the host boundary. A successful navigation alone cannot tell us whether filters were reset.
+export function patchNavigation(source) {
+  const registration = 'Component: AutoResumeScreen';
+  if (!source.includes(registration)) throw new Error('Auto Resume screen registration not found');
+  return source.replace(registration, `Component: (props) => {
+    const { navigation } = props;
+    return <AutoResumeScreen {...props} navigation={navigation && {
+      ...navigation,
+      openAgent(input) {
+        console.log("e2e-open " + JSON.stringify({ supported: navigation.supportsFocusHost === true, input }));
+        return navigation.openAgent(input);
+      },
+    }} />;
+  }`);
+}

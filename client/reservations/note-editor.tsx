@@ -44,7 +44,7 @@ export function NoteEditor(props: {
       accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: unavailable }}
       disabled={unavailable} onPress={onPress} style={({ pressed }) => outlined(colors, pressed, unavailable)}
     >
-      <Text style={bodyText(colors)}>{label}</Text>
+      <Text style={bodyText(theme)}>{label}</Text>
     </Pressable>
   );
   return (
@@ -65,14 +65,14 @@ export function NoteEditor(props: {
           if (event.nativeEvent.key === "Escape") dispatch({ type: "escape" });
         }}
         style={{
-          ...inputText(colors), minHeight: 112, maxHeight: 220,
+          ...inputText(theme, "content"), minHeight: 112, maxHeight: 220,
           borderWidth: 1, borderColor: colors.border, borderRadius: 6, paddingVertical: 8, paddingHorizontal: 10,
         }}
       />
       {problem ? (
-        <Text accessibilityRole="alert" style={dangerText(colors)}>{problem}</Text>
+        <Text accessibilityRole="alert" style={dangerText(theme)}>{problem}</Text>
       ) : left ? (
-        <Text accessibilityLiveRegion="polite" style={mutedText(colors)}>{left}</Text>
+        <Text accessibilityLiveRegion="polite" style={mutedText(theme)}>{left}</Text>
       ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {job.note ? button("Remove", () => submit(""), blocked) : null}
@@ -84,7 +84,7 @@ export function NoteEditor(props: {
           style={({ pressed }) => filled(colors, pressed, blocked || unchanged)}
         >
           {busy ? <ActivityIndicator size="small" color={colors.accentForeground} /> : null}
-          <Text style={accentText(colors)}>Save</Text>
+          <Text style={accentText(theme)}>Save</Text>
         </Pressable>
       </View>
     </View>

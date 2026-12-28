@@ -3,7 +3,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Pressable, RefreshControl, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, RefreshControl, Text, useWindowDimensions, View } from "react-native";
 import {
   listHistoryRpc,
   listScheduledRpc,
@@ -23,9 +23,11 @@ import { editorLocks, openEditor, type EditEvent, type EditSession } from "./edi
 import { useEditSession } from "./use-edit-session";
 import { NoteEditor } from "./note-editor";
 import { historyQueryKey, jobsQueryKey } from "../common/query-keys";
+import { bodyLineHeight, chipText, fontSizes, smallText } from "../common/text-styles";
 import { listEdits } from "./reservation-edits";
 import { useScheduleChanges } from "./use-changes";
 import { SpokenText } from "./spoken-text";
+import { agentOpener } from "./open-agent";
 
 type Theme = PluginScreenProps["theme"];
 
@@ -38,8 +40,11 @@ function useNow(intervalMs: number): number {
   return now;
 }
 
-function createStyles(theme: Theme, compact: boolean) {
+function createStyles(theme: Theme, compact: boolean, fontScale: number) {
   const { colors } = theme;
+  const fontSize = fontSizes(theme, "list");
+  // Controls beside a text must move to another line before the text gets narrower than about 20 characters.
+  const readable = { flexGrow: 1, flexShrink: 1, flexBasis: fontSize.base * fontScale * 10, minWidth: 0 };
   return {
     scroll: { flex: 1, backgroundColor: colors.surface0 },
     content: {
@@ -49,10 +54,10 @@ function createStyles(theme: Theme, compact: boolean) {
       maxWidth: 600,
       alignSelf: "center" as const,
     },
-    header: { flexDirection: "row" as const, alignItems: "center" as const, gap: 8, marginBottom: 24 },
-    headerText: { flex: 1, minWidth: 0, gap: 4 },
-    summary: { color: colors.foreground, fontSize: 18, fontWeight: "600" as const },
-    summaryDetail: { color: colors.foregroundMuted, fontSize: 14, fontVariant: ["tabular-nums" as const] },
+    header: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: 8, marginBottom: 24 },
+    headerText: { ...readable, gap: 4 },
+    summary: { color: colors.foreground, fontSize: fontSize.xl, fontWeight: "600" as const },
+    summaryDetail: { color: colors.foregroundMuted, fontSize: fontSize.base, fontVariant: ["tabular-nums" as const] },
     iconButton: {
       width: 36,
       height: 36,
@@ -63,7 +68,7 @@ function createStyles(theme: Theme, compact: boolean) {
     pressed: { backgroundColor: colors.surface2 },
     disabled: { opacity: 0.4 },
     section: { marginBottom: 24 },
-    sectionTitle: { color: colors.foregroundMuted, fontSize: 12, marginLeft: 4, marginBottom: 12 },
+    sectionTitle: { color: colors.foregroundMuted, fontSize: fontSize.sm, marginLeft: 4, marginBottom: 12 },
     card: {
       backgroundColor: colors.surface1,
       borderRadius: 8,
@@ -72,12 +77,14 @@ function createStyles(theme: Theme, compact: boolean) {
       overflow: "hidden" as const,
     },
     row: { paddingVertical: 14, paddingHorizontal: 16 },
-    rowLine: { flexDirection: "row" as const, alignItems: "center" as const, gap: 6 },
+    rowLine: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: 6 },
+    jobBody: readable,
+    rowActions: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: 6, maxWidth: "100%" as const, marginLeft: "auto" as const },
     rowDivider: { borderTopWidth: 1, borderTopColor: colors.border },
     rowBody: { flex: 1, minWidth: 0 },
-    timeLine: { flexDirection: "row" as const, alignItems: "baseline" as const, gap: 8 },
+    timeLine: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "baseline" as const, columnGap: 8 },
     time: {
-      fontSize: 26,
+      fontSize: fontSize["3xl"],
       fontWeight: "600" as const,
       letterSpacing: -0.5,
       fontVariant: ["tabular-nums" as const],
@@ -87,9 +94,10 @@ function createStyles(theme: Theme, compact: boolean) {
       textDecorationStyle: "dotted" as const,
       textDecorationColor: colors.foregroundMuted,
     },
-    relative: { color: colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums" as const] },
-    title: { fontSize: 14, marginTop: 2 },
-    note: { color: colors.foregroundMuted, fontSize: 12, marginTop: 4 },
+    relative: { color: colors.foregroundMuted, fontSize: fontSize.sm, fontVariant: ["tabular-nums" as const] },
+    status: { flexShrink: 1 },
+    title: { fontSize: fontSize.base, marginTop: 2 },
+    note: { color: colors.foregroundMuted, fontSize: fontSize.sm, marginTop: 4 },
     noteEditor: { marginTop: 12 },
     titleLine: { flexDirection: "row" as const, alignItems: "center" as const, gap: 4 },
     titleText: { flexShrink: 1 },
@@ -109,10 +117,11 @@ function createStyles(theme: Theme, compact: boolean) {
       flexShrink: 1,
       maxWidth: "100%" as const,
     },
-    chipText: { color: colors.foreground, fontSize: 12, fontWeight: "500" as const },
-    metaText: { color: colors.foregroundMuted, fontSize: 12, flexShrink: 1 },
+    chipText: { color: colors.foreground, fontSize: fontSize.sm, fontWeight: "500" as const },
+    metaText: { color: colors.foregroundMuted, fontSize: fontSize.sm, flexShrink: 1 },
     pill: {
-      height: 30,
+      minHeight: 30,
+      paddingVertical: 4,
       paddingHorizontal: 10,
       borderRadius: 15,
       borderWidth: 1,
@@ -120,7 +129,7 @@ function createStyles(theme: Theme, compact: boolean) {
       alignItems: "center" as const,
       justifyContent: "center" as const,
     },
-    pillText: { color: colors.foreground, fontSize: 13, fontWeight: "500" as const, fontVariant: ["tabular-nums" as const] },
+    pillText: { ...chipText(theme), fontWeight: "500" as const },
     button: {
       flexDirection: "row" as const,
       alignItems: "center" as const,
@@ -131,7 +140,7 @@ function createStyles(theme: Theme, compact: boolean) {
       paddingHorizontal: 12,
       paddingVertical: 7,
     },
-    buttonText: { color: colors.foreground, fontSize: 13, fontWeight: "500" as const },
+    buttonText: { ...smallText(theme), fontWeight: "500" as const },
     centered: { alignItems: "center" as const, paddingVertical: 64, paddingHorizontal: 24, gap: 12 },
     emptyIcon: {
       width: 56,
@@ -144,8 +153,8 @@ function createStyles(theme: Theme, compact: boolean) {
       justifyContent: "center" as const,
       marginBottom: 4,
     },
-    emptyTitle: { color: colors.foreground, fontSize: 16, fontWeight: "600" as const },
-    emptyBody: { color: colors.foregroundMuted, fontSize: 14, textAlign: "center" as const, lineHeight: 20 },
+    emptyTitle: { color: colors.foreground, fontSize: fontSize.lg, fontWeight: "600" as const },
+    emptyBody: { color: colors.foregroundMuted, fontSize: fontSize.base, textAlign: "center" as const, lineHeight: bodyLineHeight(fontSize.base) },
     retry: {
       marginTop: 4,
       borderWidth: 1,
@@ -154,9 +163,9 @@ function createStyles(theme: Theme, compact: boolean) {
       paddingHorizontal: 14,
       paddingVertical: 8,
     },
-    retryText: { color: colors.foreground, fontSize: 14, fontWeight: "500" as const },
+    retryText: { color: colors.foreground, fontSize: fontSize.base, fontWeight: "500" as const },
     stale: { flexDirection: "row" as const, alignItems: "center" as const, gap: 8, flexWrap: "wrap" as const },
-    staleText: { color: colors.foregroundMuted, fontSize: 14, flex: 1, minWidth: 180 },
+    staleText: { color: colors.foregroundMuted, fontSize: fontSize.base, flex: 1, minWidth: 180 },
     historyHeader: {
       flexDirection: "row" as const,
       alignItems: "flex-start" as const,
@@ -167,16 +176,18 @@ function createStyles(theme: Theme, compact: boolean) {
       borderRadius: 6,
     },
     historyChevron: { marginTop: 2 },
-    historyHeadingLine: { flexDirection: "row" as const, alignItems: "baseline" as const, justifyContent: "space-between" as const, gap: 8 },
-    historyHeading: { color: colors.foreground, fontSize: 13, fontWeight: "600" as const },
-    historyHint: { color: colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums" as const] },
+    historyHeadingLine: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "baseline" as const, justifyContent: "space-between" as const, columnGap: 8 },
+    historyHeading: { ...smallText(theme), fontWeight: "600" as const },
+    historyHint: { color: colors.foregroundMuted, fontSize: fontSize.sm, fontVariant: ["tabular-nums" as const] },
     historySummary: { marginTop: 2 },
-    historyRow: { flexDirection: "row" as const, alignItems: "center" as const, gap: 12, paddingVertical: 10, paddingHorizontal: 16 },
-    historyTime: { width: 64 },
-    historyClock: { color: colors.foreground, fontSize: 14, fontVariant: ["tabular-nums" as const] },
-    historyOutcome: { color: colors.foreground, fontSize: 14, fontWeight: "500" as const },
-    historyMeta: { flexDirection: "row" as const, alignItems: "center" as const, gap: 6, marginTop: 4 },
-    historyError: { flexDirection: "row" as const, alignItems: "center" as const, gap: 8, padding: 16 },
+    historyRow: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, columnGap: 12, rowGap: 4, paddingVertical: 10, paddingHorizontal: 16 },
+    historyTime: { minWidth: 64 },
+    historyMain: { ...readable, flexDirection: "row" as const, alignItems: "center" as const, gap: 12 },
+    historyClock: { color: colors.foreground, fontSize: fontSize.base, fontVariant: ["tabular-nums" as const] },
+    historyOutcome: { color: colors.foreground, fontSize: fontSize.base, fontWeight: "500" as const },
+    historyMeta: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: 6, marginTop: 4 },
+    historyError: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: 8, padding: 16 },
+    historyErrorText: { flex: 1, minWidth: 120 },
   };
 }
 
@@ -239,7 +250,7 @@ function JobRow(props: {
         />
       ) : null}
       <View style={styles.rowLine}>
-        <View style={styles.rowBody}>
+        <View style={styles.jobBody}>
           {editing === "time" ? null : (
             <View style={styles.timeLine}>
               <Pressable
@@ -252,7 +263,7 @@ function JobRow(props: {
               >
                 <Text style={[styles.time, { color: tone }, timeLocked ? null : styles.timeEditable]}>{clockLabel(job.dueAt)}</Text>
               </Pressable>
-              <SpokenText style={styles.relative} spoken={reservationStateLine("list", job, relativeSpoken(job.dueAt, now))}>
+              <SpokenText style={[styles.relative, styles.status]} spoken={reservationStateLine("list", job, relativeSpoken(job.dueAt, now))}>
                 {status}
               </SpokenText>
             </View>
@@ -287,7 +298,7 @@ function JobRow(props: {
           </View>
         </View>
         {editing ? null : (
-          <>
+          <View style={styles.rowActions}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`${bump.spoken} for ${title}`}
@@ -321,7 +332,7 @@ function JobRow(props: {
               theme={theme}
               accessibilityLabel={`Continue ${title} automatically at ${clockLabel(job.dueAt)}, ${resetSpoken}`}
             />
-          </>
+          </View>
         )}
       </View>
       {session && editing === "note" ? (
@@ -350,7 +361,7 @@ function HistorySection(props: {
         </View>
         <View style={[styles.card, styles.historyError]}>
           <Icon name="TriangleAlert" size={16} color={theme.colors.statusDanger} />
-          <Text style={[styles.metaText, { flex: 1 }]}>Couldn’t load recent activity</Text>
+          <Text style={[styles.metaText, styles.historyErrorText]}>Couldn’t load recent activity</Text>
           <Pressable accessibilityRole="button" onPress={() => void query.refetch()} style={styles.button}>
             <Text style={styles.buttonText}>Try again</Text>
           </Pressable>
@@ -391,39 +402,39 @@ function HistorySection(props: {
                   <Text style={styles.historyClock}>{clockLabel(entry.at)}</Text>
                   <Text style={styles.relative}>{historyDateLabel(entry.at)}</Text>
                 </View>
-                <View style={styles.rowBody}>
-                  <Text style={styles.historyOutcome} numberOfLines={2}>
-                    {historyLabel(entry)}
-                  </Text>
-                  <View style={styles.historyMeta}>
-                    <View style={styles.chip}>
-                      <Text style={styles.chipText} numberOfLines={1}>
-                        {providerLabel(entry)}
+                <View style={styles.historyMain}>
+                  <View style={styles.rowBody}>
+                    <Text style={styles.historyOutcome}>{historyLabel(entry)}</Text>
+                    <View style={styles.historyMeta}>
+                      <View style={styles.chip}>
+                        <Text style={styles.chipText} numberOfLines={1}>
+                          {providerLabel(entry)}
+                        </Text>
+                      </View>
+                      {entry.background ? (
+                        <View style={styles.chip}>
+                          <Text style={styles.chipText}>Background</Text>
+                        </View>
+                      ) : null}
+                      <Text style={styles.metaText} numberOfLines={1}>
+                        {title}
                       </Text>
                     </View>
-                    {entry.background ? (
-                      <View style={styles.chip}>
-                        <Text style={styles.chipText}>Background</Text>
-                      </View>
-                    ) : null}
-                    <Text style={styles.metaText} numberOfLines={1}>
-                      {title}
-                    </Text>
                   </View>
+                  {onOpen && entry.workspaceId ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={entry.archived ? `Open ${title} (archived)` : `Open ${title}`}
+                      accessibilityState={{ disabled: entry.archived }}
+                      disabled={entry.archived}
+                      hitSlop={4}
+                      onPress={() => onOpen(entry.agentId)}
+                      style={({ pressed }) => [styles.iconButton, entry.archived ? styles.disabled : null, pressed ? styles.pressed : null]}
+                    >
+                      <Icon name="SquareArrowOutUpRight" size={16} color={theme.colors.foregroundMuted} />
+                    </Pressable>
+                  ) : null}
                 </View>
-                {onOpen && entry.workspaceId ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={entry.archived ? `Open ${title} (archived)` : `Open ${title}`}
-                    accessibilityState={{ disabled: entry.archived }}
-                    disabled={entry.archived}
-                    hitSlop={4}
-                    onPress={() => onOpen(entry.agentId)}
-                    style={({ pressed }) => [styles.iconButton, entry.archived ? styles.disabled : null, pressed ? styles.pressed : null]}
-                  >
-                    <Icon name="SquareArrowOutUpRight" size={16} color={theme.colors.foregroundMuted} />
-                  </Pressable>
-                ) : null}
               </View>
             );
           })}
@@ -434,7 +445,8 @@ function HistorySection(props: {
 }
 
 export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScreenProps) {
-  const styles = useMemo(() => createStyles(theme, layout.compact), [theme, layout.compact]);
+  const { fontScale } = useWindowDimensions();
+  const styles = useMemo(() => createStyles(theme, layout.compact, fontScale), [theme, layout.compact, fontScale]);
   const listScheduled = useRpc(listScheduledRpc);
   const listHistory = useRpc(listHistoryRpc);
   const setEnabled = useRpc(setEnabledRpc);
@@ -477,7 +489,7 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
   const move = useMutation(edits.move);
   const toggleAll = useMutation(edits.bulk);
 
-  const openAgent = navigation ? (agentId: string) => navigation.openAgent({ agentId }) : undefined;
+  const openAgent = agentOpener(navigation);
   const jobs = query.data ?? [];
   const summary = summaryLabels(jobs);
   const bulk = bulkAction(jobs);

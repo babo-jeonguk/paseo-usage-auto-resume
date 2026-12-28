@@ -1,36 +1,45 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { useReducer } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, useWindowDimensions, View } from "react-native";
 import type { ScheduledJob } from "../../shared/rpc";
 import { readTimeField, type TimeDraft, type TimeEntry } from "./edit-session";
 import { relativeLabel, relativeSpoken } from "./local-time";
 import { SpokenText } from "./spoken-text";
+import { fontSizes, smallText } from "../common/text-styles";
 
 type Theme = PluginScreenProps["theme"];
 
-function createTimeEditorStyles(theme: Theme, compact: boolean) {
+function createTimeEditorStyles(theme: Theme, compact: boolean, fontScale: number) {
   const { colors } = theme;
+  const fontSize = fontSizes(theme, "timeEditor");
+  const inputSize = compact ? fontSize.xl : fontSize["2xl"];
+  // "00:00" in tabular digits is up to 2.9 times as wide as its text size; 18 is the padding and the border.
+  const inputWidth = Math.max(compact ? 74 : 92, Math.ceil(inputSize * fontScale * 2.9) + 18);
   return {
     iconButton: { width: 36, height: 36, borderRadius: 6, alignItems: "center" as const, justifyContent: "center" as const },
     pressed: { backgroundColor: colors.surface2 },
     disabled: { opacity: 0.4 },
     edit: { gap: 8, marginBottom: 6 },
-    editLine: { flexDirection: "row" as const, alignItems: "center" as const, gap: compact ? 4 : 8 },
+    editLine: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: compact ? 4 : 8 },
+    editActions: { flexDirection: "row" as const, gap: compact ? 4 : 8, marginLeft: "auto" as const },
     editInput: {
-      width: compact ? 74 : 92,
+      width: inputWidth,
+      maxWidth: "100%" as const,
       borderWidth: 1,
       borderColor: colors.border,
       borderRadius: 6,
       paddingHorizontal: 8,
       paddingVertical: 4,
       color: colors.foreground,
-      fontSize: compact ? 19 : 22,
+      fontSize: inputSize,
       fontVariant: ["tabular-nums" as const],
     },
     segments: {
       alignSelf: "flex-start" as const,
       flexDirection: "row" as const,
+      flexWrap: "wrap" as const,
+      maxWidth: "100%" as const,
       borderWidth: 1,
       borderColor: colors.border,
       borderRadius: 6,
@@ -38,11 +47,11 @@ function createTimeEditorStyles(theme: Theme, compact: boolean) {
     },
     segment: { paddingHorizontal: compact ? 9 : 12, paddingVertical: 6 },
     segmentActive: { backgroundColor: colors.surface2 },
-    segmentText: { color: colors.foregroundMuted, fontSize: 13, fontWeight: "500" as const },
+    segmentText: { ...smallText(theme), color: colors.foregroundMuted, fontWeight: "500" as const },
     segmentTextActive: { color: colors.foreground },
     save: { backgroundColor: colors.accent },
-    editHint: { color: colors.foregroundMuted, fontSize: 12 },
-    editError: { color: colors.statusDanger, fontSize: 12 },
+    editHint: { color: colors.foregroundMuted, fontSize: fontSize.sm },
+    editError: { color: colors.statusDanger, fontSize: fontSize.sm },
   };
 }
 
@@ -59,7 +68,8 @@ export function TimeEditor(props: {
   onCancel(): void;
 }) {
   const { job, now, theme } = props;
-  const styles = createTimeEditorStyles(theme, props.compact);
+  const { fontScale } = useWindowDimensions();
+  const styles = createTimeEditorStyles(theme, props.compact, fontScale);
   const { entry } = props.time;
   const { text, day } = entry;
   const field = readTimeField(props.time, job, !!props.locked);
@@ -114,27 +124,28 @@ export function TimeEditor(props: {
           style={styles.editInput}
         />
         {daysBelow ? null : days}
-        <View style={{ flex: 1 }} />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Cancel"
-          hitSlop={8}
-          onPress={props.onCancel}
-          style={({ pressed }) => [styles.iconButton, pressed ? styles.pressed : null]}
-        >
-          <Icon name="X" size={18} color={theme.colors.foregroundMuted} />
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Save time"
-          accessibilityState={{ disabled: blocked }}
-          hitSlop={8}
-          disabled={blocked}
-          onPress={save}
-          style={[styles.iconButton, styles.save, blocked ? styles.disabled : null]}
-        >
-          <Icon name="Check" size={18} color={theme.colors.accentForeground} />
-        </Pressable>
+        <View style={styles.editActions}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Cancel"
+            hitSlop={8}
+            onPress={props.onCancel}
+            style={({ pressed }) => [styles.iconButton, pressed ? styles.pressed : null]}
+          >
+            <Icon name="X" size={18} color={theme.colors.foregroundMuted} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Save time"
+            accessibilityState={{ disabled: blocked }}
+            hitSlop={8}
+            disabled={blocked}
+            onPress={save}
+            style={[styles.iconButton, styles.save, blocked ? styles.disabled : null]}
+          >
+            <Icon name="Check" size={18} color={theme.colors.accentForeground} />
+          </Pressable>
+        </View>
       </View>
       {daysBelow ? days : null}
       {feedback.kind === "problem" ? (

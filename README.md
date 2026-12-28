@@ -56,7 +56,7 @@ If you see **Waiting for account verification** or **Waiting for usage verificat
 | Change several at once | Use the header switch for all pending resumes shown. |
 | Resume later | Select **+10m** or choose a time. Changing the time turns the resume on. |
 | Add a one-time message | Add **Extra instructions** to the reservation. |
-| Return to the conversation | Select the arrow icon beside the switch, when available. |
+| Return to the conversation | Select the arrow icon beside the switch, when available. On supported clients, opening a conversation from a reservation or **Recent activity** selects only its host and clears project and label filters. |
 | Check what happened | Expand **Recent activity** for results from the last 24 hours. |
 
 In the conversation, select **Auto Resume** beside the message box. If your limit lifted early, select **Resume now** and confirm. This also works when the switch is off. Required account and usage checks still apply.

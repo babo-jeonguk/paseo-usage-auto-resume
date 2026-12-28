@@ -10,6 +10,8 @@ The following are real:
 - The CLIs.
 - The plugin's hooks, 30-second tick, settings, store and history.
 
+During UI checks the harness wraps the installed screen’s navigation to log the host capability and the exact request before forwarding it to Paseo. Both Open buttons must send the expected request and select the destination tab.
+
 Three things are replaced:
 - **Model APIs.** `fake-models.mjs` serves Anthropic Messages, OpenAI Responses, Gemini and OpenAI-compatible chat completions on one local port. Each answers normally or with its usage-limit error.
   - Claude gets a 429 with the unified rate-limit headers, so the CLI itself writes `You've hit your session limit · resets …` and ends the turn normally.

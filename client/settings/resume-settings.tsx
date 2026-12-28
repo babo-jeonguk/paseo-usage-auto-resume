@@ -1,7 +1,7 @@
 import { useSettings, type PluginSurfaceProps, type SettingsState } from "@getpaseo/plugin/client";
 import { Icon, SettingsAction, SettingsCard, TextInput } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState, type ComponentProps, type ComponentType } from "react";
-import { ActivityIndicator, Pressable, Text, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { DEFAULT_CONTINUE_PROMPT } from "../../shared/prompt";
 import { PROMPT_MAX_CHARS, resumeSettings, ResumeSettingsSchema } from "../../shared/settings";
 import { filled, outlined } from "../common/button-styles";
@@ -9,7 +9,7 @@ import { charactersLeft } from "../common/characters-left";
 import { SaveFailureNote } from "./save-failure-note";
 import { OVERLOAD_RETRY_LABEL, type ResumeEdits } from "./settings-edits";
 import { promptToSave } from "./settings-values";
-import { accentText, bodyText, headingText, inputText, mutedText } from "../common/text-styles";
+import { accentText, bodyText, headingText, inputText, mutedText, unsizedText } from "../common/text-styles";
 import { Toggle } from "../common/toggle";
 import { useResumeEdits } from "./use-settings-edits";
 
@@ -47,17 +47,17 @@ function PromptEditor({ settings, prompt, theme }: { settings: ReadyResumeSettin
         placeholder="Empty sends the default prompt"
         placeholderTextColor={colors.foregroundMuted}
         textAlignVertical="top"
-        style={{ ...inputText(colors), minHeight: 184, maxHeight: 360, paddingVertical: 12, paddingHorizontal: 16 }}
+        style={{ ...inputText(theme, "content"), minHeight: 184, maxHeight: 360, paddingVertical: 12, paddingHorizontal: 16 }}
       />
       <View style={{ gap: 12, paddingVertical: 12, paddingHorizontal: 16 }}>
-        <Text accessibilityLiveRegion="polite" style={mutedText(colors)}>{status}</Text>
-        <SaveFailureNote note={prompt.note} colors={colors} />
+        <Text accessibilityLiveRegion="polite" style={mutedText(theme)}>{status}</Text>
+        <SaveFailureNote note={prompt.note} theme={theme} />
         <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}>
           <Pressable
             accessibilityRole="button" accessibilityLabel="Reset to default" accessibilityState={{ disabled: !canReset }}
             disabled={!canReset} onPress={() => void prompt.resetToDefault(clearDraft)} style={({ pressed }) => outlined(colors, pressed, !canReset)}
           >
-            <Text style={bodyText(colors)}>Reset to default</Text>
+            <Text style={bodyText(theme)}>Reset to default</Text>
           </Pressable>
           <Pressable
             accessibilityRole="button" accessibilityLabel="Save" accessibilityState={{ disabled: !canSave, busy: settings.saving }}
@@ -65,7 +65,7 @@ function PromptEditor({ settings, prompt, theme }: { settings: ReadyResumeSettin
             style={({ pressed }) => filled(colors, pressed, !canSave)}
           >
             {settings.saving ? <ActivityIndicator size="small" color={colors.accentForeground} /> : null}
-            <Text style={accentText(colors)}>Save</Text>
+            <Text style={accentText(theme)}>Save</Text>
           </Pressable>
         </View>
       </View>
@@ -84,11 +84,10 @@ function OverloadRetrySetting({ value, disabled, onValueChange, theme }: {
   theme: Theme;
 }) {
   const { colors } = theme;
-  const { width } = useWindowDimensions();
   const [open, setOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const tooltipWidth = Math.min(300, Math.max(200, width - 32));
+  const text = bodyText(theme);
   const clearHide = () => {
     if (hideTimer.current) {
       clearTimeout(hideTimer.current);
@@ -127,7 +126,7 @@ function OverloadRetrySetting({ value, disabled, onValueChange, theme }: {
           onPointerLeave={hide}
           style={{ flexGrow: 1, flexShrink: 1, flexBasis: 160, flexDirection: "row", alignItems: "flex-start", gap: 6 }}
         >
-          <Text style={[bodyText(colors), { flexShrink: 1 }]}>{OVERLOAD_RETRY_LABEL}</Text>
+          <Text style={[text, { flexShrink: 1 }]}>{OVERLOAD_RETRY_LABEL}</Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={`About ${OVERLOAD_RETRY_LABEL}`}
@@ -165,7 +164,7 @@ function OverloadRetrySetting({ value, disabled, onValueChange, theme }: {
           accessibilityLiveRegion="polite"
           style={{
             position: "absolute", bottom: "100%", right: 0, marginBottom: 8,
-            width: tooltipWidth, maxWidth: "100%",
+            width: Math.max(300, text.fontSize * 20), maxWidth: "100%",
             gap: 6, paddingVertical: 10, paddingHorizontal: 12,
             backgroundColor: colors.surface1,
             borderWidth: 1, borderColor: colors.border, borderRadius: 8,
@@ -173,8 +172,8 @@ function OverloadRetrySetting({ value, disabled, onValueChange, theme }: {
             elevation: 6, zIndex: 10,
           }}
         >
-          <Text style={bodyText(colors)}>{OVERLOAD_RETRY_INFO}</Text>
-          <Text style={mutedText(colors)}>{OVERLOAD_RETRY_FINE}</Text>
+          <Text style={text}>{OVERLOAD_RETRY_INFO}</Text>
+          <Text style={mutedText(theme)}>{OVERLOAD_RETRY_FINE}</Text>
         </HoverView>
       ) : null}
     </View>
@@ -184,18 +183,17 @@ function OverloadRetrySetting({ value, disabled, onValueChange, theme }: {
 export function ResumeSettings({ theme }: { theme: Theme }) {
   const settings = useSettings(resumeSettings);
   const edits = useResumeEdits(settings);
-  const { colors } = theme;
   return (
     <View style={{ gap: 16 }}>
       <View style={{ gap: 8 }}>
         <View style={{ gap: 4 }}>
-          <Text accessibilityRole="header" style={headingText(colors)}>Continue prompt</Text>
-          <Text style={mutedText(colors)}>Sent to the agent when its reservation continues.</Text>
+          <Text accessibilityRole="header" style={headingText(theme)}>Continue prompt</Text>
+          <Text style={mutedText(theme)}>Sent to the agent when its reservation continues.</Text>
         </View>
         {settings.status === "ready" ? (
           edits.status === "ready" ? <PromptEditor settings={settings} prompt={edits.prompt} theme={theme} /> : null
         ) : settings.status === "loading" ? (
-          <Text style={{ color: colors.foreground }}>Loading the continue prompt…</Text>
+          <Text style={unsizedText(theme)}>Loading the continue prompt…</Text>
         ) : (
           <View style={{ gap: 8 }}>
             <SettingsCard>
@@ -215,15 +213,15 @@ export function ResumeSettings({ theme }: { theme: Theme }) {
                 />
               ) : null}
             </SettingsCard>
-            <SaveFailureNote note={edits.documentReset.note} colors={colors} />
+            <SaveFailureNote note={edits.documentReset.note} theme={theme} />
           </View>
         )}
       </View>
       {settings.status === "ready" && edits.status === "ready" ? (
         <View style={{ gap: 8 }}>
           <View style={{ gap: 4 }}>
-            <Text accessibilityRole="header" style={headingText(colors)}>Labs</Text>
-            <Text style={mutedText(colors)}>Experimental automatic resumes still being tested.</Text>
+            <Text accessibilityRole="header" style={headingText(theme)}>Labs</Text>
+            <Text style={mutedText(theme)}>Experimental automatic resumes still being tested.</Text>
           </View>
           <OverloadRetrySetting
             value={settings.values.overloadRetry}
@@ -231,7 +229,7 @@ export function ResumeSettings({ theme }: { theme: Theme }) {
             onValueChange={(overloadRetry) => void edits.labs.save(overloadRetry)}
             theme={theme}
           />
-          <SaveFailureNote note={edits.labs.note} colors={colors} />
+          <SaveFailureNote note={edits.labs.note} theme={theme} />
         </View>
       ) : null}
     </View>
