@@ -547,36 +547,34 @@ try {
     return labels.join(' ; ');
   });
 
-  let errorsBeforeRollback = Infinity;
-  await step(13, 'claude', `roll back to ${OLD_REF}: loads and reads the newer data`, async () => {
-    await sleep(5000);
-    const histBefore = await readFile(historyFile, 'utf8');
-    const errorsBefore = (await pluginErrors()).bad.length;
-    const upd = await paseo('plugin', 'update', PLUGIN, '--ref', OLD_REF, '--yes');
-    assert.match(upd, /updated/, upd);
-    const rev = await pluginRevision();
-    assert.equal(rev, oldRevision, 'back on the revision first installed');
-    errorsBeforeRollback = errorsBefore;
-    await patchInstalled();
-    const jobsBefore = await readFile(jobsFile, 'utf8');
-    const list = (await rpc('auto-resume.list')).jobs;
-    const expectJobs = JSON.parse(jobsBefore).jobs.filter((j) => j.state === 'pending').length;
-    assert.ok(list.length >= expectJobs, `${OLD_REF} lists ${list.length} of ${expectJobs} pending jobs written by the newer version`);
-    assert.ok((await rpc('auto-resume.providers')).providers.length > 0);
-    await sleep(2000);
-    const entriesAfter = JSON.parse(await readFile(historyFile, 'utf8')).entries, entriesBefore = JSON.parse(histBefore).entries;
-    assert.deepEqual(entriesAfter.slice(0, entriesBefore.length), entriesBefore, 'history.json entries changed by rollback');
-    return `rev ${rev.slice(0, 7)} running; list RPC shows ${list.length} reservations from the newer jobs.json (${expectJobs} pending), providers RPC fine, history.json untouched (v1.2.2 has no history RPC)`;
-  });
-
   await step(14, 'log', 'daemon log has no plugin errors apart from intended ones', async () => {
-    const { lines, bad: logged } = await pluginErrors();
-    // A version from before skipped stops were kept drops their rows from `jobs.json` and says so.
-    const bad = logged.filter((line, i) => i < errorsBeforeRollback || line !== `[${PLUGIN}] skipped job rows this version does not recognize`);
+    const { lines, bad } = await pluginErrors();
+    // This must stay before the rollback: the older version may rightly complain about data it does not know.
     const all = (await readFile(daemonLog, 'utf8')).split(/\r?\n/).filter((l) => /"level":(50|60)/.test(l)).map((l) => { try { const j = JSON.parse(l); return `${j.module ?? ''}: ${String(j.msg ?? '').slice(0, 160)}`; } catch { return l.slice(0, 160); } });
     results.push({ item: 14, suite: 'log-detail', ok: null, name: 'plugin log lines / level>=50 lines', ev: JSON.stringify({ pluginLines: lines.length, bad, level50: all.slice(0, 20) }) });
     assert.equal(bad.length, 0, 'plugin error lines: ' + bad.join(' || '));
     return `${lines.length} [usage-auto-resume] lines (excluding probe), 0 error lines; level>=50 daemon lines: ${all.length}`;
+  });
+
+  await step(13, 'claude', `roll back to ${OLD_REF}: loads and reads the newer data`, async () => {
+    await sleep(5000);
+    const histBefore = await readFile(historyFile, 'utf8');
+    // A job due during the rollback may rightly be sent, so only later ones must survive it.
+    const pending = (await readJobs()).filter((j) => j.state === 'pending' && Date.parse(j.dueAt) > Date.now() + 10 * 60000).map((j) => j.agentId);
+    assert.ok(pending.length > 0, 'no later job to carry over');
+    const upd = await paseo('plugin', 'update', PLUGIN, '--ref', OLD_REF, '--yes');
+    assert.match(upd, /updated/, upd);
+    const rev = await pluginRevision();
+    assert.equal(rev, oldRevision, 'back on the revision first installed');
+    await patchInstalled();
+    const list = (await rpc('auto-resume.list')).jobs;
+    const missing = pending.filter((id) => !list.some((j) => j.agentId === id));
+    assert.deepEqual(missing, [], `${OLD_REF} does not list every pending job written by the newer version`);
+    assert.ok((await rpc('auto-resume.providers')).providers.length > 0);
+    await sleep(2000);
+    const entriesAfter = JSON.parse(await readFile(historyFile, 'utf8')).entries, entriesBefore = JSON.parse(histBefore).entries;
+    assert.deepEqual(entriesAfter.slice(0, entriesBefore.length), entriesBefore, 'history.json entries changed by rollback');
+    return `rev ${rev.slice(0, 7)} running; list RPC shows ${list.length} reservations from the newer jobs.json (${pending.length} not due soon), providers RPC fine, history.json untouched (v1.2.2 has no history RPC)`;
   });
   }
 } catch (e) {

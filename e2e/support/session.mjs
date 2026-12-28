@@ -48,7 +48,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
     }
   };
   const writeJobs = async (jobs) => { await mkdir(data, { recursive: true }); await replace(jobsFile, JSON.stringify({ version: 1, jobs }, null, 2)); };
-  const jobOf = async (id) => (await readJobs()).find((j) => j.agentId === id && j.state !== 'skipped');
+  const jobOf = async (id) => (await readJobs()).find((j) => j.agentId === id && j.state !== 'settled');
   const editJob = async (id, patch) => writeJobs((await readJobs()).map((j) => j.agentId === id ? { ...j, ...patch } : j));
   const setUsage = (v) => replace(files.usage, JSON.stringify(v));
   const modelState = {};
