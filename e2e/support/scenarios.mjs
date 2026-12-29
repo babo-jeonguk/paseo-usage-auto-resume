@@ -37,8 +37,8 @@ export function scenarios(s) {
     return { job, evidence: `notice [${text.slice(0, 200)}]; resetAt ${job.resetAt} (no reset in the message; evidence = the free-limit notice only), dueAt ${job.dueAt} (~+15 min retry, request ${lim.t}); reservation after ${Math.round((Date.now() - t0) / 1000)}s; probe ${(await s.probeFor(agent.id)).join(' | ')}; status ${await agentStatus(agent.id)}` };
   };
 
-  const resumeNow = async (S, agent, job, { blocked = S !== 'antigravity' } = {}) => {
-    const fresh = newContinues(S), press = () => rpc('auto-resume.resume-now', { agentId: agent.id, id: job.id, dueAt: job.dueAt });
+  const resumeNow = async (S, agent, job, { blocked = S !== 'antigravity', call = rpc } = {}) => {
+    const fresh = newContinues(S), press = () => call('auto-resume.resume-now', { agentId: agent.id, id: job.id, dueAt: job.dueAt });
     if (blocked) {
       const before = await jobOf(agent.id), until = iso(Date.now() + 40 * 60000);
       await setUsage({ usage: 'limited', until });
@@ -158,5 +158,46 @@ export function scenarios(s) {
     return `Paseo ${from} -> ${host.version}; ${limited.length * 2} reservations listed with the same IDs; tick conversations opened, saved -> runtime model: ${runtime.join(', ')}`;
   };
 
-  return { limitReserved, limitWithoutReset, resumeNow, tick, providerOff, startupScan, closedAgent, upgrade };
+  // Invited accounts on the real daemon: what each may see and change, and that a refusal leaves the reservation alone.
+  const sharedAccess = async (host, S, title) => {
+    const CHANGES = ['workspace.read', 'workspace.write'];
+    const agent = await mkAgent(title, S), { job } = await limitReserved(S, agent);
+    const elsewhere = (await resources.client.createWorkspace({ source: { kind: 'directory', path: s.workspace.workspaceDirectory }, title: 'Out of reach' })).workspace;
+    const guests = [];
+    const invited = async (label, targetPermissions) => {
+      const { token } = await resources.client.createAccessInvitation({ targetKind: 'new_account', targetLabel: label, targetPermissions });
+      const client = await host.connectGuest(token, label);
+      guests.push(client);
+      const { sessions } = await resources.client.listConnectedClients(), { sessionId } = sessions.find((entry) => entry.accountLabel === label);
+      return { call: (method, input = {}) => client.invokePluginRpc(PLUGIN, method, input), limitTo: (scope) => resources.client.setAccessSessionScope(sessionId, scope) };
+    };
+    const seenBy = async ({ call }) => (await call('auto-resume.list')).jobs.filter((row) => row.agentId === agent.id).map(({ id, editable }) => ({ id, editable }));
+    const pin = { agentId: agent.id, id: job.id }, refusedChange = { ...pin, note: 'Refused.' };
+    try {
+      const writer = await invited('Collaborator', ['daemon.read', ...CHANGES]), reader = await invited('Reader', ['workspace.read']);
+      assert.deepEqual(await seenBy({ call: rpc }), [{ id: job.id, editable: true }], 'the owner');
+      assert.deepEqual(await seenBy(writer), [{ id: job.id, editable: true }], 'the collaborator');
+      assert.deepEqual(await seenBy(reader), [{ id: job.id, editable: false }], 'the read-only account');
+
+      await assert.rejects(reader.call('auto-resume.set-note', refusedChange), { code: 'access_denied' });
+      for (const { call } of [writer, reader]) await assert.rejects(call('auto-resume.providers'), { code: 'access_denied' });
+
+      await writer.limitTo({ workspaceIds: [elsewhere.id] });
+      assert.deepEqual(await seenBy(writer), [], 'a conversation out of reach');
+      await assert.rejects(writer.call('auto-resume.set-note', refusedChange), /USAGE_AUTO_RESUME_ACCESS_DENIED/);
+      await assert.rejects(writer.call('auto-resume.resume-now', { ...pin, dueAt: job.dueAt }), /USAGE_AUTO_RESUME_ACCESS_DENIED/);
+      const { _latencyMs, ...before } = job;
+      assert.deepEqual(await jobOf(agent.id), before, 'reservation changed by a refused account');
+
+      await writer.limitTo(null);
+      assert.equal((await writer.call('auto-resume.set-note', { ...pin, note: 'From a collaborator.' })).changed, true);
+      const pressed = await resumeNow(S, agent, job, { blocked: false, call: writer.call });
+      assert.ok((await reader.call('auto-resume.history')).entries.some((entry) => entry.agentId === agent.id && entry.outcome === 'continued'), 'the read-only account sees the result');
+      return { note: pressed.note, evidence: `the collaborator changed and resumed it, the read-only account only saw it, out of reach it was hidden and refused; ${pressed.evidence}` };
+    } finally {
+      for (const client of guests) await client.close();
+    }
+  };
+
+  return { limitReserved, limitWithoutReset, resumeNow, tick, providerOff, startupScan, closedAgent, upgrade, sharedAccess };
 }

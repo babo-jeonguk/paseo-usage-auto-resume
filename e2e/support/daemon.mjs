@@ -37,7 +37,7 @@ export async function writeDaemonHome(home, { providers, webUi = false, recovery
 export async function paseoHost({ cliDir, sandbox: { home, env, files }, webUi = false, clientId, launch, ready, reuseListen }) {
   const versionOf = (dir) => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version;
   const tools = createRequire(join(cliDir, 'package.json'));
-  const { DaemonClient } = await import(pathToFileURL(tools.resolve('@getpaseo/client/internal/daemon-client')));
+  const { DaemonClient, createMemoryDeviceKeyStore } = await import(pathToFileURL(tools.resolve('@getpaseo/client/internal/daemon-client')));
   const { readLocalCredentialForTarget } = await import(pathToFileURL(tools.resolve('@getpaseo/server/daemon-control')));
   const { WebSocket } = tools('ws');
   let current = cliDir, version = versionOf(cliDir);
@@ -59,14 +59,14 @@ export async function paseoHost({ cliDir, sandbox: { home, env, files }, webUi =
         stdio: ['ignore', fd, fd], detached: !isWin, windowsHide: true });
     } finally { closeSync(fd); }
   };
-  const openClient = async (target) => {
+  const connectClient = async (target, identity) => {
     // Until Paseo is ready it answers at once with 503. A shorter limit drops good connections on a busy host.
-    const c = new DaemonClient({ url: `ws://${target}/ws`, clientId, clientType: 'cli', appVersion: version,
-      localCredential: () => readLocalCredentialForTarget(home, target) ?? undefined,
+    const c = new DaemonClient({ url: `ws://${target}/ws`, clientType: 'cli', appVersion: version, ...identity,
       webSocketFactory: (url, options) => new WebSocket(url, options?.protocols, { headers: options?.headers }),
       reconnect: { enabled: false }, connectTimeoutMs: 30000 });
-    try { await c.connect(); return c; } catch { await c.close().catch(() => {}); return null; }
+    try { await c.connect(); return c; } catch (error) { await c.close().catch(() => {}); throw error; }
   };
+  const openClient = (target) => connectClient(target, { clientId, localCredential: () => readLocalCredentialForTarget(home, target) ?? undefined }).catch(() => null);
   const session = daemonSession({ home, daemonLog: files.daemonLog, reuseListen, launch: launch ?? launchCli, openClient, ready });
   return {
     run, paseo,
@@ -75,6 +75,8 @@ export async function paseoHost({ cliDir, sandbox: { home, env, files }, webUi =
     switchTo(dir) { current = dir; version = versionOf(dir); },
     launchHelper: (script, a) => spawn(process.execPath, [join(e2eDir, script), ...a], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true, detached: !isWin }),
     launchDaemon: session.launchDaemon, connect: session.connect,
+    // Another person's device, signed in with an invitation. Needs Paseo 0.23.
+    connectGuest: (invite, label) => connectClient(session.target, { clientId: `${clientId}-${label}`, deviceKeyStore: createMemoryDeviceKeyStore(), deviceLabel: label, invite }),
     endOwnedProcesses: () => endOwnedProcesses({ [RUN_ID]: env[RUN_ID] }),
     requestStop: () => paseo('daemon', 'stop'),
     workerPid: async () => JSON.parse(await paseo('status', '--json')).workerPid ?? null,
