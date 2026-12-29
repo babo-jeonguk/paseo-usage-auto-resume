@@ -1,10 +1,15 @@
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { z } from "zod";
 import type { DaemonConfig } from "../paseo/paseo";
+import { paseoHome } from "../paseo/paseo-home";
 import { USAGE_SOURCES, type UsageSource } from "../../shared/settings";
 
 type ProviderEntry = {
   extends?: string;
   env?: Record<string, unknown>;
   command?: string[];
+  instanceSettings?: unknown;
 };
 type PathItem = { id: string; entry: ProviderEntry | undefined } | null;
 
@@ -39,14 +44,43 @@ export function cliFor(config: DaemonConfig, provider: string): UsageSource | nu
   return (USAGE_SOURCES as readonly string[]).includes(terminal) ? (terminal as UsageSource) : PLUGIN_PROVIDERS.get(terminal) ?? null;
 }
 
-function rawEnvironment(config: DaemonConfig, provider: string): Record<string, unknown> {
-  let env: Record<string, unknown> = {};
-  for (const item of lineage(config, provider)) {
-    if (!item) throw new Error("Cyclic provider inheritance");
-    env = { ...item.entry?.env, ...env };
-  }
-  return env;
+const directory = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("managed") }),
+  z.object({ mode: z.literal("custom"), path: z.string().trim().min(1) }),
+]);
+const common = {
+  baseUrl: z.string().trim().optional(),
+  shareStaticConfig: z.boolean().default(false),
+};
+const claudeSettings = z.object({
+  ...common, configDir: directory.optional(),
+  credentialSource: z.enum(["cli_login", "api_key", "oauth_token"]).default("cli_login"),
+});
+const codexSettings = z.object({
+  ...common, codexHome: directory.optional(),
+  credentialSource: z.enum(["cli_login", "api_key"]).default("cli_login"),
+});
+const claudeAmbient = [
+  "CLAUDE_SECURESTORAGE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE",
+  "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+];
+const codexAmbient = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+
+function invalid(): never { throw new Error("Provider account configuration unavailable"); }
+
+function configuredPath(choice: z.infer<typeof directory> | undefined, id: string, daemon: Readonly<NodeJS.ProcessEnv>) {
+  if (!choice) return undefined;
+  if (choice.mode === "managed") return join(paseoHome(daemon), "providers", id);
+  const path = choice.path;
+  const home = daemon.HOME || homedir();
+  return resolve(path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path);
 }
+
+const strings = (values: Record<string, unknown>) => Object.fromEntries(
+  Object.entries(values).filter((pair): pair is [string, string] => typeof pair[1] === "string"),
+);
 
 export interface ProviderLaunch {
   env: NodeJS.ProcessEnv;
@@ -59,29 +93,40 @@ export interface ProviderLaunch {
   emailDir: string | null;
 }
 
-/**
- * This must match how Paseo's daemon resolves `extends`: the environments of the chain are merged, while the nearest
- * command replaces the others.
- */
-export function providerLaunch(config: DaemonConfig, provider: string, _daemon: Readonly<NodeJS.ProcessEnv> = process.env): ProviderLaunch {
-  const env = Object.fromEntries(
-    Object.entries(rawEnvironment(config, provider)).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-  );
+/** Paseo v0.23.0 provider instance hooks and applyInstanceRuntime: only the leaf contributes settings and removals. */
+export function providerLaunch(config: DaemonConfig, provider: string, daemon: Readonly<NodeJS.ProcessEnv> = process.env): ProviderLaunch {
+  let raw: Record<string, unknown> = {}, command: string[] | undefined;
   for (const item of lineage(config, provider)) {
     if (!item) throw new Error("Cyclic provider inheritance");
-    if (item.entry?.command) return { env, command: item.entry.command, emailDir: null };
+    command ??= item.entry?.command;
+    raw = { ...item.entry?.env, ...raw };
   }
-  return { env, emailDir: null };
-}
-
-export function accountDirectoryOverride(
-  config: DaemonConfig,
-  provider: string,
-  source: "codex" | "claude",
-  daemonEnv: Readonly<NodeJS.ProcessEnv>,
-): string | null {
-  const env = rawEnvironment(config, provider);
-  const key = source === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR";
-  const value = env[key] ?? daemonEnv[key];
-  return typeof value === "string" && value ? value : null;
+  const leaf = config.providers[provider] as ProviderEntry | undefined;
+  const cli = cliFor(config, provider);
+  const key = cli === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
+  const env: NodeJS.ProcessEnv = { ...daemon, ...strings(raw) };
+  const cmd = command ? { command } : {};
+  if (leaf?.instanceSettings === undefined || (cli !== "claude" && cli !== "codex")) {
+    const old = raw[key] ?? daemon[key];
+    return { env, ...cmd, emailDir: typeof old === "string" && old ? old : null };
+  }
+  if (!/^[a-z][a-z0-9-]*$/.test(provider)) return invalid();
+  const parsed = (cli === "claude" ? claudeSettings : codexSettings).safeParse(leaf.instanceSettings);
+  if (!parsed.success) return invalid();
+  const s = parsed.data;
+  const chosen = "configDir" in s ? s.configDir : "codexHome" in s ? s.codexHome : undefined;
+  const path = configuredPath(chosen, provider, daemon);
+  if (Object.values(raw).some(value => typeof value !== "string")) return invalid();
+  const own = strings(leaf.env ?? {});
+  if (path !== undefined && (own[key] === "" || (cli === "claude" && own.CLAUDE_SECURESTORAGE_CONFIG_DIR === ""))) return invalid();
+  if (path !== undefined || s.credentialSource !== "cli_login") {
+    for (const name of cli === "claude" ? claudeAmbient : codexAmbient) delete env[name];
+  }
+  if (path !== undefined) env[key] = path;
+  if (s.baseUrl) env[cli === "claude" ? "ANTHROPIC_BASE_URL" : "OPENAI_BASE_URL"] = s.baseUrl;
+  Object.assign(env, own);
+  return {
+    env, ...cmd, emailDir: env[key] || null,
+    account: { source: s.credentialSource, configuredDir: path, configuredUrl: s.baseUrl || undefined },
+  };
 }

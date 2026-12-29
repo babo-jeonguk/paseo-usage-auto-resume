@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { paseoHome } from "../paseo/paseo-home";
 import { HistoryEntrySchema, type HistoryEntry } from "../../shared/rpc";
 import { createRowFile } from "./row-file";
 
@@ -10,8 +10,7 @@ export const HISTORY_MAX_ENTRIES = 200;
 export type HistoryRecord = Omit<HistoryEntry, "id" | "at">;
 
 export function defaultHistoryPath(): string {
-  const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
-  return join(home, "plugin-data", "usage-auto-resume", "history.json");
+  return join(paseoHome(process.env), "plugin-data", "usage-auto-resume", "history.json");
 }
 
 /** The history must stay out of `jobs.json`, so that a failed write of the history never affects a reservation. */

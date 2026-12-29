@@ -14,8 +14,8 @@ interface Opening {
 }
 
 function launched({ config, request }: Opening) {
-  const { env, command } = providerLaunch(config, request.provider);
-  return { command, options: { cwd: request.cwd, env: { ...process.env, ...env, ...request.env } } };
+  const { env, command, account } = providerLaunch(config, request.provider);
+  return { command, account, options: { cwd: request.cwd, env: { ...env, ...request.env } } };
 }
 
 async function openedClaudeRoute(opening: Opening): Promise<string | undefined> {
@@ -41,7 +41,8 @@ export async function readOpenedRoute(
   // environment the route would be saved as unchecked, and a refresh onto a gateway could then count as agreeing with a
   // session opened without one.
   if (!settings) return UNREAD_ROUTE;
-  const { command, options } = launched(opening);
+  const { command, account, options } = launched(opening);
+  if (account?.source === "api_key" && !options.env.OPENAI_BASE_URL) return UNREAD_ROUTE;
   const trustsGateway = trustedUrls(settings.trustedGateways, opening.request.provider, "codex").length > 0;
   return openedCodexRoute(command, options, trustsGateway, readCodex);
 }

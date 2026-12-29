@@ -24,7 +24,7 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
       const cli = cliFor(config, agent.provider);
       if (cli !== source) return { ...unknownCheck(), cliChanged: { to: cli } };
       const runtime = providerLaunch(config, agent.provider);
-      const env = applyLaunch({ ...process.env, ...runtime.env }, launch, session?.tokens);
+      const env = applyLaunch(runtime.env, launch, session?.tokens);
       // Status probes must not claim a running runtime proxy or inherit a parent Claude session.
       for (const key of Object.keys(env)) if (key.startsWith("RUNTIME_PROXY_") || ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_AGENT_SDK_VERSION"].includes(key)) delete env[key];
       switch (source) {

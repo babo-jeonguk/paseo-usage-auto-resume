@@ -2,7 +2,8 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { DaemonConfig, Paseo } from "../paseo/paseo";
-import { accountDirectoryOverride, cliFor, providerLaunch } from "./provider-config";
+import { cliFor, providerLaunch } from "./provider-config";
+import { cliHome } from "./cli-launch";
 import type { DiscoveredProvider } from "../../shared/rpc";
 import { GATEWAY_URL_MAX_CHARS, normalizeGatewayUrl, type TrustedGatewayCli, type UsageSource } from "../../shared/settings";
 import { claudeBaseUrl } from "./claude-route";
@@ -39,8 +40,8 @@ function jwtClaims(token: unknown): unknown {
 }
 
 /** Claude Code records the signed-in account in `.claude.json`: in the config dir when set, else the home. */
-async function claudeEmail(configDir: string | null): Promise<string | null> {
-  const file = configDir ? join(configDir, ".claude.json") : join(homedir(), ".claude.json");
+async function claudeEmail(configDir: string | null, home = homedir()): Promise<string | null> {
+  const file = join(configDir || home, ".claude.json");
   return text(field(field(await readJson(file), "oauthAccount"), "emailAddress"));
 }
 
@@ -58,17 +59,14 @@ async function codexEmail(codexHome: string): Promise<string | null> {
 }
 
 async function providerEmail(config: DaemonConfig, provider: string, source: UsageSource): Promise<string | null> {
-  switch (source) {
-    case "codex": {
-      const codexHome = accountDirectoryOverride(config, provider, "codex", process.env) ?? join(homedir(), ".codex");
-      return await codexEmail(codexHome);
-    }
-    case "claude":
-      return await claudeEmail(accountDirectoryOverride(config, provider, "claude", process.env));
-    case "antigravity":
-    case "opencode":
-      return null;
-  }
+  if (source !== "codex" && source !== "claude") return null;
+  const { env, account, emailDir } = providerLaunch(config, provider);
+  if (account && (account.source !== "cli_login" || (source === "codex"
+    ? env.OPENAI_BASE_URL || env.CODEX_ACCESS_TOKEN
+    : env.CLAUDE_CODE_OAUTH_TOKEN || env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || await claudeBaseUrl(env)))) return null;
+  const home = account ? cliHome(env) : homedir();
+  if (source === "claude") return claudeEmail(emailDir, home);
+  return codexEmail(emailDir ?? join(home, ".codex"));
 }
 
 export async function discoverProviders(paseo: ProvidersPaseo): Promise<DiscoveredProvider[]> {
@@ -103,7 +101,8 @@ export async function discoverGateway(
     const [{ entries }, { config }] = await Promise.all([paseo.providers(), paseo.configuration()]);
     if (!entries.some((entry) => entry.provider === id) || cliFor(config, id) !== cli) return { url: null };
     const launch = providerLaunch(config, id);
-    const env: NodeJS.ProcessEnv = { ...process.env, ...launch.env };
+    if (cli === "codex" && launch.account?.source === "api_key") return { url: null };
+    const { env } = launch;
     const configured = cli === "codex" ? await codexBaseUrl(launch.command, env, readCodex)
       : await claudeBaseUrl(env);
     // An address with a query or fragment, even an empty one, is not a base URL. This must be checked before
