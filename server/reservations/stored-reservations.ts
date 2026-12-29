@@ -8,7 +8,7 @@ import {
   retirement, scanWaits, switched, turnOwns, verified,
   type ClaimTicket, type Pin, type PlannedStop, type Retire, type Stop, type TurnSeen,
 } from "./reservation";
-import type { Account } from "../paseo/access";
+import { AccountDenied, type Account } from "../paseo/access";
 import type { AtWrite } from "../session/session-freshness";
 import type { LaunchContext } from "../session/session-launch";
 import { reservationOf, type ResumeJob, type StoredRow } from "./reservation-row";
@@ -98,6 +98,29 @@ export function createStoredReservations(deps: {
       }
     });
     return result;
+  }
+
+  async function transactConfirmed<T>(
+    agentId: string,
+    account: Account | undefined,
+    decide: (current: ResumeJob | null, row: StoredRow | null) => Decision<T>,
+  ): Promise<T> {
+    if (!account) return transact(agentId, decide);
+    for (;;) {
+      const counts = await account.confirm(agentId, "write");
+      let result!: T;
+      let stale = false;
+      await transact(agentId, (current, row) => {
+        if (!counts()) {
+          stale = true;
+          return { kind: "leave", result };
+        }
+        const decision = decide(current, row);
+        result = decision.result;
+        return decision;
+      });
+      if (!stale) return result;
+    }
   }
 
   async function plan(
@@ -247,30 +270,35 @@ export function createStoredReservations(deps: {
     }
   }
 
-  async function setEnabled(agentId: string, pin: FullPin, enabled: boolean): Promise<boolean> {
-    return transact<boolean>(agentId, (current) => {
+  async function setEnabled(agentId: string, pin: FullPin, enabled: boolean, account?: Account): Promise<boolean> {
+    return transactConfirmed<boolean>(agentId, account, (current) => {
       if (pinned(current, pin) !== "pending") return { kind: "leave", result: false };
       log(`${enabled ? "turned on" : "turned off"} ${agentId}`);
       return { kind: "save", job: switched(current!, enabled), result: true };
     });
   }
 
-  async function setAllEnabled(enabled: boolean, jobs: readonly NamedPin[]): Promise<number> {
+  async function setAllEnabled(enabled: boolean, jobs: readonly NamedPin[], account?: Account): Promise<number> {
     let changed = 0;
     for (const { agentId, ...pin } of jobs) {
-      const flipped = await transact<boolean>(agentId, (current) => {
-        if (pinned(current, pin) !== "pending" || current!.enabled === enabled) return { kind: "leave", result: false };
-        log(`${enabled ? "turned on" : "turned off"} ${agentId}`);
-        return { kind: "save", job: switched(current!, enabled), result: true };
-      });
-      if (flipped) changed += 1;
+      try {
+        const flipped = await transactConfirmed<boolean>(agentId, account, (current) => {
+          if (pinned(current, pin) !== "pending" || current!.enabled === enabled) return { kind: "leave", result: false };
+          log(`${enabled ? "turned on" : "turned off"} ${agentId}`);
+          return { kind: "save", job: switched(current!, enabled), result: true };
+        });
+        if (flipped) changed += 1;
+      } catch (error) {
+        if (account && error instanceof AccountDenied) continue;
+        throw error;
+      }
     }
     return changed;
   }
 
-  async function setNote(agentId: string, pin: Pick<Pin, "id">, note: string): Promise<SetNoteResult> {
+  async function setNote(agentId: string, pin: Pick<Pin, "id">, note: string, account?: Account): Promise<SetNoteResult> {
     const text = note.trim();
-    return transact<SetNoteResult>(agentId, (current) => {
+    return transactConfirmed<SetNoteResult>(agentId, account, (current) => {
       const state = pinned(current, { id: pin.id });
       if (state !== "pending") return { kind: "leave", result: { changed: false, reason: state } };
       log(`note ${text ? "updated" : "removed"} for ${agentId}`);
@@ -278,10 +306,10 @@ export function createStoredReservations(deps: {
     });
   }
 
-  async function reschedule(agentId: string, pin: FullPin, dueAt: string): Promise<RescheduleResult> {
+  async function reschedule(agentId: string, pin: FullPin, dueAt: string, account?: Account): Promise<RescheduleResult> {
     const at = now();
     const target = new Date(dueAt);
-    return transact<RescheduleResult>(agentId, (current) => {
+    return transactConfirmed<RescheduleResult>(agentId, account, (current) => {
       const state = pinned(current, pin);
       if (state !== "pending") return { kind: "leave", result: { changed: false, reason: state } };
       if (!current) return { kind: "leave", result: { changed: false, reason: "changed" } };

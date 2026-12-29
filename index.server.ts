@@ -112,20 +112,16 @@ export default function contribute(server: PluginServerContext) {
     return discoverGateway(caller(context), provider);
   });
   server.handle(admitting(server, setEnabledRpc, WRITE_PERMISSION), async ({ agentId, id, dueAt, enabled }, context) => {
-    void caller(context);
-    return { changed: await resumer.setEnabled(agentId, { id, dueAt }, enabled) };
+    return { changed: await resumer.setEnabled(agentId, { id, dueAt }, enabled, caller(context).account) };
   });
   server.handle(admitting(server, setAllEnabledRpc, WRITE_PERMISSION), async ({ enabled, jobs }, context) => {
-    void caller(context);
-    return { changed: await resumer.setAllEnabled(enabled, jobs) };
+    return { changed: await resumer.setAllEnabled(enabled, jobs, caller(context).account) };
   });
   server.handle(admitting(server, rescheduleRpc, WRITE_PERMISSION), async ({ agentId, id, dueAt, newDueAt }, context) => {
-    void caller(context);
-    return resumer.reschedule(agentId, { id, dueAt }, newDueAt);
+    return resumer.reschedule(agentId, { id, dueAt }, newDueAt, caller(context).account);
   });
   server.handle(admitting(server, setNoteRpc, WRITE_PERMISSION), async ({ agentId, id, note }, context) => {
-    void caller(context);
-    return resumer.setNote(agentId, { id }, note);
+    return resumer.setNote(agentId, { id }, note, caller(context).account);
   });
   server.handle(admitting(server, resumeNowRpc, WRITE_PERMISSION), async ({ agentId, id, dueAt }, context) => {
     return resumer.resumeNow(caller(context), agentId, { id, dueAt });
