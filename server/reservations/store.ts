@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { decodeResumeJob, type ResumeJob, type StoredJob } from "./reservation-row";
+import { decodeRow, reservationOf, type ResumeJob, type SettledStop, type StoredJob, type StoredRow } from "./reservation-row";
 import { createConflictStore } from "./route-conflict-file";
 import { createRowFile } from "./row-file";
 
@@ -10,27 +10,32 @@ export function defaultStorePath(): string {
   return join(home, "plugin-data", "usage-auto-resume", "jobs.json");
 }
 
+/** Only `row` shows settled stops. To every other reader their agents have no reservation. */
 export function createJobStore(path = defaultStorePath(), onChange?: () => void) {
-  const file = createRowFile<ResumeJob>({
+  const file = createRowFile<StoredRow>({
     path,
     noun: "job",
     field: "jobs",
-    decode: decodeResumeJob,
+    decode: decodeRow,
     onChange,
   });
 
   return {
     conflicts: createConflictStore(join(dirname(path), "route-conflicts.json")),
-    list: () => file.list(),
-    update: (agentId: string, change: (current: ResumeJob | null) => StoredJob | null | undefined) =>
-      file.edit((jobs) => {
-        const index = jobs.findIndex((job) => job.agentId === agentId);
-        const current = index === -1 ? null : jobs[index]!;
-        const changed = change(current);
-        if (changed === undefined || (changed === null && current === null)) return { result: current };
-        const next = changed && { ...changed, id: changed.id ?? randomUUID() };
-        const rest = jobs.filter((job) => job.agentId !== agentId);
-        return next ? { rows: [...rest, next], result: next } : { rows: rest, result: null };
+    list: async () => (await file.list()).flatMap((row) => reservationOf(row) ?? []),
+    row: async (agentId: string) => (await file.list()).find((row) => row.agentId === agentId) ?? null,
+    update: (
+      agentId: string,
+      change: (row: StoredRow | null) => StoredJob | SettledStop | null | undefined,
+    ) =>
+      file.edit<ResumeJob | null>((rows) => {
+        const row = rows.find((entry) => entry.agentId === agentId) ?? null;
+        const changed = change(row);
+        if (changed === undefined || (changed === null && row === null)) return { result: reservationOf(row) };
+        const rest = rows.filter((entry) => entry.agentId !== agentId);
+        if (changed === null) return { rows: rest, result: null };
+        const next: StoredRow = changed.state === "settled" ? changed : { ...changed, id: changed.id ?? randomUUID() };
+        return { rows: [...rest, next], result: reservationOf(next) };
       }),
   };
 }

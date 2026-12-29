@@ -547,8 +547,17 @@ try {
     return labels.join(' ; ');
   });
 
-  await step(13, 'claude', `roll back to ${OLD_REF}: loads and reads the newer data`, async () => {
+  await step(14, 'log', 'daemon log has no plugin errors apart from intended ones', async () => {
+    // Before the rollback: the older version rightly reports the stored rows it does not know.
     await sleep(5000);
+    const { lines, bad } = await pluginErrors();
+    const all = (await readFile(daemonLog, 'utf8')).split(/\r?\n/).filter((l) => /"level":(50|60)/.test(l)).map((l) => { try { const j = JSON.parse(l); return `${j.module ?? ''}: ${String(j.msg ?? '').slice(0, 160)}`; } catch { return l.slice(0, 160); } });
+    results.push({ item: 14, suite: 'log-detail', ok: null, name: 'plugin log lines / level>=50 lines', ev: JSON.stringify({ pluginLines: lines.length, bad, level50: all.slice(0, 20) }) });
+    assert.equal(bad.length, 0, 'plugin error lines: ' + bad.join(' || '));
+    return `${lines.length} [usage-auto-resume] lines (excluding probe), 0 error lines; level>=50 daemon lines: ${all.length}`;
+  });
+
+  await step(13, 'claude', `roll back to ${OLD_REF}: loads and reads the newer data`, async () => {
     const histBefore = await readFile(historyFile, 'utf8');
     const upd = await paseo('plugin', 'update', PLUGIN, '--ref', OLD_REF, '--yes');
     assert.match(upd, /updated/, upd);
@@ -564,14 +573,6 @@ try {
     const entriesAfter = JSON.parse(await readFile(historyFile, 'utf8')).entries, entriesBefore = JSON.parse(histBefore).entries;
     assert.deepEqual(entriesAfter.slice(0, entriesBefore.length), entriesBefore, 'history.json entries changed by rollback');
     return `rev ${rev.slice(0, 7)} running; list RPC shows ${list.length} reservations from the newer jobs.json (${expectJobs} pending), providers RPC fine, history.json untouched (v1.2.2 has no history RPC)`;
-  });
-
-  await step(14, 'log', 'daemon log has no plugin errors apart from intended ones', async () => {
-    const { lines, bad } = await pluginErrors();
-    const all = (await readFile(daemonLog, 'utf8')).split(/\r?\n/).filter((l) => /"level":(50|60)/.test(l)).map((l) => { try { const j = JSON.parse(l); return `${j.module ?? ''}: ${String(j.msg ?? '').slice(0, 160)}`; } catch { return l.slice(0, 160); } });
-    results.push({ item: 14, suite: 'log-detail', ok: null, name: 'plugin log lines / level>=50 lines', ev: JSON.stringify({ pluginLines: lines.length, bad, level50: all.slice(0, 20) }) });
-    assert.equal(bad.length, 0, 'plugin error lines: ' + bad.join(' || '));
-    return `${lines.length} [usage-auto-resume] lines (excluding probe), 0 error lines; level>=50 daemon lines: ${all.length}`;
   });
   }
 } catch (e) {

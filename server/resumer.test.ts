@@ -11,7 +11,7 @@ import type { Paseo } from "./paseo/paseo";
 import { createPaseoBinder, type RawPaseo } from "./paseo/paseo-adapter";
 import { createResumer } from "./resumer";
 import { createJobStore, type JobStore } from "./reservations/store";
-import { pinOf } from "./reservations/test-pins";
+import { edited, pinOf } from "./reservations/test-pins";
 import { createHistoryStore, type HistoryStore } from "./reservations/history";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings } from "../shared/settings";
 import { DEFAULT_CONTINUE_PROMPT } from "../shared/prompt";
@@ -930,9 +930,9 @@ for (const scenario of ["successor", "replacement", "new message", "active turn"
     const { api, resumer, agents } = await setup({ a1: { provider: "claude" } }, {
       readSubscription: async () => {
         if (scenario === "active turn") agents.set("a1", { provider: "claude", activeTurn: { turnId: "turn-2", startedAt: null } });
-        if (scenario === "new baseline") await store.update("a1", (job) => job && { ...job, baseline: START.toISOString() });
+        if (scenario === "new baseline") await store.update("a1", edited({ baseline: START.toISOString() }));
         if (scenario === "successor") rows.push(inTurn("turn-2", recordedPrompt(EARLY_ROW)));
-        if (scenario === "replacement") await store.update("a1", (job) => job && { ...job, id: "new" });
+        if (scenario === "replacement") await store.update("a1", edited({ id: "new" }));
         if (scenario === "new message") agents.set("a1", { provider: "claude", lastUserMessageAt: "2026-10-06T03:01:00.000Z" });
         return { auth: "api", status: "unknown" };
       },
@@ -950,8 +950,8 @@ for (const meanwhile of ["nothing", "replacement", "sending"] as const) {
   test(`a later prompt retires only the pending reservation its turn saw (meanwhile: ${meanwhile})`, async () => {
     const { api, agents, resumer } = await setup({ a1: { provider: "claude" } }, {
       duringTimelineRead: async () => {
-        if (meanwhile === "replacement") await store.update("a1", (job) => job && { ...job, id: "replacement" });
-        if (meanwhile === "sending") await store.update("a1", (job) => job && { ...job, state: "sending" });
+        if (meanwhile === "replacement") await store.update("a1", edited({ id: "replacement" }));
+        if (meanwhile === "sending") await store.update("a1", edited({ state: "sending" }));
       },
     });
     const job = await seedTurnRow();
@@ -1060,12 +1060,7 @@ test("a reservation saved before stops recorded their time is decided by the age
   // stop's own prompt reads as later than the baseline an earlier version saved.
   const { api, sent, resumer } = await setup({ a1: { provider: "codex" } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
-  await store.update("a1", (current) => {
-    if (!current) return undefined;
-    const saved: Partial<typeof current> & Record<string, unknown> = { ...current, baseline: "2026-10-06T02:00:00.000Z" };
-    delete saved.stoppedAt;
-    return saved as typeof current;
-  });
+  await store.update("a1", edited({ baseline: "2026-10-06T02:00:00.000Z", stoppedAt: undefined }));
   turnTimelines.set("a1", [recordedPrompt("2026-10-06T02:00:00.001Z"), { type: "assistant_message", text: CODEX_LIMIT }]);
 
   advance(3 * 60 * MINUTE);
@@ -1283,7 +1278,7 @@ test("an account check never uses the session or saved launch of a provider the 
   await resumer.onTurnEnded(turnEnded("a1", "codex-reserve", failed(CODEX_LIMIT)), api);
   assert.deepEqual(launches, [undefined], "the other profile's session");
 
-  await store.update("a1", (current) => current && { ...current, provider: "codex", launch: { env: { CODEX_HOME: join(dir, "main-home") }, authEnv: {} } });
+  await store.update("a1", edited({ provider: "codex", launch: { env: { CODEX_HOME: join(dir, "main-home") }, authEnv: {} } }));
   launches.length = 0;
   await resumer.onTurnEnded(turnEnded("a1", "codex-reserve", failed(CODEX_LIMIT)), api);
   assert.deepEqual(launches, [undefined], "the other profile's saved reservation");
@@ -1481,7 +1476,7 @@ test("a finished turn clears the reservation even when the agent cannot be read,
   assert.deepEqual(await recorded(), ["a1 canceled/turn_finished"]);
 
   await resumer.onTurnEnded(turnEnded("a2", "codex", failed(CODEX_LIMIT)), api);
-  await store.update("a2", (job) => job && { ...job, state: "sending" });
+  await store.update("a2", edited({ state: "sending" }));
   await resumer.onTurnEnded(turnEnded("a2", "codex", { kind: "completed" }), api);
   assert.equal((await store.list())[0]?.state, "sending", "its claim still guards against a second send");
 });
@@ -1513,7 +1508,7 @@ test("a turn event acts on the reservation it read, even moved, and not on one t
       const refresh = handle.refresh;
       return Object.assign(handle, {
         refresh: async () => {
-          await store.update("a1", (job) => job && { ...job, dueAt: "2026-10-06T06:00:00.000Z", ...(meanwhile === "replaced" ? { id: "newer" } : {}) });
+          await store.update("a1", edited({ dueAt: "2026-10-06T06:00:00.000Z", ...(meanwhile === "replaced" ? { id: "newer" } : {}) }));
           return refresh();
         },
       });
@@ -1565,7 +1560,7 @@ test("a reservation saved before ids existed gets one that stays until it is sto
   await writeFile(join(dir, "jobs.json"), JSON.stringify({ version: 1, jobs: [row] }));
   const first = (await store.list())[0]!.id;
   assert.equal((await store.list())[0]!.id, first);
-  await store.update("a1", (job) => job && { ...job, enabled: false });
+  await store.update("a1", edited({ enabled: false }));
   const saved = JSON.parse(await readFile(join(dir, "jobs.json"), "utf8")) as { jobs: Array<{ id?: string }> };
   assert.equal(saved.jobs[0]!.id, first);
 });
@@ -1573,7 +1568,7 @@ test("a reservation saved before ids existed gets one that stays until it is sto
 test("a limit after a continue being sent counts it as sent", async () => {
   const { api, resumer } = await setup({ a1: { provider: "codex" } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
-  await store.update("a1", (job) => job && { ...job, state: "sending" });
+  await store.update("a1", edited({ state: "sending" }));
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   const [job] = await store.list();
   assert.deepEqual([job?.state, job?.attempts], ["pending", 1]);
@@ -1585,7 +1580,7 @@ test("archiving or an API route leaves a continue being sent with its claim", as
     readSubscription: async () => (route === "api" ? { auth: "api", status: "unknown" } : { auth: "subscription", status: "ready", identity: "account-model" }),
   });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
-  await store.update("a1", (job) => job && { ...job, state: "sending" });
+  await store.update("a1", edited({ state: "sending" }));
   await resumer.forget("a1");
   assert.equal((await store.list())[0]?.state, "sending", "archived");
   route = "api";
@@ -1886,7 +1881,7 @@ test("archiving an agent records its pending reservation, but not a continue alr
   const { api, resumer } = await setup({ a1: { provider: "codex" }, a2: { provider: "codex" } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   await resumer.onTurnEnded(turnEnded("a2", "codex", failed(CODEX_LIMIT)), api);
-  await store.update("a2", (job) => job && { ...job, state: "sent" });
+  await store.update("a2", edited({ state: "sent" }));
   await resumer.forget("a1");
   await resumer.forget("a2");
   await resumer.forget("a3");
@@ -2445,6 +2440,87 @@ test("a job turned off is skipped at its time and leaves the list", async () => 
   const [row] = await resumer.listHistory(api);
   assert.equal(row?.title, "Fix login", "the live agent names a result recorded without a title");
   assert.equal(row?.workspaceId, "background-workspace");
+});
+
+const OUT_OF_CREDITS = "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.";
+
+/** A Codex agent stopped without a known reset time, whose reservation is turned off and skipped when it is due. */
+async function skippedStop(duringSkip?: () => void) {
+  const prompted = "2026-10-06T02:58:00.000Z";
+  const stopped = {
+    provider: "codex", status: "error" as const, lastError: OUT_OF_CREDITS, lastUserMessageAt: prompted, updatedAt: START.toISOString(), workspaceId: "w1",
+  };
+  let skipping = false;
+  const world = await setup({ a1: { provider: "codex", lastUserMessageAt: prompted } }, {
+    duringWorkspaceRead: async () => { if (skipping) duringSkip?.(); },
+  });
+  world.agents.set("a1", stopped);
+  await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(OUT_OF_CREDITS)), world.api);
+  assert.equal(await world.resumer.setEnabled("a1", await pinOf(store, "a1"), false), true);
+  advance(15 * MINUTE);
+  skipping = true;
+  await world.resumer.tick();
+  skipping = false;
+  assert.deepEqual(await recorded(), ["a1 skipped"]);
+  return { ...world, stopped, ...restarts(world) };
+}
+
+function restarts(world: Pick<Awaited<ReturnType<typeof setup>>, "api" | "readSubscription">) {
+  const asked: string[] = [];
+  const restart = async () => {
+    const resumer = createResumer({
+      store: createJobStore(join(dir, "jobs.json")), history, now: () => clock,
+      readSubscription: async (request) => { asked.push(request.agent.id); return world.readSubscription(request); },
+    });
+    await resumer.attach(world.api);
+    return resumer;
+  };
+  return { asked, restart };
+}
+
+test("a stop skipped while its reservation was off is not reserved again by a restart or a rescan", async () => {
+  const { api, agents, sent, stopped, asked, restart } = await skippedStop();
+  advance(20 * MINUTE);
+  agents.set("a1", { ...stopped, status: "closed", updatedAt: clock.toISOString() });
+  agents.set("missed", { ...stopped, updatedAt: clock.toISOString() });
+
+  await restart();
+  const resumer = await restart();
+  await resumer.scanIfAttached();
+  assert.deepEqual((await resumer.listScheduled(api)).map((job) => job.agentId), ["missed"], "a stop the plugin never saw is still recovered");
+  assert.deepEqual(asked, ["missed"], "no account is read for a stop that is not reserved");
+
+  advance(20 * MINUTE);
+  await resumer.tick();
+  assert.deepEqual(sent.map((message) => message.agentId), ["missed"]);
+  assert.deepEqual(await recorded(), ["a1 skipped", "missed continued"]);
+});
+
+test("a stop missed after a later prompt is recovered although an earlier one was skipped", async () => {
+  const { agents, stopped, restart } = await skippedStop();
+  advance(10 * MINUTE);
+  const prompted = clock.toISOString();
+  advance(MINUTE);
+  agents.set("a1", { ...stopped, lastUserMessageAt: prompted, updatedAt: clock.toISOString() });
+
+  await restart();
+  const [job] = await store.list();
+  assert.deepEqual([job?.agentId, job?.enabled, job?.attempts, job?.retries, job?.baseline], ["a1", true, 0, 1, prompted]);
+});
+
+test("a stop missed after a prompt sent while the reservation was being skipped is recovered", async () => {
+  let prompted = "";
+  const { agents, stopped, restart } = await skippedStop(() => {
+    advance(1000);
+    prompted = clock.toISOString();
+    advance(1000);
+  });
+  assert.notEqual(prompted, "");
+  advance(MINUTE);
+  agents.set("a1", { ...stopped, lastUserMessageAt: prompted, updatedAt: clock.toISOString() });
+
+  await restart();
+  assert.deepEqual((await store.list()).map((job) => [job.agentId, job.baseline]), [["a1", prompted]]);
 });
 
 test("a job turned back on before its time still continues", async () => {
@@ -3043,10 +3119,10 @@ test("rescheduling a job that moved, ran, or is being sent reports why nothing c
   assert.deepEqual(await resumer.reschedule("a1", await pinOf(store, "a1", shown), plusTen), { changed: false, reason: "changed" }, "a second +10m from the same screen");
   assert.deepEqual(await resumer.reschedule("missing", await pinOf(store, "missing", shown), plusTen), { changed: false, reason: "changed" });
 
-  await store.update("a1", (job) => job && { ...job, state: "sending" });
+  await store.update("a1", edited({ state: "sending" }));
   assert.deepEqual(await resumer.reschedule("a1", await pinOf(store, "a1", plusTen), "2026-10-06T05:22:00.000Z"), { changed: false, reason: "sending" });
 
-  await store.update("a1", (job) => job && { ...job, state: "sent" });
+  await store.update("a1", edited({ state: "sent" }));
   assert.deepEqual(await resumer.reschedule("a1", await pinOf(store, "a1", plusTen), "2026-10-06T05:22:00.000Z"), { changed: false, reason: "changed" });
 });
 
@@ -3068,7 +3144,7 @@ test("turning all off or on changes only the pending jobs the screen showed", as
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   await resumer.onTurnEnded(turnEnded("a2", "codex", failed(CODEX_LIMIT)), api);
   const shown = (await resumer.listScheduled(api)).map(({ agentId, id, dueAt }) => ({ agentId, id, dueAt }));
-  await store.update("a2", (job) => job && { ...job, state: "sending" });
+  await store.update("a2", edited({ state: "sending" }));
   await resumer.onTurnEnded(turnEnded("a3", "codex", failed(CODEX_LIMIT)), api);
 
   assert.equal(await resumer.setAllEnabled(false, shown), 1);
@@ -3172,6 +3248,71 @@ test("the 24th automatic continue that hits a limit again gives up and is record
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   assert.deepEqual(await store.list(), []);
   assert.deepEqual(await recorded(), ["a1 gave_up/attempts"]);
+});
+
+for (const [bound, counts] of [["retries", { attempts: 3, retries: 3 }], ["attempts", { attempts: 23, retries: 0 }]] as const) {
+  for (const foundBy of ["turn", "scan"] as const) {
+    test(`a stop given up at the ${bound} bound by a ${foundBy} is not reserved again until a later prompt`, async () => {
+      const ready: SubscriptionCheck = { auth: "subscription", status: "ready", identity: "account-model" };
+      const world = await setup({ a1: { provider: "codex" } }, { readSubscription: async () => ready });
+      const continued = "2026-10-06T02:58:00.000Z";
+      const stopped = {
+        provider: "codex", status: "error" as const, lastError: OUT_OF_CREDITS, lastUserMessageAt: continued, updatedAt: START.toISOString(), workspaceId: "w1",
+      };
+      await store.update("a1", () => ({
+        agentId: "a1", provider: "codex", resetAt: null, dueAt: "2026-10-06T02:50:00.000Z",
+        baseline: "2026-10-06T02:00:00.000Z", ...counts, state: "sent", enabled: true,
+      }));
+      world.agents.set("a1", stopped);
+      const { asked, restart } = restarts(world);
+      if (foundBy === "turn") await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(OUT_OF_CREDITS)), world.api);
+      else await restart();
+      assert.deepEqual(await recorded(), [`a1 gave_up/${bound}`]);
+
+      asked.length = 0;
+      advance(MINUTE);
+      world.agents.set("a1", { ...stopped, updatedAt: clock.toISOString() });
+      world.agents.set("missed", { ...stopped, updatedAt: clock.toISOString() });
+      await restart();
+      const resumer = await restart();
+      await resumer.scanIfAttached();
+      assert.deepEqual((await resumer.listScheduled(world.api)).map((job) => job.agentId), ["missed"]);
+      assert.deepEqual(asked, ["missed"], "no account is read for a stop that is not reserved");
+      advance(60 * MINUTE);
+      await resumer.tick();
+      assert.deepEqual(world.sent.map((message) => message.agentId), ["missed"]);
+
+      const prompted = clock.toISOString();
+      advance(MINUTE);
+      world.agents.set("a1", { ...stopped, lastUserMessageAt: prompted, updatedAt: clock.toISOString() });
+      await restart();
+      const job = (await store.list()).find((row) => row.agentId === "a1");
+      assert.deepEqual([job?.enabled, job?.attempts, job?.retries, job?.baseline], [true, 0, 1, prompted]);
+    });
+  }
+}
+
+test("a stop missed after a prompt sent while the plugin was giving up is recovered", async () => {
+  let prompted = "";
+  const world = await setup({ a1: { provider: "codex" } }, {
+    readSubscription: async () => {
+      if (!prompted) { advance(1000); prompted = clock.toISOString(); advance(1000); }
+      return { auth: "subscription", status: "ready", identity: "account-model" };
+    },
+  });
+  await store.update("a1", () => ({
+    agentId: "a1", provider: "codex", resetAt: null, dueAt: "2026-10-06T02:50:00.000Z",
+    baseline: "2026-10-06T02:00:00.000Z", attempts: 3, retries: 3, state: "sent", enabled: true,
+  }));
+  await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(OUT_OF_CREDITS)), world.api);
+  assert.deepEqual(await recorded(), ["a1 gave_up/retries"]);
+  assert.notEqual(prompted, "");
+  advance(MINUTE);
+  world.agents.set("a1", {
+    provider: "codex", status: "error", lastError: OUT_OF_CREDITS, lastUserMessageAt: prompted, updatedAt: clock.toISOString(), workspaceId: "w1",
+  });
+  await restarts(world).restart();
+  assert.deepEqual((await store.list()).map((job) => [job.agentId, job.baseline]), [["a1", prompted]]);
 });
 
 test("a used-up window after a retry waits for its reset and starts the retries over", async () => {
@@ -3314,6 +3455,7 @@ test("the first connection and a rescan look for missed stops only after the sen
   let lists = 0;
   const slow: JobStore = {
     list: () => { lists += 1; return store.list(); },
+    row: store.row,
     update: async (...change) => { await gate; return store.update(...change); },
   };
   const { api, sent, listCalls, readSubscription } = fakePaseo(new Map([["a1", stoppedAgain], ["a2", stoppedAgain]]));
@@ -3343,6 +3485,7 @@ test("a cut-off send that cannot be dropped is reported once, never sent, and ho
   await store.update("a1", () => cutOff("a1"));
   const stuck: JobStore = {
     list: store.list,
+    row: store.row,
     update: (agentId, change) => agentId === "a1" ? Promise.reject(new Error("EACCES: jobs.json")) : store.update(agentId, change),
   };
   const { api, sent, readSubscription } = fakePaseo(new Map([["a1", stoppedAgain], ["a2", stoppedAgain]]));
@@ -3438,6 +3581,7 @@ test("a switch clean-up that fails at the first connection stops neither the oth
     await store.update("a1", () => null);
     const failing: JobStore = {
       list: store.list,
+      row: store.row,
       update: (agentId, change) => agentId === broken ? Promise.reject(new Error("EACCES: jobs.json")) : store.update(agentId, change),
     };
     const { api, readSubscription } = fakePaseo(new Map([["a1", stoppedAgain]]));
@@ -3736,9 +3880,9 @@ test("Resume now reports a reservation that moved, is gone, or is being sent", a
   assert.deepEqual(await resumer.resumeNow(api, "a1", await pinOf(store, "a1", CODEX_DUE)), { result: "changed" }, "nothing reserved");
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   assert.deepEqual(await resumer.resumeNow(api, "a1", await pinOf(store, "a1", "2026-10-06T05:12:00.000Z")), { result: "changed" }, "another time");
-  await store.update("a1", (current) => current && { ...current, state: "sending" });
+  await store.update("a1", edited({ state: "sending" }));
   assert.deepEqual(await resumer.resumeNow(api, "a1", await pinOf(store, "a1", CODEX_DUE)), { result: "sending" });
-  await store.update("a1", (current) => current && { ...current, state: "sent" });
+  await store.update("a1", edited({ state: "sent" }));
   assert.deepEqual(await resumer.resumeNow(api, "a1", await pinOf(store, "a1", CODEX_DUE)), { result: "changed" }, "already sent");
   assert.deepEqual(sent, []);
   assert.deepEqual(await recorded(), []);
@@ -4007,7 +4151,7 @@ test("a note saved while the agent is being checked is the one sent", async () =
     if (mode === "tick") await resumer.tick();
     else assert.deepEqual(await resumer.resumeNow(api, "a1", await pinOf(store, "a1", CODEX_DUE)), { result: "sent" });
     assert.deepEqual(sent.at(-1), { agentId: "a1", text: note ? withNote(note) : DEFAULT_CONTINUE_PROMPT }, mode);
-    await store.update("a1", (current) => current && { ...current, state: "pending", note: "An older note." });
+    await store.update("a1", edited({ state: "pending", note: "An older note." }));
   }
   assert.equal(sent.length, 2);
 });
@@ -4020,7 +4164,7 @@ test("a note changes only the waiting reservation the screen showed, wherever it
   await resumer.reschedule("a1", shown, "2026-10-06T05:30:00.000Z");
   assert.deepEqual(await resumer.setNote("a1", { id: shown.id }, "x"), { changed: true }, "moved: the same reservation");
   assert.deepEqual(await resumer.setNote("a1", { id: "another" }, NOTE), { changed: false, reason: "changed" }, "replaced");
-  await store.update("a1", (current) => current && { ...current, dueAt: CODEX_DUE });
+  await store.update("a1", edited({ dueAt: CODEX_DUE }));
 
   await resumer.setEnabled("a1", await pinOf(store, "a1", CODEX_DUE), false);
   const before = (await store.list())[0]!;
@@ -4034,9 +4178,9 @@ test("a note changes only the waiting reservation the screen showed, wherever it
     assert.equal("note" in (await store.list())[0]!, false, JSON.stringify(blank));
   }
 
-  await store.update("a1", (current) => current && { ...current, state: "sending" });
+  await store.update("a1", edited({ state: "sending" }));
   assert.deepEqual(await resumer.setNote("a1", await pinOf(store, "a1"), NOTE), { changed: false, reason: "sending" });
-  await store.update("a1", (current) => current && { ...current, state: "sent" });
+  await store.update("a1", edited({ state: "sent" }));
   assert.deepEqual(await resumer.setNote("a1", await pinOf(store, "a1"), NOTE), { changed: false, reason: "changed" }, "sent");
 });
 
@@ -4304,7 +4448,7 @@ test("a limit conversion during verification prevents the stale overload claim",
   const { resumer, api, sent } = await setup({ a: { provider: "codex" } }, {
     readResumeSettings: async () => labs,
     readSubscription: async ({ mode }) => {
-      if (replace && mode !== "identity") await store.update("a", current => current ? { ...current, kind: undefined, overloadStep: undefined } : undefined);
+      if (replace && mode !== "identity") await store.update("a", edited({ kind: undefined, overloadStep: undefined }));
       return { auth: "subscription", status: "ready" };
     },
   });
@@ -4406,7 +4550,7 @@ test("a switch turned off after planning read it retires the overload retry just
   const provider = await run("provider", null, true);
   assert.deepEqual([provider.row, provider.ended], [undefined, [["provider_off", "overload"]]]);
   const converted = await run("converted", async () => {
-    await store.update("converted", current => current ? { ...current, kind: undefined, overloadStep: undefined } : undefined);
+    await store.update("converted", edited({ kind: undefined, overloadStep: undefined }));
     return false;
   });
   assert.deepEqual([converted.row?.kind, converted.ended], [undefined, []]);
@@ -5301,7 +5445,7 @@ test("a stale attempt cannot restore its pending row over another claim of the s
   });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   replace = async () => {
-    await store.update("a1", (current) => current?.state === "sending" ? { ...current, claimId: "another" } : undefined);
+    await store.update("a1", (row) => row?.state === "sending" ? edited({ claimId: "another" })(row) : undefined);
     resumer.rememberSession(codexOpen);
   };
   const outcome = await resumer.resumeNow(api, "a1", await pinOf(store, "a1"));

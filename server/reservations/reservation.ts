@@ -1,9 +1,9 @@
 import type { Waiting } from "../../shared/rpc";
 import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS } from "../../shared/schedule";
-import { ACCOUNT_CHANGED, canceled, CLI_CHANGED, isLater, NEW_MESSAGE, type Outcome } from "./decisions";
+import { ACCOUNT_CHANGED, canceled, CLI_CHANGED, isLater, laterTime, NEW_MESSAGE, type Cancellation, type Outcome } from "./decisions";
 import { usageHold, type SubscriptionCheck } from "../accounts/quota";
 import { sameRoute, withRoute, type LaunchContext } from "../session/session-launch";
-import type { ResumeJob } from "./reservation-row";
+import type { ResumeJob, StoredRow } from "./reservation-row";
 import { isProviderOn, type ProviderSettings } from "../../shared/settings";
 
 export interface Pin {
@@ -70,7 +70,10 @@ export interface Stop {
 
 export type PlannedStop = Omit<Stop, "plan"> & { plan: Plan | (() => Plan | null) };
 
-export type Replan = { write?: ResumeJob; end?: Outcome } | null;
+export type Replan =
+  | null
+  | { write: ResumeJob; end?: Cancellation }
+  | { end: Outcome };
 
 /**
  * While a reservation is pending no continue was sent, so planning it again must not raise `attempts`. If its own stop
@@ -86,10 +89,11 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     attempts = kept.attempts;
     retries = retry ? Math.max(kept.retries, 1) : 0;
   } else {
+    const through = laterTime(stop.baseline, stop.stoppedAt);
     attempts = previous ? previous.attempts + 1 : 0;
-    if (attempts >= MAX_ATTEMPTS) return { end: { outcome: "gave_up", reason: "attempts", detail: `${attempts} automatic continues stopped again` } };
+    if (attempts >= MAX_ATTEMPTS) return { end: { outcome: "gave_up", reason: "attempts", detail: `${attempts} automatic continues stopped again`, through } };
     const done = retry ? (previous?.retries ?? 0) : 0;
-    if (done >= RETRY_DELAYS_MS.length) return { end: { outcome: "gave_up", reason: "retries", detail: `${done} continues stopped again while its usage windows were not used up` } };
+    if (done >= RETRY_DELAYS_MS.length) return { end: { outcome: "gave_up", reason: "retries", detail: `${done} continues stopped again while its usage windows were not used up`, through } };
     retries = retry ? done + 1 : 0;
   }
   const planned = retry ? new Date(at.getTime() + RETRY_DELAYS_MS[retries - 1]!).toISOString()
@@ -124,14 +128,14 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     userChosenTime: keepTime || undefined,
   };
   if (kept && !kept.kind && unchanged(kept, job)) return null;
-  return { write: job, end };
+  return end ? { write: job, end } : { write: job };
 }
 
 /**
  * The new message must be checked here as well as at the turn event: another stop may have stored this reservation
  * after that event read the agent.
  */
-function priorOf(current: ResumeJob | null, stop: Pick<Stop, "provider" | "cli" | "baseline">): { kept: ResumeJob | null; previous: ResumeJob | null; end?: Outcome } {
+function priorOf(current: ResumeJob | null, stop: Pick<Stop, "provider" | "cli" | "baseline">): { kept: ResumeJob | null; previous: ResumeJob | null; end?: Cancellation } {
   if (current && current.provider !== stop.provider) {
     return { kept: null, previous: null, end: current.state === "pending" ? canceled("provider_changed", `provider changed to ${stop.provider}`) : undefined };
   }
@@ -278,8 +282,23 @@ export function turnOwns(current: ResumeJob | null, seen: TurnSeen): boolean {
   return current.id === seen.row.id && !isLater(current.baseline, seen.row.baseline);
 }
 
-export const scanWaits = (row: ResumeJob | null | undefined, provider: string): boolean =>
-  !!row && (row.state === "sending" || (row.state === "pending" && row.provider === provider));
+/**
+ * A settled stop can be told from a later one only by the agent's last prompt: Paseo keeps the stop's error on the agent
+ * and moves `updatedAt` for a rename too. A prompt time that is missing must not count as later, because the user turned
+ * this stop off or its retries ran out.
+ */
+export function scanWaits(row: StoredRow | null, stop: Pick<Stop, "provider" | "baseline">): boolean {
+  switch (row?.state) {
+    case "sending":
+      return true;
+    case "pending":
+      return row.provider === stop.provider;
+    case "settled":
+      return row.provider === stop.provider && !isLater(stop.baseline, row.through);
+    default:
+      return false;
+  }
+}
 
 export function claimEligible(current: ResumeJob | null, checked: ResumeJob, mode: "auto" | "manual"): current is ResumeJob {
   return current !== null && isSameJob(current, checked) && (mode === "manual" || current.enabled);
@@ -319,20 +338,19 @@ function overloadDue(at: Date, step: OverloadStep, random: () => number): string
 export function replanOverload(current: ResumeJob | null, stop: Omit<Stop, "plan">, random: () => number): Replan {
   const { kept, previous, end } = priorOf(current, stop);
   if (kept) return null;
+  const through = laterTime(stop.baseline, stop.stoppedAt);
   const attempts = previous ? previous.attempts + 1 : 0;
-  if (attempts >= MAX_ATTEMPTS) return { end: { outcome: "gave_up", reason: "attempts", detail: "automatic continue bound reached" } };
+  if (attempts >= MAX_ATTEMPTS) return { end: { outcome: "gave_up", reason: "attempts", detail: "automatic continue bound reached", through } };
   const done = previous?.kind === "overload" ? previous.overloadStep ?? 3 : 0;
-  if (done >= 3) return { end: { outcome: "gave_up", reason: "overload_retries", detail: "three retries ended in another capacity failure" } };
+  if (done >= 3) return { end: { outcome: "gave_up", reason: "overload_retries", detail: "three retries ended in another capacity failure", through } };
   const overloadStep = (done + 1) as OverloadStep;
-  return {
-    end,
-    write: {
-      id: stop.id, agentId: stop.agentId, provider: stop.provider,
-      kind: "overload", overloadStep, attempts, retries: previous?.retries ?? 0,
-      dueAt: overloadDue(stop.at, overloadStep, random), resetAt: null,
-      baseline: stop.baseline, stoppedAt: stop.stoppedAt, identity: stop.identity, model: stop.model, launch: stop.launch,
-      ...(stop.cli ? { cli: stop.cli } : {}), ...(stop.gatewayUrl ? { gatewayUrl: stop.gatewayUrl } : {}),
-      state: "pending", enabled: true, background: stop.background || undefined,
-    },
+  const write: ResumeJob = {
+    id: stop.id, agentId: stop.agentId, provider: stop.provider,
+    kind: "overload", overloadStep, attempts, retries: previous?.retries ?? 0,
+    dueAt: overloadDue(stop.at, overloadStep, random), resetAt: null,
+    baseline: stop.baseline, stoppedAt: stop.stoppedAt, identity: stop.identity, model: stop.model, launch: stop.launch,
+    ...(stop.cli ? { cli: stop.cli } : {}), ...(stop.gatewayUrl ? { gatewayUrl: stop.gatewayUrl } : {}),
+    state: "pending", enabled: true, background: stop.background || undefined,
   };
+  return end ? { write, end } : { write };
 }

@@ -4,7 +4,7 @@ import { subscriptionModel, titleOf, type AgentTimelineEntry, type AgentTimeline
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { API_ROUTE, canceled, NEW_MESSAGE, turnAction } from "./reservations/decisions";
-import { pinned, planFor, scanWaits, type Pin, type Plan, type Retire } from "./reservations/reservation";
+import { pinned, planFor, type Pin, type Plan, type Retire } from "./reservations/reservation";
 import { createReservationDelivery } from "./reservations/reservation-delivery";
 import { createSettingsRetirement } from "./reservations/settings-retirement";
 import { createStoredReservations } from "./reservations/stored-reservations";
@@ -175,12 +175,16 @@ export function createResumer(options: {
     // `ready` must finish first: after a restart it tells `sessions` the routes of the saved reservations and drops a
     // continue the restart cut off, whose `sending` row would make a scan skip this agent.
     await ready();
-    const previous = (await rows.list()).find((job) => job.agentId === agent.id);
-    if (origin.kind === "scan" && scanWaits(previous, seen.provider)) return;
+    const found = await rows.beforePlan(
+      agent.id,
+      origin.kind === "scan" ? { provider: seen.provider, baseline: origin.baseline } : undefined,
+    );
+    if (!found) return;
+    const previous = found.previous;
     // No credentials may be read for a session that was closed or replaced meanwhile, which is why this is checked here
     // and again after `settledRoute`: `admitStop` would discard the result of the account check anyway.
     if (!observation.against(agent)()) return;
-    // A scan knows only the CLI configured now, so it must not be noted before `scanWaits` has shown that the stop
+    // A scan knows only the CLI configured now, so it must not be noted until `beforePlan` has shown that the stop
     // still needs a reservation: a CLI switched since the stop could put the session in conflict.
     if (origin.kind === "scan") await observation.stopped(seen.provider, source);
     const session = await observation.settledRoute(seen.provider, previous, source);

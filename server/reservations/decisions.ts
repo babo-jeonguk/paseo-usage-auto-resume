@@ -3,17 +3,70 @@ import { subscriptionModel, type PaseoAgent } from "../paseo/paseo-types";
 import type { ResumeJob } from "./reservation-row";
 import type { UsageSource } from "../../shared/settings";
 
-export interface Outcome {
-  outcome: HistoryOutcome;
-  reason?: HistoryReason;
+type PlainOutcome = Exclude<HistoryOutcome, "canceled" | "gave_up">;
+type GiveUpReason = "attempts" | "retries" | "overload_retries";
+type CancelReason = Exclude<HistoryReason, GiveUpReason>;
+type Status = "settled" | "open";
+
+/**
+ * A scan takes a stop without a row for one the plugin missed, so an ending after which the stop must not be reserved
+ * again is `settled` and leaves a row; after an `open` one a scan may reserve it.
+ */
+const ENDING_STATUS = {
+  continued: "open",
+  send_failed: "open",
+  skipped: "settled",
+  interrupted: "open",
+  canceled: {
+    turn_started: "open",
+    new_message: "open",
+    turn_finished: "open",
+    agent_missing: "open",
+    archived: "open",
+    provider_changed: "open",
+    model_changed: "open",
+    agent_busy: "open",
+    permission: "open",
+    account_changed: "open",
+    api_route: "open",
+    provider_off: "open",
+    background_off: "open",
+    unsupported_cli: "open",
+    overload_off: "open",
+    subagent: "open",
+  },
+  gave_up: {
+    attempts: "settled",
+    retries: "settled",
+    overload_retries: "settled",
+  },
+} as const satisfies Record<PlainOutcome, Status> & {
+  canceled: Record<CancelReason, Status>;
+  gave_up: Record<GiveUpReason, Status>;
+};
+
+type Endings = typeof ENDING_STATUS;
+type ReasonsWith<S extends Status, Statuses> = { [R in keyof Statuses]: Statuses[R] extends S ? R : never }[keyof Statuses];
+
+interface EndingBase {
   detail?: string;
   title?: string | null;
   trigger?: HistoryEntry["trigger"];
 }
 
-export type Cancellation = Outcome & { outcome: "canceled"; reason: HistoryReason };
+type PlainEnding = {
+  [K in PlainOutcome]: EndingBase & { outcome: K; reason?: never } &
+    (Endings[K] extends "settled" ? { through: string } : { through?: never });
+}[PlainOutcome];
 
-export const canceled = (reason: HistoryReason, detail: string): Cancellation => ({ outcome: "canceled", reason, detail });
+type ReasonedEnding<O extends "canceled" | "gave_up"> =
+  | (EndingBase & { outcome: O; reason: ReasonsWith<"settled", Endings[O]>; through: string })
+  | (EndingBase & { outcome: O; reason: ReasonsWith<"open", Endings[O]>; through?: never });
+
+export type Cancellation = ReasonedEnding<"canceled">;
+export type Outcome = PlainEnding | Cancellation | ReasonedEnding<"gave_up">;
+
+export const canceled = (reason: CancelReason, detail: string): Cancellation => ({ outcome: "canceled", reason, detail });
 export const NEW_MESSAGE = canceled("new_message", "a newer message reached the agent");
 export const ACCOUNT_CHANGED = canceled("account_changed", "account or model changed");
 export const CLI_CHANGED = canceled("provider_changed", "the provider now runs another CLI");
@@ -36,6 +89,9 @@ export const hasNewMessage = (agent: PaseoAgent, job: ResumeJob) => isLater(agen
 
 export const isLater = (message: string | null | undefined, baseline: string | null) =>
   message != null && (baseline === null || Date.parse(message) > Date.parse(baseline));
+
+export const laterTime = (prompt: string | null | undefined, time: string): string =>
+  prompt != null && isLater(prompt, time) ? prompt : time;
 
 export type TurnEvent = "started" | "finished" | "failed" | "stopped" | "limit" | "overload" | "notification-only";
 
