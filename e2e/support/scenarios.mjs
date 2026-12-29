@@ -191,6 +191,7 @@ export function scenarios(s) {
 
       await writer.limitTo(null);
       assert.equal((await writer.call('auto-resume.set-note', { ...pin, note: 'From a collaborator.' })).changed, true);
+      assert.equal((await jobOf(agent.id)).note, 'From a collaborator.');
       const pressed = await resumeNow(S, agent, job, { blocked: false, call: writer.call });
       assert.ok((await reader.call('auto-resume.history')).entries.some((entry) => entry.agentId === agent.id && entry.outcome === 'continued'), 'the read-only account sees the result');
       return { note: pressed.note, evidence: `the collaborator changed and resumed it, the read-only account only saw it, out of reach it was hidden and refused; ${pressed.evidence}` };

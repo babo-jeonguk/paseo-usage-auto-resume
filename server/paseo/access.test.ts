@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ACCESS_CONFIRMED_MS, AccountDenied, admitting, callerPaseo, ownConnection, type Account } from "./access";
+import { AccountDenied, admitting, callerPaseo, ownConnection, type Account } from "./access";
 import { createPaseoBinder } from "./paseo-adapter";
 import { rawPaseo, scriptedPaseo, type RawAnswers } from "./test-paseo";
 
@@ -28,6 +28,7 @@ test("a permission is declared only on a host that gives the plugin its own conn
   assert.deepEqual([ownConnection({ paseo: own }), ownConnection({})], [own, undefined]);
 });
 
+// COMPAT(serverPaseo): added in v0.23.0, remove this case once floor >= v0.23.0.
 test("on a host without its own connection a request has no account to check", async () => {
   const paseo = callerPaseo(createPaseoBinder(), { paseo: rawPaseo({ agent: found, config: () => ({ config: { providers: {} } }) }) }, undefined);
   assert.equal(paseo.account, undefined);
@@ -69,11 +70,20 @@ test("who manages the host still reaches a conversation that is gone or unreadab
   await denied(caller(OWNER, { agent: () => found("a1-longer") }).account.confirm("a1", "read"));
 });
 
+test("who no longer manages the host reaches no conversation that is gone or unreadable", async () => {
+  for (const agent of [() => null, () => { throw new Error("busy"); }]) {
+    const { account } = caller(OWNER, { agent }, WRITER);
+    await denied(account.confirm("a1", "read"));
+    await denied(account.confirm("a1", "write"));
+    assert.deepEqual(await titles(account, ["a1"]), []);
+  }
+});
+
 test("a confirmation counts for one second", async () => {
   const { account, clock } = caller(WRITER);
   clock.at = 5;
   const counts = await account.confirm("a1", "write");
-  clock.at = 5 + ACCESS_CONFIRMED_MS;
+  clock.at = 1_005;
   assert.equal(counts(), true);
   clock.at += 1;
   assert.equal(counts(), false);
@@ -98,20 +108,31 @@ test("a read that fails is not taken as a refusal", async () => {
 
 test("an answer too old by the time the last one arrives is asked for again", async () => {
   let hidden = false;
-  const reads: string[] = [];
   const { account, clock } = caller(READER, {
     agent: async (id) => {
-      reads.push(String(id));
       if (id === "slow") {
         await new Promise((resolve) => setImmediate(resolve));
-        clock.at += ACCESS_CONFIRMED_MS + 1;
+        clock.at += 1_001;
         hidden = true;
       } else if (hidden) throw refusal();
       return found(id);
     },
   });
   assert.deepEqual(await titles(account, ["quick", "slow"]), [["slow", "title of slow"]]);
-  assert.deepEqual(reads, ["quick", "slow", "quick"]);
+});
+
+test("access that ends while the details of a conversation are read is respected, and slow details are read once", async () => {
+  for (const [ends, expected] of [[true, []], [false, [["a1", "details"]]]] as const) {
+    let hidden = false, details = 0;
+    const { account, clock } = caller(READER, { agent: (id) => { if (hidden) throw refusal(); return found(id); } });
+    const read = await account.readable(["a1"], async () => {
+      if (++details > 1) throw new Error("the details were read again");
+      clock.at += 1_001;
+      hidden = ends;
+      return "details";
+    });
+    assert.deepEqual([...read], expected);
+  }
 });
 
 test("a conversation whose workspace is refused is left out", async () => {

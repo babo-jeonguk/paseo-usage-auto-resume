@@ -42,8 +42,9 @@ test("a write announces its conversation and a no-op update does not", async () 
   await store.update("a1", () => undefined);
   assert.deepEqual(changes, ["a1"]);
 
+  await store.update("a2", () => row("a2"));
   await store.update("a1", () => null);
-  assert.deepEqual(changes, ["a1", "a1"]);
+  assert.deepEqual(changes, ["a1", "a2", "a1"]);
 });
 
 test("a row saved before reservations had ids keeps one derived id until a change stores it", async () => {

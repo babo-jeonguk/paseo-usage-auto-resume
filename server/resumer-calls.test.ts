@@ -144,7 +144,7 @@ test("access refused at any point of a Resume now leaves the reservation pending
   const whole = await forAccount(t);
   await whole.run();
   const requests = asked(whole.w).length;
-  assert.ok(requests > 5);
+  assert.ok(asked(whole.w).includes("send"));
   for (let allowed = 0; allowed < requests; allowed++) {
     let seen = 0, refused = "";
     let delivered = 0;

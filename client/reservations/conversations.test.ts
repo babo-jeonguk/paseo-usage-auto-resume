@@ -344,3 +344,23 @@ test("an account that loses access loses its pills, and gets them back with acce
     assert.deepEqual(f.added.filter((pill) => !pill.removed).map((pill) => pill.agentId), ["b"]);
   } finally { f.stop(); }
 });
+
+test("a subscription refused for lack of access is tried again once a minute", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture();
+  const refusal = () => Object.assign(new Error("refused"), { code: "access_denied", requestId: "r", userMessage: "refused" });
+  try {
+    await setImmediate();
+    f.subscriptions[0]!.resolveReady();
+    await setImmediate();
+    for (const refuse of [() => f.subscriptions.at(-1)!.onClosed?.({ error: refusal() }), () => f.subscriptions.at(-1)!.rejectReady(refusal())]) {
+      const count = f.subscriptions.length;
+      refuse();
+      await setImmediate();
+      t.mock.timers.tick(59_999);
+      assert.equal(f.subscriptions.length, count);
+      t.mock.timers.tick(1);
+      assert.equal(f.subscriptions.length, count + 1);
+    }
+  } finally { f.stop(); }
+});

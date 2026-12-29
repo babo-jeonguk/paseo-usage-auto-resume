@@ -3,12 +3,12 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate } from "node:timers/promises";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { RawPaseo } from "./server/paseo/paseo-adapter";
 import { rawPaseo } from "./server/paseo/test-paseo";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, providerSettings } from "./shared/settings";
-import { changesSubscription, discoverGatewayRpc, listHistoryRpc, listProvidersRpc, listScheduledRpc, rescheduleRpc, resumeNowRpc, setAllEnabledRpc, setEnabledRpc, setNoteRpc, type ScheduledJob } from "./shared/rpc";
+import { changesSubscription, discoverGatewayRpc, listHistoryRpc, listProvidersRpc, listScheduledRpc, rescheduleRpc, resumeNowRpc, setAllEnabledRpc, setEnabledRpc, setNoteRpc, type HistoryRow, type ScheduledJob } from "./shared/rpc";
 
 let contribute: typeof import("./index.server").default;
 let home: string;
@@ -37,6 +37,8 @@ before(async () => {
   const data = join(home, "plugin-data", "usage-auto-resume");
   await mkdir(data, { recursive: true });
   await writeFile(join(data, "jobs.json"), JSON.stringify({ version: 1, jobs: [row] }));
+  await writeFile(join(data, "history.json"), JSON.stringify({ version: 1, entries: [{ id: "result", at: new Date().toISOString(),
+    agentId: row.agentId, provider: row.provider, outcome: "continued", title: null }] }));
   ({ default: contribute } = await import("./index.server"));
 });
 after(async () => {
@@ -53,7 +55,6 @@ type Request = (input: object, context: {
 }) => unknown;
 const refusal = () => Object.assign(new Error("refused"), { code: "access_denied", requestId: "r", userMessage: "refused" });
 const refused = (run: Promise<unknown>) => assert.rejects(run, (error) => error instanceof Error && "code" in error && error.code === "access_denied");
-const settled = () => delay(20);
 const ready = <T,>(values: T) => ({ status: "ready" as const, revision: "1", values });
 
 function observed() {
@@ -193,7 +194,8 @@ test("a host that gives the plugin no connection is asked for no permission", (t
 test("a reader sees the reservations and may do nothing else", async (t) => {
   const host = entry(t, { ownConnection: true }), as = { permissions: READER };
   assert.deepEqual((await list(host, as)).map(({ agentId, editable }) => [agentId, editable]), [["a1", false]]);
-  assert.deepEqual(await host.request(listHistoryRpc.name, as), { entries: [] });
+  const { entries } = await host.request(listHistoryRpc.name, as) as { entries: HistoryRow[] };
+  assert.deepEqual(entries.map(({ id, agentId }) => [id, agentId]), [["result", "a1"]]);
   for (const { name } of [setEnabledRpc, setAllEnabledRpc, rescheduleRpc, setNoteRpc, resumeNowRpc, listProvidersRpc, discoverGatewayRpc]) {
     await refused(host.request(name, as));
   }
@@ -201,18 +203,20 @@ test("a reader sees the reservations and may do nothing else", async (t) => {
 
 test("an account is shown only what it may read, and hears of no other change", { timeout: 5000 }, async (t) => {
   const host = entry(t, { ownConnection: true });
-  let hidden = true;
+  let hidden = true, checks = 0;
   const as = { permissions: COLLABORATOR, hides: () => hidden };
-  const subscription = host.subscribe(as);
+  const subscription = host.subscribe({ ...as, hides: () => { checks += 1; return hidden; } });
+  // Paseo's answers here take no time, so a check that has begun has ended, and pushed, by the next turn of the loop.
+  const checked = async (count: number) => { while (checks < count) await setImmediate(); await setImmediate(); };
   const note = (text: string) => host.request(setNoteRpc.name, { input: { agentId: row.agentId, id: row.id, note: text } });
   assert.deepEqual(await list(host, as), []);
   assert.deepEqual(await note("one"), { changed: true });
-  await settled();
+  await checked(1);
   assert.deepEqual(subscription.events, [{ revision: 0 }]);
   hidden = false;
   assert.deepEqual((await list(host, as)).map(({ agentId, editable, note: text }) => [agentId, editable, text]), [["a1", true, "one"]]);
   assert.deepEqual(await note(""), { changed: true });
-  while (subscription.events.length < 2) await settled();
+  await checked(2);
   assert.deepEqual(subscription.events, [{ revision: 0 }, { revision: 1 }]);
   subscription.release();
 });

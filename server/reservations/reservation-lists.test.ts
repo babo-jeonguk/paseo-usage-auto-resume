@@ -185,3 +185,19 @@ test("an account sees only the conversations it may read, and whether it may cha
     if (ids.length === 2) assert.equal(history[1]?.title, "Remembered");
   }
 });
+
+test("access that ends while provider names are read is respected", async () => {
+  const lists = createReservationLists({ rows: { list: async () => [job("a1")] }, history: { list: async () => [entry("a1")] } });
+  for (const list of [lists.listScheduled, lists.listHistory]) {
+    let hidden = false, at = 0;
+    const raw = rawPaseo({
+      providers: async () => { await settled(); at += 1_001; hidden = true; return { entries: [] }; },
+      agent: (id) => {
+        if (hidden) throw Object.assign(new Error("out of scope"), { code: "access_denied", requestId: "r", userMessage: "out of scope" });
+        return { agent: { id, title: "Visible", workspaceId: null }, project: null };
+      },
+    });
+    const paseo = callerPaseo(createPaseoBinder(), { paseo: raw, account: { permissions: ["workspace.read"] } }, scriptedPaseo({}), () => at);
+    assert.deepEqual(await list(paseo), []);
+  }
+});
