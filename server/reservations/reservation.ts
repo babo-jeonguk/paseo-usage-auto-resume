@@ -102,7 +102,8 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
   }
   const planned = retry ? new Date(at.getTime() + RETRY_DELAYS_MS[retries - 1]!).toISOString()
     : dueFor(plan.kind === "reset" ? plan.resetAt : null, at);
-  const stopSelection = kept?.stopSelection ?? stop.stopSelection;
+  // A later selection cannot attest to an identity this reservation already had without one.
+  const stopSelection = kept?.stopSelection ?? (kept?.identity === undefined ? stop.stopSelection : undefined);
   const identity = kept ? kept.identity ??
     (stop.gateway || stop.noticeSlot || isUnavailableSelection(stopSelection)
       ? undefined : stop.identity) : stop.identity;
