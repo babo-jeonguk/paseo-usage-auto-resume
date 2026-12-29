@@ -5,7 +5,9 @@ import type { AgentRead } from "../paseo/paseo";
 import { createReservationLists } from "./reservation-lists";
 import type { PaseoAgent } from "../paseo/paseo-types";
 import type { ResumeJob } from "./reservation-row";
-import { scriptedPaseo, unreadable } from "../paseo/test-paseo";
+import { callerPaseo } from "../paseo/access";
+import { createPaseoBinder } from "../paseo/paseo-adapter";
+import { rawPaseo, scriptedPaseo, unreadable } from "../paseo/test-paseo";
 
 const DUE = "2026-10-06T05:02:00.000Z", LATER = "2026-10-06T09:00:00.000Z";
 const CLOSED = new Error("Daemon client closed");
@@ -155,4 +157,31 @@ test("a store that cannot be read fails its own list before Paseo is asked", asy
   await assert.rejects(lists.listScheduled(paseo), /EIO/);
   await assert.rejects(lists.listHistory(paseo), /EIO/);
   assert.deepEqual(asked, []);
+});
+
+test("an account sees only the conversations it may read, and whether it may change them", async () => {
+  const jobs = [job("open", { background: undefined }), job("hidden", { note: "private note" }), job("gone")];
+  const entries = [entry("open"), entry("hidden", { title: "private title" }), entry("gone", { title: "Remembered" })];
+  const lists = createReservationLists({ rows: { list: async () => jobs }, history: { list: async () => entries } });
+  const raw = rawPaseo({
+    providers: () => ({ entries: [] }),
+    workspace: () => ({ background: true }),
+    agent: (id) => {
+      if (id === "hidden") throw Object.assign(new Error("out of scope"), { code: "access_denied", requestId: "r", userMessage: "out of scope" });
+      return id === "gone" ? null : { agent: { id, title: "Visible", workspaceId: "w1" }, project: null };
+    },
+  });
+  for (const [permissions, ids, editable] of [
+    [["workspace.read"], ["open"], false],
+    [["workspace.read", "workspace.write"], ["open"], true],
+    [["workspace.read", "workspace.write", "daemon.manage"], ["open", "gone"], true],
+  ] as const) {
+    const paseo = callerPaseo(createPaseoBinder(), { paseo: raw, account: { permissions } }, scriptedPaseo({}));
+    const scheduled = await lists.listScheduled(paseo), history = await lists.listHistory(paseo);
+    assert.deepEqual(scheduled.map((row) => [row.agentId, row.editable]), ids.map((id) => [id, editable]), permissions.join());
+    assert.deepEqual(history.map((row) => row.agentId), ids, permissions.join());
+    assert.deepEqual([scheduled[0]?.title, scheduled[0]?.background, history[0]?.background], ["Visible", true, true]);
+    assert.doesNotMatch(JSON.stringify([scheduled, history]), /private/);
+    if (ids.length === 2) assert.equal(history[1]?.title, "Remembered");
+  }
 });

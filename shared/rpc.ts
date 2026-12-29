@@ -30,6 +30,7 @@ export const ScheduledJobSchema = z.object({
   waiting: WaitingSchema.optional(),
   note: z.string().optional(),
   background: z.boolean(),
+  editable: z.boolean().optional(),
 });
 
 export type ScheduledJob = z.infer<typeof ScheduledJobSchema>;

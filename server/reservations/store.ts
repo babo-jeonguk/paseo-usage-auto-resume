@@ -11,13 +11,13 @@ export function defaultStorePath(): string {
 }
 
 /** Only `row` shows settled stops. To every other reader their agents have no reservation. */
-export function createJobStore(path = defaultStorePath(), onChange?: () => void) {
+export function createJobStore(path = defaultStorePath(), onChange?: (agentId: string) => void) {
   const file = createRowFile<StoredRow>({
     path,
     noun: "job",
     field: "jobs",
     decode: decodeRow,
-    onChange,
+    onChange: () => onChange?.("not implemented"),
   });
 
   return {

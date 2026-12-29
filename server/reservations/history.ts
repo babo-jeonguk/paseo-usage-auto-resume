@@ -15,7 +15,7 @@ export function defaultHistoryPath(): string {
 }
 
 /** The history must stay out of `jobs.json`, so that a failed write of the history never affects a reservation. */
-export function createHistoryStore(options: { path?: string; now?: () => Date; onChange?: () => void } = {}): {
+export function createHistoryStore(options: { path?: string; now?: () => Date; onChange?: (agentId: string) => void } = {}): {
   list(): Promise<HistoryEntry[]>;
   append(record: HistoryRecord): Promise<void>;
 } {
@@ -29,7 +29,7 @@ export function createHistoryStore(options: { path?: string; now?: () => Date; o
       const checked = HistoryEntrySchema.safeParse(raw);
       return checked.success ? checked.data : null;
     },
-    onChange: options.onChange,
+    onChange: () => options.onChange?.("not implemented"),
   });
 
   const recent = (entries: HistoryEntry[]) => {

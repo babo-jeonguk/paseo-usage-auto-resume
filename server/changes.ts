@@ -1,19 +1,18 @@
+import type { Account } from "./paseo/access";
+
 export function createChangeFeed() {
-  let revision = 0;
-  const listeners = new Set<(revision: number) => void>();
+  const listeners = new Set<(agentId: string) => void>();
   return {
-    revision: () => revision,
-    notify(): void {
-      revision += 1;
+    notify(agentId: string): void {
       for (const listener of listeners) {
         try {
-          listener(revision);
+          listener(agentId);
         } catch (error) {
           console.error("[usage-auto-resume] change listener failed", String(error));
         }
       }
     },
-    subscribe(listener: (revision: number) => void): () => void {
+    subscribe(listener: (agentId: string) => void): () => void {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
@@ -22,22 +21,12 @@ export function createChangeFeed() {
 
 export type ChangeFeed = ReturnType<typeof createChangeFeed>;
 
-export function createChangeSubscriptions(feed: ChangeFeed) {
-  const listeners = new Set<() => void>();
+export function createChangeSubscriptions(_feed: ChangeFeed) {
   return {
-    listen(push: (revision: number) => void, signal: AbortSignal): void {
-      const unsubscribe = feed.subscribe(push);
-      listeners.add(unsubscribe);
-      signal.addEventListener("abort", () => {
-        unsubscribe();
-        listeners.delete(unsubscribe);
-      }, { once: true });
-      push(feed.revision());
+    async listen(_subscriber: { push(revision: number): Promise<void>; signal: AbortSignal; account?: Account }): Promise<void> {
+      throw new Error("not implemented");
     },
-    clear(): void {
-      for (const unsubscribe of listeners) unsubscribe();
-      listeners.clear();
-    },
+    clear(): void {},
   };
 }
 

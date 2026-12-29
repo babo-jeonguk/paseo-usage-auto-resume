@@ -17,7 +17,7 @@ export function createRowFile<T>(options: {
   onChange?: () => void;
 }): {
   list(): Promise<T[]>;
-  edit<R>(change: (rows: T[]) => { rows?: readonly T[]; result: R }): Promise<R>;
+  edit<R>(change: (rows: T[]) => { rows?: readonly T[]; result: R }, stored?: () => void): Promise<R>;
 } {
   const { path, noun, field, decode, strict, onChange } = options;
   // Hooks and the tick change the same file in one process, so every read and change must go through this queue: of two

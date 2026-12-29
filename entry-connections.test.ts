@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { RawPaseo } from "./server/paseo/paseo-adapter";
 import { rawPaseo } from "./server/paseo/test-paseo";
@@ -44,7 +45,15 @@ after(async () => {
   if (home) await rm(home, { recursive: true, force: true });
 });
 
-type Request = (input: object, context: { paseo: RawPaseo; push: () => Promise<void>; signal: AbortSignal }) => unknown;
+const READER = ["workspace.read"], COLLABORATOR = [...READER, "workspace.write", "daemon.read"], OWNER = [...COLLABORATOR, "daemon.manage"];
+type Caller = { permissions?: readonly string[]; hides?: () => boolean; input?: object };
+type Event = { revision: number };
+type Request = (input: object, context: {
+  paseo: RawPaseo; account?: { permissions: readonly string[] }; push: (event: Event) => Promise<void>; signal: AbortSignal;
+}) => unknown;
+const refusal = () => Object.assign(new Error("refused"), { code: "access_denied", requestId: "r", userMessage: "refused" });
+const refused = (run: Promise<unknown>) => assert.rejects(run, (error) => error instanceof Error && "code" in error && error.code === "access_denied");
+const settled = () => delay(20);
 const ready = <T,>(values: T) => ({ status: "ready" as const, revision: "1", values });
 
 function observed() {
@@ -63,45 +72,69 @@ function observed() {
 function entry(t: TestContext, { ownConnection }: { ownConnection: boolean }) {
   let values = { ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: false };
   let changed!: (current: ReturnType<typeof ready<typeof values>>) => void;
-  let requestEnded = false;
-  const requests = new Map<string, Request>();
+  const requests = new Map<string, { permissions?: readonly string[]; handler: Request }>();
   const scans = observed(), backgroundReads = observed();
   const agent = (id: string, title: string, background: boolean) => ({ id, provider: "claude", title, status: "idle", background,
     workspaceId: null, archivedAt: null, lastUserMessageAt: null, activeTurn: null, pendingPermissions: [],
     attentionReason: null, labels: {}, updatedAt: new Date().toISOString() });
-  const connection = (name: string) => rawPaseo({
+  const connection = (name: string, { permissions = OWNER, hides = () => false }: Caller = {}, ended = () => false) => rawPaseo({
+    access: () => ({ currentAccount: { permissions } }),
     config: () => ({ config: { providers: {} } }),
     list: () => { scans.add(name); return { entries: [{ agent: agent("background", "Background", true) }] }; },
     providers: () => ({ entries: [{ provider: "codex" }] }),
-    agent: (id) => ({ agent: agent(String(id), name, false), project: null }),
+    agent: (id) => {
+      if (hides() && id === row.agentId) throw refusal();
+      return { agent: agent(String(id), name, false), project: null };
+    },
     // A scan reads a background agent's timeline only while background agents are resumed.
     tail: () => { backgroundReads.add(name); return { entries: [], error: null }; },
   }, () => {
-    if (name === "caller" && requestEnded) {
+    if (ended()) {
       backgroundReads.add("ended caller");
       throw new Error("Caller-scoped context.paseo cannot be used after its handler returned");
     }
   });
   const own = connection(ownConnection ? "plugin" : "shared");
-  const caller = ownConnection ? connection("caller") : own;
   const server = {
     ...(ownConnection ? { paseo: own } : {}),
     registerSettings: (schema: unknown) => schema === providerSettings ? {
       read: async () => ready(values),
       subscribe: (listener: typeof changed) => { changed = listener; return () => {}; },
     } : { read: async () => ready(DEFAULT_RESUME_SETTINGS), subscribe: () => () => {} },
-    handle: (contract: { name: string }, handler: Request) => { requests.set(contract.name, handler); },
+    handle: ({ name, permissions }: { name: string; permissions?: readonly string[] }, handler: Request) => { requests.set(name, { permissions, handler }); },
     addHook: () => () => {},
   };
   t.after(contribute(server as unknown as PluginServerContext));
+  /** Admits as Paseo does: any declared permission, or managing the host where none is declared. */
+  function open(name: string, as: Caller, push: (event: Event) => Promise<void> = async () => {}) {
+    const { permissions: declared = ["daemon.manage"], handler } = requests.get(name)!;
+    const account = { permissions: as.permissions ?? OWNER };
+    const released = new AbortController();
+    let ended = false;
+    const run = async () => {
+      if (ownConnection && !declared.some((permission) => account.permissions.includes(permission))) throw refusal();
+      try {
+        return await handler(as.input ?? REQUESTS[name]!, {
+          paseo: ownConnection ? connection("caller", as, () => ended) : own, ...(ownConnection ? { account } : {}), push, signal: released.signal,
+        });
+      } finally { ended = true; }
+    };
+    return { answer: run(), release: () => released.abort() };
+  }
   return {
     requestNames: () => [...requests.keys()],
+    declared: () => Object.fromEntries([...requests].map(([name, { permissions }]) => [name, permissions])),
     scannedOver: scans.next,
     backgroundReadOver: backgroundReads.next,
-    request: async (name: string) => {
-      const released = new AbortController();
-      try { return await requests.get(name)!(REQUESTS[name]!, { paseo: caller, push: async () => {}, signal: released.signal }); }
-      finally { released.abort(); requestEnded = true; }
+    request: async (name: string, as: Caller = {}) => {
+      const { answer, release } = open(name, as);
+      release();
+      return answer;
+    },
+    subscribe: (as: Caller) => {
+      const events: Event[] = [];
+      const { release } = open(changesSubscription.name, as, async (event) => { events.push(event); });
+      return { events, release };
     },
     includeBackground: () => { values = { ...values, resumeBackground: true }; changed(ready(values)); },
   };
@@ -139,3 +172,46 @@ for (const name of Object.keys(REQUESTS)) {
     assert.equal(await host.backgroundReadOver(), "shared");
   });
 }
+
+const list = async (host: ReturnType<typeof entry>, as: Caller) => (await host.request(listScheduledRpc.name, as) as { jobs: ScheduledJob[] }).jobs;
+
+test("reading and changing reservations is open to the accounts that may read and change conversations, and nothing else is", (t) => {
+  const read = ["workspace.read"], write = ["workspace.write"];
+  assert.deepEqual(entry(t, { ownConnection: true }).declared(), {
+    [changesSubscription.name]: read, [listScheduledRpc.name]: read, [listHistoryRpc.name]: read,
+    [listProvidersRpc.name]: undefined, [discoverGatewayRpc.name]: undefined,
+    [setEnabledRpc.name]: write, [setAllEnabledRpc.name]: write, [rescheduleRpc.name]: write, [setNoteRpc.name]: write, [resumeNowRpc.name]: write,
+  });
+});
+
+// COMPAT(serverPaseo): added in v0.23.0, remove this case once floor >= v0.23.0.
+test("a host that gives the plugin no connection is asked for no permission", (t) => {
+  assert.deepEqual(Object.values(entry(t, { ownConnection: false }).declared()).filter(Boolean), []);
+});
+
+test("a reader sees the reservations and may do nothing else", async (t) => {
+  const host = entry(t, { ownConnection: true }), as = { permissions: READER };
+  assert.deepEqual((await list(host, as)).map(({ agentId, editable }) => [agentId, editable]), [["a1", false]]);
+  assert.deepEqual(await host.request(listHistoryRpc.name, as), { entries: [] });
+  for (const { name } of [setEnabledRpc, setAllEnabledRpc, rescheduleRpc, setNoteRpc, resumeNowRpc, listProvidersRpc, discoverGatewayRpc]) {
+    await refused(host.request(name, as));
+  }
+});
+
+test("an account is shown only what it may read, and hears of no other change", { timeout: 5000 }, async (t) => {
+  const host = entry(t, { ownConnection: true });
+  let hidden = true;
+  const as = { permissions: COLLABORATOR, hides: () => hidden };
+  const subscription = host.subscribe(as);
+  const note = (text: string) => host.request(setNoteRpc.name, { input: { agentId: row.agentId, id: row.id, note: text } });
+  assert.deepEqual(await list(host, as), []);
+  assert.deepEqual(await note("one"), { changed: true });
+  await settled();
+  assert.deepEqual(subscription.events, [{ revision: 0 }]);
+  hidden = false;
+  assert.deepEqual((await list(host, as)).map(({ agentId, editable, note: text }) => [agentId, editable, text]), [["a1", true, "one"]]);
+  assert.deepEqual(await note(""), { changed: true });
+  while (subscription.events.length < 2) await settled();
+  assert.deepEqual(subscription.events, [{ revision: 0 }, { revision: 1 }]);
+  subscription.release();
+});

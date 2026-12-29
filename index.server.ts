@@ -16,7 +16,7 @@ export default function contribute(server: PluginServerContext) {
   let resumeError: string | null = null;
   const changes = createChangeFeed();
   const changeSubscriptions = createChangeSubscriptions(changes);
-  const notifyChange = () => changes.notify();
+  const notifyChange = (agentId: string) => changes.notify(agentId);
   const bind = createPaseoBinder();
   const resumer = createResumer({
     store: createJobStore(undefined, notifyChange),
@@ -89,9 +89,7 @@ export default function contribute(server: PluginServerContext) {
   ];
   server.handle(changesSubscription, (_input, { paseo, push, signal }) => {
     void attachShared?.(bind(paseo));
-    changeSubscriptions.listen((revision) => {
-      void push({ revision }).catch((error) => console.error("[usage-auto-resume] could not push a change", String(error)));
-    }, signal);
+    return changeSubscriptions.listen({ push: (revision) => push({ revision }), signal });
   });
   server.handle(listScheduledRpc, async (_input, { paseo }) => {
     const host = bind(paseo);
