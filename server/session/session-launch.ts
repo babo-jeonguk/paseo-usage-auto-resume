@@ -17,6 +17,8 @@ const SAFE_ENV = [
 ];
 export const PLACEHOLDER = "<present>";
 
+export const StopSelectionSchema = z.string().optional();
+
 /**
  * This is saved with a reservation, so it must never hold a credential's value, only presence flags and fingerprints.
  */
@@ -25,6 +27,7 @@ export const StoredLaunchSchema = z.object({
   authEnv: z.record(z.string(), z.boolean()),
   fingerprints: z.record(z.string(), z.string()).optional(),
   route: z.string().optional().catch(undefined),
+  selection: z.string().optional(),
   cli: z.enum(USAGE_SOURCES).optional().catch(undefined),
 });
 export type LaunchContext = z.infer<typeof StoredLaunchSchema>;
@@ -66,7 +69,11 @@ export const gatewayRoute = (route: string | undefined): string | undefined =>
 
 export const routeUrl = (route: string | undefined): string | undefined => gatewayRoute(route)?.split(":")[0];
 
-export interface RouteReading { route: string | undefined; cli: UsageSource | undefined }
+export interface RouteReading { route: string | undefined; cli: UsageSource | undefined; selection?: string }
+
+export function compareSelections(_left: string | undefined, _right: string | undefined): "same" | "different" | "unknown" {
+  throw new Error("not implemented");
+}
 
 export function agrees(opening: LaunchContext, refresh: LaunchContext, read: RouteReading): boolean {
   const own = refresh.fingerprints?.ANTHROPIC_BASE_URL;

@@ -196,3 +196,38 @@ test("settings name the selected CLI login, not the login stored beside a secret
     }
   }
 });
+
+test("an added Claude label describes the effective login, including settings in the selected folder", async t => {
+  const files = await homes(t), label = "dormant@example.invalid";
+  const dir = await files.claude("work", { oauthAccount: { emailAddress: label } });
+  const url = "https://gateway.example/v1";
+  const account = { configDir: { mode: "custom", path: dir } };
+  const host = (added = true) => scriptedPaseo({
+    providers: [{ entries: [{ provider: "work" }] }],
+    configuration: [{ config: { providers: { work: { extends: "claude", env: { CLAUDE_CONFIG_DIR: dir },
+      ...(added ? { instanceSettings: account } : {}) } } } }],
+  });
+  const show = async (added = true) => (await discoverProviders(host(added)))[0]!.account;
+  const suggest = (added = true) => discoverGateway(host(added), { id: "work", cli: "claude" });
+  const settings = (env: Record<string, string>) =>
+    writeFile(join(dir, "settings.json"), JSON.stringify({ env }));
+  await settings({});
+  assert.equal(await show(), label);
+  for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]) {
+    await settings({ [name]: "test-only" });
+    assert.equal(await show(), null, name);
+    assert.equal(await show(false), label, "ordinary folder label is unchanged");
+  }
+  for (const [i, name] of ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"].entries()) {
+    await settings({ [name]: "true" });
+    assert.equal(await show(), null, name);
+    await settings({ [name]: "false" });
+    assert.equal(await show(), label, name);
+    await settings({ [name]: "ON", ANTHROPIC_BASE_URL: url });
+    assert.deepEqual(await suggest(), { url: null }, name);
+    assert.deepEqual(await suggest(false), { url: i < 3 ? null : url }, name);
+    await settings({ [name]: "0", ANTHROPIC_BASE_URL: url });
+    assert.deepEqual(await suggest(), { url }, name);
+  }
+});

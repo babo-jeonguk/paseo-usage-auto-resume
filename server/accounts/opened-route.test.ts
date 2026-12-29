@@ -29,7 +29,7 @@ async function told(reading: Opening | undefined | Error, settings: unknown = nu
     answers(reading),
     () => { asked.push("settings"); return answers(settings); },
     (command, args, { cwd }) => { asked.push(["codex", command, ...args, cwd].join(" ")); return answers(codex); },
-  ).catch((error: unknown) => error);
+  ).then(read => read.route).catch((error: unknown) => error);
   return { route, asked };
 }
 
@@ -110,4 +110,11 @@ test("opening uses account settings first, then session env; a forced Codex API 
   assert.deepEqual(await told(added("codex", { credentialSource: "api_key" }), TRUSTING, CUSTOM),
     { route: "unread", asked: ["settings"] });
   assert.ok((await told(added("claude", { configDir: { mode: "typo" } }))).route instanceof Error);
+});
+
+test("an opening whose provider kind was not read returns an explicit unclassified reading", async () => {
+  const notRead = await readOpenedRoute(Promise.resolve(undefined), async () => TRUSTING);
+  assert.deepEqual(notRead, { route: undefined, cli: undefined, selection: "unclassified-opening" });
+  const unknown = await readOpenedRoute(Promise.resolve(opening(undefined)), async () => TRUSTING);
+  assert.deepEqual(unknown, { route: "unread", cli: undefined, selection: "unclassified-opening" });
 });

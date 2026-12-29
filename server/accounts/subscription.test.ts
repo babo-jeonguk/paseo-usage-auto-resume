@@ -8,6 +8,8 @@ import { stalledBody } from "./test-responses";
 import type { SessionRoute } from "../session/session-freshness";
 import { captureLaunch, captureTokens, routed, routeFingerprint, type LaunchContext, type LaunchTokens } from "../session/session-launch";
 import type { TrustedGateways } from "../../shared/settings";
+import { readOpenedRoute } from "./opened-route";
+import type { AccountRequest } from "./account-request";
 import { createSubscriptionReader } from "./subscription";
 import { nowhere } from "./test-home";
 import { scriptedPaseo } from "../paseo/test-paseo";
@@ -924,10 +926,24 @@ test("a Codex configuration that leaves its own service in any way is no native 
 const instancePaseo = (
   cli: "claude" | "codex", settings: Record<string, unknown>, env: Record<string, string> = {},
   status: Record<string, boolean> | null = { oauthToken: true, apiKey: true }, provider = "work",
+  view: { provider?: string; values?: Record<string, unknown> } = {},
 ) => scriptedPaseo({
   configuration: [{ config: { providers: { [provider]: { extends: cli, env, instanceSettings: settings } } } }],
-  providers: [{ entries: [{ provider, ...(status ? { instanceSettings: { values: settings, secretStatus: status } } : {}) }] }],
+  providers: [{ entries: [{ provider: view.provider ?? provider,
+    ...(status ? { instanceSettings: { values: view.values ?? settings, secretStatus: status } } : {}) }] }],
 });
+
+async function instanceRequest(paseo: ReturnType<typeof instancePaseo>, cli: "claude" | "codex", {
+  who = agent("work"), env = {}, trustedGateways = {},
+}: { who?: PaseoAgent; env?: Record<string, string>; trustedGateways?: TrustedGateways } = {}): Promise<AccountRequest> {
+  const { config } = await paseo.configuration();
+  const evidence = await readOpenedRoute(Promise.resolve({ config, cli, paseo,
+    request: { provider: who.provider, cwd: who.cwd, env } }), async () => ({ trustedGateways }),
+    async () => ({ config: { model_provider: "openai" } }));
+  const launch = { ...captureLaunch({ env }), ...evidence };
+  return { paseo, agent: who, source: cli, at, trustedGateways,
+    session: { launch, tokens: captureTokens({ env }) } };
+}
 
 test("both native login probes and their quota requests use the selected folder", async t => {
   const root = await mkdtemp(join(tmpdir(), "uar-two-"));
@@ -952,73 +968,212 @@ test("both native login probes and their quota requests use the selected folder"
         },
       });
       const field = cli === "claude" ? "configDir" : "codexHome";
-      const result = await read({ paseo: instancePaseo(cli, { [field]: { mode: "custom", path: dir } }), source: cli, agent: agent("work"), at });
+      const result = await read(await instanceRequest(instancePaseo(cli, { [field]: { mode: "custom", path: dir } }), cli));
       assert.equal(result.status, name === "one" ? "limited" : "ready");
       assert.deepEqual(asked, cli === "claude" ? [dir, dir, "Bearer " + name, "Bearer " + name] : [dir, "Bearer " + name]);
     }
   }
 });
 
-test("only the configured, stored, unshadowed OAuth slot can follow a notice without token verification", async () => {
+test("only a positively matched hidden token may supply the notice identity", async t => {
+  const dir = await claudeHome(t);
+  const slot = { credentialSource: "oauth_token", configDir: { mode: "custom", path: dir } };
   let probes = 0;
-  const denied = async (): Promise<never> => { probes++; throw new Error("unexpected transport"); };
+  const denied = async (): Promise<never> => { probes++; throw Error("unexpected native transport"); };
   const read = createSubscriptionReader({ run: denied, codex: denied, fetch: denied, readClaudeCredentials: denied });
-  const slot = { credentialSource: "oauth_token", configDir: { mode: "custom", path: nowhere } };
-  const base = { source: "claude" as const, agent: agent("work"), at };
-  const check = await read({ ...base, paseo: instancePaseo("claude", slot) });
-  assert.equal(check.status, "ready");
-  assert.equal(check.windows, undefined);
-  assert.match(check.identity!, /^[a-f0-9]{64}$/);
-  const planning = await read({ ...base, mode: "identity", paseo: instancePaseo("claude", slot) });
-  assert.deepEqual([planning.auth, planning.status, planning.identity], ["subscription", "unknown", check.identity]);
-  assert.equal((await read({ ...base, paseo: instancePaseo("claude", { ...slot, oauthToken: "ignored-do-not-send" }) })).identity, check.identity);
-  for (const inputs of [
-    { paseo: instancePaseo("claude", slot, {}, null) },
-    { paseo: instancePaseo("claude", slot, {}, { oauthToken: false }) },
-    { paseo: instancePaseo("claude", slot), session: { ...opened({ env: {} }), uncertain: true as const } },
-    { paseo: instancePaseo("claude", slot), session: route({ env: {}, authEnv: { CLAUDE_CODE_OAUTH_TOKEN: true } }) },
-    { paseo: instancePaseo("claude", slot, { CLAUDE_CODE_OAUTH_TOKEN: "" }) },
+  const p = instancePaseo("claude", slot);
+  const req = await instanceRequest(p, "claude");
+  const ok = await read(req);
+  assert.deepEqual([ok.auth, ok.status, ok.windows, ok.noticeSlot], ["subscription", "ready", undefined, true]);
+  assert.match(ok.identity!, /^[a-f0-9]{64}$/);
+  assert.deepEqual(await read({ ...req, mode: "identity" }), { ...ok, status: "unknown" });
+  const same = instancePaseo("claude", { ...slot, oauthToken: "ignored-do-not-send" });
+  assert.equal((await read({ ...req, paseo: same })).identity, ok.identity);
+  for (const change of [
+    { session: undefined }, { session: { ...req.session!, uncertain: true as const } },
+    { paseo: instancePaseo("claude", slot, {}, null) }, { paseo: instancePaseo("claude", slot, {}, { oauthToken: false }) },
     { paseo: instancePaseo("claude", { ...slot, configDir: { mode: "typo" } }) },
-    { paseo: instancePaseo("claude", slot), gatewayContext: { for: "delivery" as const, holds: () => true, identity: undefined } },
-  ]) assert.deepEqual(await read({ ...base, ...inputs }), { auth: "unknown", status: "unknown" });
-  for (const inputs of [
-    { paseo: instancePaseo("claude", { ...slot, configDir: { mode: "custom", path: nowhere + "-other" } }) },
-    { paseo: instancePaseo("claude", slot, { CLAUDE_SECURESTORAGE_CONFIG_DIR: nowhere + "-store" }) },
-    { paseo: instancePaseo("claude", slot), agent: agent("work", "another-model") },
-    { paseo: instancePaseo("claude", slot, {}, { oauthToken: true }, "other"), agent: agent("other") },
+    { gatewayContext: { for: "delivery" as const, holds: () => true, identity: undefined } },
+    { gatewayContext: { for: "planning" as const, holds: () => true, observed: false } },
   ]) {
-    const other = await read({ ...base, ...inputs });
-    assert.ok(other.identity);
-    assert.notEqual(other.identity, check.identity);
+    const got = await read({ ...req, ...change });
+    assert.deepEqual([got.auth, got.status, got.identity], ["unknown", "unknown", undefined]);
   }
-  assert.deepEqual(await read({ ...base, paseo: instancePaseo("claude", { ...slot, baseUrl: "https://a.example" }) }), { auth: "api", status: "unknown" });
+  for (const other of [
+    await instanceRequest(instancePaseo("claude", { ...slot, configDir: { mode: "custom", path: dir + "-other" } }), "claude"),
+    await instanceRequest(instancePaseo("claude", slot, { CLAUDE_SECURESTORAGE_CONFIG_DIR: dir + "-store" }), "claude"),
+    await instanceRequest(p, "claude", { who: agent("work", "another-model") }),
+    await instanceRequest(instancePaseo("claude", slot, {}, { oauthToken: true }, "other"), "claude", { who: agent("other") }),
+  ]) {
+    const got = await read(other);
+    assert.ok(got.identity);
+    assert.notEqual(got.identity, ok.identity);
+  }
+  const untrusted = await instanceRequest(instancePaseo("claude", { ...slot, baseUrl: GATEWAY }), "claude");
+  assert.equal((await read(untrusted)).auth, "api");
   assert.equal(probes, 0);
   const visible = setupTokenReader(() => new Response(JSON.stringify(scopeDenied), { status: 403 }));
-  const real = await visible.read({ ...base, paseo: instancePaseo("claude", slot), session: setupLaunch() });
-  assert.notEqual(real.identity, check.identity);
+  const real = await visible.read(await instanceRequest(p, "claude", { env: { CLAUDE_CODE_OAUTH_TOKEN: SETUP_TOKEN } }));
   assert.equal(real.status, "ready");
+  assert.notEqual(real.identity, ok.identity);
   assert.deepEqual(visible.calls.map(call => call.authorization), ["Bearer " + SETUP_TOKEN]);
+  const oldInput = await instanceRequest(instancePaseo("claude", slot, { CLAUDE_CODE_OAUTH_TOKEN: SETUP_TOKEN }), "claude");
+  const changed = await visible.read({ ...oldInput, paseo: instancePaseo("claude", slot,
+    { CLAUDE_CODE_OAUTH_TOKEN: SETUP_TOKEN + "-other" }) });
+  assert.equal(changed.identity, undefined);
+  assert.equal(visible.calls.length, 1, "do not verify an old opening with the replacement explicit token");
 });
 
-test("the API-key selector and base URL take precedence over a saved subscription and trust is route-specific", async () => {
+test("direct and trusted stored credentials need a matching public snapshot on each check", async t => {
+  const dir = await claudeHome(t);
   let probes = 0;
-  const denied = async (): Promise<never> => { probes++; throw new Error("unexpected transport"); };
+  const denied = async (): Promise<never> => { probes++; throw Error("unexpected transport"); };
   const read = createSubscriptionReader({ run: denied, codex: denied, fetch: denied, readClaudeCredentials: denied });
-  const A = "https://a.example", B = "https://b.example";
-  for (const cli of ["claude", "codex"] as const) {
-    for (const credentialSource of ["api_key", "cli_login"]) {
-      for (const trusted of [A, B]) {
-        const req = { paseo: instancePaseo(cli, { credentialSource, baseUrl: A }), source: cli, agent: agent("work"), at,
-          session: route(routed(captureLaunch({ env: {} }), "5224b8d23cc5bb9b85488acd4a74c927d6608ec0af7a8ca25a306e9c995dcee5")),
-          trustedGateways: { work: { cli, urls: [trusted] } } };
-        const result = await read(req);
-        assert.equal(result.auth, cli === "claude" && trusted === A ? "subscription" : "api");
-      }
-    }
-    for (const mode of ["identity", "usage"] as const) {
-      const result = await read({ paseo: instancePaseo(cli, { credentialSource: "api_key" }), source: cli, agent: agent("work"), at, mode });
-      assert.deepEqual(result, { auth: "api", status: "unknown" });
+  for (const [source, baseUrl] of [["oauth_token", ""], ["oauth_token", GATEWAY], ["api_key", GATEWAY]] as const) {
+    const settings = { credentialSource: source, configDir: { mode: "custom", path: dir }, baseUrl };
+    const bits = { apiKey: true, oauthToken: true };
+    const req = await instanceRequest(instancePaseo("claude", settings, {}, bits), "claude",
+      { trustedGateways: trust("work", "claude", GATEWAY) });
+    const bound = await read(req);
+    assert.ok(bound.identity);
+    assert.equal(bound.status, "ready");
+    if (baseUrl) assert.equal(bound.gateway, bound.identity);
+    for (const [name, p] of [
+      ["another provider", instancePaseo("claude", settings, {}, bits, "work", { provider: "other" })],
+      ["another source", instancePaseo("claude", settings, {}, bits, "work", { values: { ...settings, credentialSource: "cli_login" } })],
+      ["another folder", instancePaseo("claude", settings, {}, bits, "work",
+        { values: { ...settings, configDir: { mode: "custom", path: dir + "-other" } } })],
+      ["another URL", instancePaseo("claude", settings, {}, bits, "work", { values: { ...settings, baseUrl: "https://b.example" } })],
+      ["no view", instancePaseo("claude", settings, {}, null)],
+      ["missing selected bit", instancePaseo("claude", settings, {}, { apiKey: source !== "api_key", oauthToken: source !== "oauth_token" })],
+    ] as const) for (const mode of ["identity", "usage"] as const) {
+      const got = await read({ ...req, paseo: p, mode, gatewayContext: { for: "delivery", identity: bound.identity, stopSelection: req.session!.launch!.selection, holds: () => true } });
+      assert.deepEqual([got.auth, got.status, got.identity, got.gateway], ["unknown", "unknown", undefined, undefined], name);
     }
   }
   assert.equal(probes, 0);
+});
+
+test("a trusted URL cannot replace missing, blank or shadowed credential evidence", async t => {
+  const dir = await claudeHome(t), file = join(dir, "settings.json");
+  let probes = 0;
+  const denied = async (): Promise<never> => { probes++; throw Error("unexpected transport"); };
+  const read = createSubscriptionReader({ run: denied, codex: denied, fetch: denied, readClaudeCredentials: denied });
+  const trustedGateways = trust("work", "claude", GATEWAY);
+  for (const source of ["oauth_token", "api_key"] as const) {
+    const key = source === "oauth_token" ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
+    const settings = { credentialSource: source, configDir: { mode: "custom", path: dir }, baseUrl: GATEWAY };
+    const emptyFile = () => writeFile(file, "{}");
+    await emptyFile();
+    const p = instancePaseo("claude", settings);
+    const clean = await instanceRequest(p, "claude", { trustedGateways });
+    const good = await read(clean);
+    assert.equal(good.status, "ready");
+    assert.ok(good.identity);
+    const deniedInBothModes = async (req: AccountRequest) => {
+      assert.equal(req.session?.launch?.route, routeFingerprint(GATEWAY));
+      for (const mode of ["identity", "usage"] as const) {
+        const got = await read({ ...req, mode, gatewayContext: { for: "delivery", identity: good.identity, stopSelection: req.session!.launch!.selection, holds: () => true } });
+        assert.equal(got.auth, "unknown");
+        assert.equal(got.identity, undefined);
+      }
+    };
+    for (const shadow of ["", "file-fixture"]) for (const field of [key, "ANTHROPIC_AUTH_TOKEN"]) {
+      await writeFile(file, JSON.stringify({ env: { [field]: shadow } }));
+      if (field !== key && !shadow) {
+        assert.equal((await read(await instanceRequest(p, "claude", { trustedGateways }))).status, "ready",
+          "an empty unrelated variable does not erase the selected credential");
+      } else {
+        await deniedInBothModes(await instanceRequest(p, "claude", { trustedGateways }));
+        await deniedInBothModes(clean);
+      }
+    }
+    await emptyFile();
+    await deniedInBothModes(await instanceRequest(instancePaseo("claude", settings, { [key]: "" }), "claude", { trustedGateways }));
+    await deniedInBothModes(await instanceRequest(p, "claude", { trustedGateways, env: { [key]: "" } }));
+    const withOwn = await instanceRequest(p, "claude", { trustedGateways, env: { [key]: "fixture-override" } });
+    await deniedInBothModes({ ...withOwn, session: { launch: withOwn.session!.launch, tokens: undefined } });
+    if (source === "oauth_token") {
+      await deniedInBothModes(withOwn);
+      await deniedInBothModes(await instanceRequest(instancePaseo("claude", settings, { ANTHROPIC_API_KEY: "other" }), "claude",
+        { trustedGateways }));
+    } else {
+      const ownKey = await instanceRequest(instancePaseo("claude", settings, { ANTHROPIC_API_KEY: "other" }, null),
+        "claude", { trustedGateways });
+      assert.equal((await read(ownKey)).status, "ready", "a known overriding gateway key does not borrow the stored bit");
+    }
+  }
+  assert.equal(probes, 0);
+});
+
+test("the API-key selector and base URL take precedence; gateway trust belongs to the Claude provider", async () => {
+  let probes = 0;
+  const denied = async (): Promise<never> => { probes++; throw Error("unexpected transport"); };
+  const read = createSubscriptionReader({ run: denied, codex: denied, fetch: denied, readClaudeCredentials: denied });
+  for (const cli of ["claude", "codex"] as const) {
+    for (const source of ["api_key", "cli_login"]) for (const url of [GATEWAY, "https://b.example"]) {
+      const p = instancePaseo(cli, { credentialSource: source, baseUrl: GATEWAY });
+      const req = await instanceRequest(p, cli, { trustedGateways: trust("work", cli, url) });
+      assert.equal((await read(req)).auth, cli === "claude" && url === GATEWAY ? "subscription" : "api");
+    }
+    for (const mode of ["identity", "usage"] as const) {
+      const p = instancePaseo(cli, { credentialSource: "api_key" });
+      assert.deepEqual(await read({ ...await instanceRequest(p, cli), mode }), { auth: "api", status: "unknown" });
+    }
+  }
+  assert.equal(probes, 0);
+});
+
+test("an old bound slot can be rechecked, but a legacy endpoint or a blank is not a slot", async t => {
+  const dir = await claudeHome(t);
+  const read = createSubscriptionReader({
+    run: async () => { throw Error("no process"); }, fetch: async () => { throw Error("no network"); },
+  });
+  const oldSession = (req: AccountRequest): AccountRequest => ({
+    ...req, session: { tokens: undefined, launch: req.session?.launch &&
+      { env: {}, authEnv: {}, cli: "claude", ...(req.session.launch.route ? { route: req.session.launch.route } : {}) } },
+  });
+  for (const [source, url] of [["oauth_token", ""], ["oauth_token", GATEWAY], ["api_key", GATEWAY]]) {
+    const p = instancePaseo("claude", { credentialSource: source, configDir: { mode: "custom", path: dir }, baseUrl: url });
+    const req = await instanceRequest(p, "claude", { trustedGateways: trust("work", "claude", GATEWAY) });
+    const good = await read(req);
+    assert.ok(good.identity);
+    const reread = (identity?: string) => read({ ...oldSession(req),
+      gatewayContext: { for: "delivery", identity, holds: () => true } });
+    assert.deepEqual(await reread(), { auth: "unknown", status: "unknown" });
+    const bound = await reread(good.identity);
+    if (source === "oauth_token") assert.deepEqual([bound.identity, bound.status], [good.identity, "ready"]);
+    else assert.deepEqual(bound, { auth: "unknown", status: "unknown" });
+  }
+});
+
+test("older native login rows lacking an opening digest remain verifiable", async t => {
+  const dir = await claudeHome(t);
+  await writeFile(join(dir, "auth.json"), JSON.stringify({ auth_mode: "chatgpt",
+    tokens: { account_id: "legacy-seat", access_token: "fixture" } }));
+  const email = "legacy@example.invalid";
+  const read = createSubscriptionReader({
+    run: async () => JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty",
+      subscriptionType: "max", orgId: "legacy-org", email }),
+    readClaudeCredentials: async () => ({ accessToken: "fixture", expiresAt: at.getTime() + 60_000 }),
+    codex: async () => ({ home: dir, account: { account: { type: "chatgpt", email } },
+      config: { config: {} }, authStatus: { authMethod: "chatgpt" } }),
+    fetch: async url => response(String(url).endsWith("/profile") ?
+      { account: { uuid: "legacy-account", email }, organization: { uuid: "legacy-org" } } :
+      String(url).includes("anthropic") ? { five_hour: { utilization: 100, resets_at: until } } :
+      { account_id: "legacy-seat", rate_limit: { primary_window: { used_percent: 100, reset_at: until } } }),
+  });
+  for (const cli of ["claude", "codex"] as const) {
+    const field = cli === "claude" ? "configDir" : "codexHome";
+    const p = instancePaseo(cli, { credentialSource: "cli_login", [field]: { mode: "custom", path: dir } });
+    const req: AccountRequest = { paseo: p, source: cli, at, agent: agent("work"),
+      session: route({ env: {}, authEnv: {}, cli }) };
+    const blank = await read({ ...req,
+      gatewayContext: { for: "delivery", identity: undefined, holds: () => true } });
+    assert.equal(blank.status, "limited");
+    assert.ok(blank.identity);
+    assert.equal(blank.stopSelection, undefined);
+    assert.deepEqual(await read({ ...req,
+      gatewayContext: { for: "delivery", identity: blank.identity, holds: () => true } }), blank);
+  }
 });

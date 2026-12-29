@@ -1,69 +1,585 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { createResumer } from "./resumer";
 import { createSubscriptionReader } from "./accounts/subscription";
+import type { SubscriptionReader } from "./accounts/account-request";
 import { scriptedPaseo } from "./paseo/test-paseo";
 import type { PaseoAgent } from "./paseo/paseo-types";
 import { createJobStore } from "./reservations/store";
-import { replan } from "./reservations/reservation";
+import { DEFAULT_PROVIDER_SETTINGS } from "../shared/settings";
 
-test("an opaque slot follows the notice, survives restart, and cannot continue after a visible account change", async t => {
-  const baseTime = new Date("2026-12-28T10:00:00.000Z");
-  const resetAt = new Date("2026-12-28T11:00:00.000Z");
-  for (const mode of ["manual", "auto"] as const) for (const change of ["none", "folder", "missing", "api", "url"]) {
-    const dir = await mkdtemp(join(tmpdir(), "slot-job-"));
-    t.after(() => rm(dir, { recursive: true, force: true }));
-    const path = join(dir, "jobs.json"), store = createJobStore(path);
-    let clock = baseTime, folder = dir, source = "oauth_token", exists = true, url = "", sends = 0, probes = 0;
-    const settings = () => ({ credentialSource: source, configDir: { mode: "custom", path: folder }, baseUrl: url });
-    const agent = { id: "a", provider: "work", cwd: dir, status: "idle", model: "sonnet",
-      title: "Test", updatedAt: baseTime.toISOString(), lastUserMessageAt: null, activeTurn: null,
-      pendingPermissions: [], attentionReason: null, archivedAt: null, labels: {} } as unknown as PaseoAgent;
-    const paseo = scriptedPaseo({
-      configuration: [() => ({ config: { providers: { work: { extends: "claude", instanceSettings: settings() } } } })],
-      providers: [() => ({ entries: [{ provider: "work", instanceSettings: { values: settings(), secretStatus: { oauthToken: exists } } }] })],
-      scanCandidates: [{ entries: [] }], agent: [agent], isBackground: [false], tail: [[]],
-      sendContinue: [() => { sends++; return { sent: true }; }],
-    });
-    const denied = async (): Promise<never> => { probes++; throw new Error("unexpected native transport"); };
-    const readSubscription = createSubscriptionReader({ run: denied, fetch: denied, readClaudeCredentials: denied });
-    const check = await readSubscription({ paseo, agent, source: "claude", at: baseTime, mode: "identity" });
-    assert.ok(check.identity);
-    const stop = { id: "j", agentId: agent.id, provider: "work", cli: "claude" as const, model: "sonnet",
-      baseline: null, stoppedAt: baseTime.toISOString(), at: baseTime, identity: check.identity, noticeSlot: check.noticeSlot,
-      plan: { kind: "reset" as const, resetAt } };
-    const plan = replan(null, stop);
-    assert.ok(plan && "write" in plan);
-    assert.equal(plan.write.dueAt, "2026-12-28T11:02:00.000Z");
-    const old = { ...plan.write, identity: undefined };
-    const replanned = replan(old, stop);
-    assert.ok(!replanned || ("write" in replanned && !replanned.write.identity), "an existing unbound stop did not acquire a later slot");
-    await store.update(agent.id, () => plan.write);
-    const disk = await readFile(path, "utf8");
-    assert.ok(!disk.includes(dir) && !disk.includes("oauthToken") && !disk.includes("<present>"));
-    const resumer = createResumer({ store: createJobStore(path), readSubscription, now: () => clock });
-    await resumer.attach(paseo);
-    assert.equal(sends, 0, "automatic delivery waited for the notice");
-    if (change === "folder") folder = join(dir, "other");
-    if (change === "missing") exists = false;
-    if (change === "api") source = "api_key";
-    if (change === "url") url = "https://untrusted.example/v1";
-    if (mode === "manual") {
-      const result = await resumer.resumeNow(paseo, agent.id, { id: "j", dueAt: plan.write.dueAt });
-      const expected = change === "none" ? { result: "sent" } : change === "missing"
-        ? { result: "unverified", waiting: "auth" } : { result: "canceled", reason: change === "folder" ? "account_changed" : "api_route" };
-      assert.deepEqual(result, expected);
-    } else {
-      clock = new Date("2026-12-28T11:02:01.000Z");
-      await resumer.tick();
-      const row = (await store.list()).find(r => r.agentId === agent.id);
-      if (change === "missing") { assert.equal(row?.state, "pending"); assert.equal(row?.waiting, "auth"); }
-      else if (change !== "none") assert.equal(row, undefined);
+const start = new Date("2026-12-28T10:00:00Z");
+const gateway = "https://gateway.example/v1";
+const hour = 3_600_000;
+const hash = (...parts: string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+
+async function fixture(t: TestContext, cli: "claude" | "codex" = "claude", source = "oauth_token") {
+  const root = await mkdtemp(join(tmpdir(), "uar-opening-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, "jobs.json"), a = join(root, "A"), b = join(root, "B");
+  for (const [name, dir] of [["A", a], ["B", b]] as const) {
+    await mkdir(dir);
+    await writeFile(join(dir, "auth.json"), JSON.stringify({ auth_mode: "chatgpt",
+      tokens: { account_id: "seat-" + name, access_token: "test-" + name } }));
+  }
+  const state = {
+    folder: a, source, added: true, exists: true, url: "", env: {} as Record<string, string>,
+    clock: start, scanning: false, afterTail: undefined as (() => void) | undefined,
+    used: 10, reset: new Date(+start + 3 * hour).toISOString(),
+    failNative: false, failConfiguration: false, codexGateway: false,
+  };
+  const probed: string[] = [], sent: string[] = [], checked: Array<{ at: string; identity?: string }> = [];
+  const agent = { id: "agent", provider: "work", cwd: root, status: "idle", model: "test-model",
+    title: "Fixture", updatedAt: start.toISOString(), lastUserMessageAt: new Date(+start - 60_000).toISOString(),
+    activeTurn: null, pendingPermissions: [], attentionReason: null, archivedAt: null, labels: {} } as unknown as PaseoAgent;
+  const field = cli === "claude" ? "configDir" : "codexHome";
+  const homeKey = cli === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
+  const settings = () => ({ credentialSource: state.source, [field]: { mode: "custom", path: state.folder }, baseUrl: state.url });
+  const entry = () => ({ extends: cli, env: { ...(state.added ? {} : { [homeKey]: state.folder }), ...state.env },
+    ...(state.added ? { instanceSettings: settings() } : {}) });
+  const message = (hours: number) => "Usage limit reached. Retry in " + hours + (hours === 1 ? " hour." : " hours.");
+  const paseo = scriptedPaseo({
+    configuration: [() => {
+      if (state.failConfiguration) throw Error("configuration unavailable");
+      return { config: { providers: { work: entry() } } };
+    }],
+    providers: [() => ({ entries: [{ provider: "work", instanceSettings: {
+      values: settings(), secretStatus: { oauthToken: state.exists, apiKey: state.exists } } }] })],
+    scanCandidates: [() => ({ entries: state.scanning
+      ? [{ agent: { ...agent, status: "closed" as const, lastError: message(1) } }] : [] })],
+    agent: [agent], isBackground: [false], labels: [new Map()],
+    tail: [() => { const f = state.afterTail; state.afterTail = undefined; f?.(); return []; }],
+    sendContinue: [(id) => { sent.push(id); return { sent: true }; }],
+  });
+  const seat = (env: NodeJS.ProcessEnv) => {
+    const dir = env[homeKey];
+    if (dir !== a && dir !== b) throw Error("wrong home");
+    probed.push(dir);
+    if (state.failNative) throw Error("native authentication unavailable");
+    return dir === a ? "A" : "B";
+  };
+  const codexConfig = () => state.codexGateway ? {
+    model_provider: "pool", model_providers: { pool: { base_url: gateway } },
+  } : {};
+  const native = createSubscriptionReader({
+    run: async (_cmd, _args, { env }) => {
+      const name = seat(env);
+      return JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty",
+        subscriptionType: "max", orgId: "org-" + name, email: name + "@example.invalid" });
+    },
+    readClaudeCredentials: async env => ({ accessToken: "test-" + seat(env), expiresAt: +start + 10 * hour }),
+    codex: async (_cmd, _args, { env }) => {
+      const name = seat(env);
+      return { home: env.CODEX_HOME, config: { config: codexConfig() },
+        account: { account: { type: "chatgpt", email: name + "@example.invalid" } },
+        authStatus: { authMethod: "chatgpt" } };
+    },
+    fetch: async (url, init) => {
+      const headers = new Headers(init?.headers), bearer = headers.get("authorization");
+      if (bearer !== "Bearer test-A" && bearer !== "Bearer test-B") throw Error("wrong credential");
+      const name = bearer.slice(-1);
+      const body = String(url).endsWith("/profile")
+        ? { account: { uuid: "acct-" + name, email: name + "@example.invalid" }, organization: { uuid: "org-" + name } }
+        : cli === "claude" ? { five_hour: { utilization: state.used, resets_at: state.reset } }
+        : { account_id: "seat-" + name, rate_limit: { primary_window: { used_percent: state.used, reset_at: state.reset } } };
+      return new Response(JSON.stringify(body), { status: 200 });
+    },
+  });
+  const read: SubscriptionReader = async req => {
+    const result = await native(req);
+    if (req.gatewayContext) checked.push({ at: req.gatewayContext.for, identity: result.identity });
+    return result;
+  };
+  const build = () => createResumer({ store: createJobStore(path), readSubscription: read, now: () => state.clock,
+    readSettings: async () => ({ ...DEFAULT_PROVIDER_SETTINGS, trustedGateways: { work: { cli, urls: [gateway] } } }),
+    readCodexConfig: async () => ({ config: codexConfig() }),
+  });
+  let app = build();
+  const rows = () => createJobStore(path).list();
+  const row = async () => { const found = (await rows()).find(r => r.agentId === agent.id); assert.ok(found); return found; };
+  const open = (env: Record<string, string> = {}, refresh = false) => app.rememberSession({
+    agentId: agent.id, provider: agent.provider, cwd: agent.cwd, purpose: "interactive", env,
+    ...(refresh ? { reason: "refresh" as const } : {}),
+  }, paseo);
+  const stop = (hours = 1) => {
+    const event = { agent, turnId: "turn-1", outcome: { kind: "failed" as const,
+      error: { code: "rate_limit", message: message(hours) } } };
+    return app.onTurnEnded(event as unknown as Parameters<typeof app.onTurnEnded>[0], paseo);
+  };
+  const manual = async () => {
+    const j = await row();
+    return app.resumeNow(paseo, agent.id, { id: j.id, dueAt: j.dueAt });
+  };
+  return { state, path, root, a, b, sent, probed, checked, rows, row, open, stop, manual,
+    restart: async () => { app = build(); await app.attach(paseo); },
+    scan: async (origin: "startup" | "background" | "direct" = "direct") => {
+      if (origin === "background") await app.attach(paseo);
+      state.scanning = true;
+      try {
+        if (origin === "startup") {
+          app = build();
+          await app.attach(paseo);
+        } else if (origin === "background") {
+          await app.scanIfAttached();
+        } else {
+          await app.scan(paseo);
+        }
+      } finally { state.scanning = false; }
+    },
+    due: async () => { state.clock = new Date(Date.parse((await row()).dueAt) + 1); await app.tick(); },
+  };
+}
+
+test("a live stop uses the added account's actual opening, not another direct folder on the same provider", async t => {
+  for (const [cli, source] of [["claude", "cli_login"], ["codex", "cli_login"], ["claude", "oauth_token"]] as const) {
+    for (const mode of ["manual", "auto"]) {
+      const f = await fixture(t, cli, source);
+      await f.open();
+      f.state.folder = f.b;
+      await f.stop();
+      const job = await f.row();
+      assert.equal(job.identity, undefined);
+      assert.equal(job.dueAt, "2026-12-28T11:02:00.000Z");
+      assert.deepEqual(f.probed, [], "do not identify or ask B about A's stop");
+      await f.restart();
+      if (mode === "manual") assert.deepEqual(await f.manual(), { result: "canceled", reason: "account_changed" });
+      else await f.due();
+      assert.deepEqual(f.sent, []);
+      assert.deepEqual(f.probed, []);
     }
-    assert.equal(sends, change === "none" ? 1 : 0);
-    assert.equal(probes, 0);
+    const control = await fixture(t, cli, source);
+    await control.open();
+    await control.stop();
+    const bound = await control.row();
+    if (source === "oauth_token") assert.match(bound.identity!, /^[a-f0-9]{64}$/);
+    else assert.equal(bound.identity, cli === "codex" ? hash("codex", "seat-A", "test-model")
+      : hash("claude", "acct-A", "org-A", "test-model"));
+    assert.deepEqual(await control.manual(), { result: "sent" });
+    assert.deepEqual(control.sent, ["agent"]);
+  }
+});
+
+test("a refresh to B cannot replace opening A; its conflict survives a restart and a switch back", async t => {
+  const f = await fixture(t);
+  await f.open();
+  await f.stop();
+  const id = (await f.row()).id;
+  f.state.folder = f.b;
+  await f.open({}, true);
+  f.state.folder = f.a;
+  await f.restart();
+  assert.deepEqual(await f.manual(), { result: "unverified", waiting: "auth" });
+  assert.equal((await f.row()).id, id);
+  await f.open();
+  assert.deepEqual(await f.manual(), { result: "sent" });
+});
+
+test("reopening on the same trusted URL cannot replace the stop's selected account", async t => {
+  const f = await fixture(t, "claude", "api_key");
+  f.state.url = gateway;
+  await f.open();
+  await f.stop();
+  assert.ok((await f.row()).identity);
+  f.state.folder = f.b;
+  await f.open();
+  await f.restart();
+  assert.deepEqual(await f.manual(), { result: "canceled", reason: "account_changed" });
+  assert.deepEqual(f.sent, []);
+  assert.deepEqual(f.probed, []);
+});
+
+const nativeIdentity = (cli: "claude" | "codex", folder: "A" | "B") =>
+  cli === "codex" ? hash("codex", "seat-" + folder, "test-model") :
+    hash("claude", "acct-" + folder, "org-" + folder, "test-model");
+
+test("an unseen login stop binds the selected account and both delivery modes wait for its usage", async t => {
+  for (const cli of ["claude", "codex"] as const)
+    for (const origin of ["startup", "background", "live"] as const)
+      for (const mode of ["manual", "auto"] as const) {
+        const f = await fixture(t, cli, "cli_login");
+        // No session-open hook has been delivered. The current selection is B.
+        f.state.folder = f.b;
+        f.state.used = 100;
+        if (origin === "live") await f.stop(); else await f.scan(origin);
+        const initial = await f.row();
+        assert.equal(initial.identity, nativeIdentity(cli, "B"));
+        assert.match(initial.stopSelection!, /^[a-f0-9]{64}$/);
+        assert.equal(initial.launch?.selection, undefined, "a check did not invent an opening");
+        assert.equal(initial.dueAt, "2026-12-28T11:02:00.000Z");
+        assert.ok(f.probed.length > 0);
+        assert.ok(f.probed.every(dir => dir === f.b), "the current login is the only account queried");
+        const disk = JSON.parse(await readFile(f.path, "utf8")).jobs.find((j: { id: string }) => j.id === initial.id);
+        assert.equal(disk.stopSelection, initial.stopSelection);
+
+        await f.restart();
+        assert.deepEqual(f.sent, []);
+        if (mode === "manual") {
+          assert.deepEqual(await f.manual(), { result: "used_up", until: f.state.reset });
+        } else {
+          await f.due();
+          assert.equal((await f.row()).resetAt, f.state.reset);
+          assert.equal((await f.row()).dueAt, "2026-12-28T13:02:00.000Z");
+        }
+        const held = await f.row();
+        assert.equal(held.id, initial.id);
+        assert.equal(held.identity, initial.identity);
+        assert.equal(held.stopSelection, initial.stopSelection);
+        assert.deepEqual(f.sent, []);
+        f.state.used = 10;
+        if (mode === "manual") assert.deepEqual(await f.manual(), { result: "sent" });
+        else await f.due();
+        assert.deepEqual(f.sent, ["agent"]);
+        assert.ok(f.probed.every(dir => dir === f.b));
+      }
+});
+
+test("both delivery modes refuse a changed selection after a recovered login stop was bound", async t => {
+  for (const cli of ["claude", "codex"] as const)
+    for (const origin of ["startup", "live"] as const)
+      for (const mode of ["manual", "auto"] as const) {
+        const f = await fixture(t, cli, "cli_login");
+        if (origin === "live") await f.stop(); else await f.scan(origin);
+        const initial = await f.row();
+        assert.equal(initial.identity, nativeIdentity(cli, "A"));
+        assert.match(initial.stopSelection!, /^[a-f0-9]{64}$/);
+        await f.restart();
+
+        f.state.folder = f.b;
+        // A genuine new opening can change the launch evidence, not the stop pin.
+        // Restart again to prove that rerouting and persistence still keep both facts.
+        await f.open();
+        await f.restart();
+        const reopened = await f.row();
+        assert.equal(reopened.stopSelection, initial.stopSelection);
+        assert.notEqual(reopened.launch?.selection, initial.stopSelection);
+        assert.equal(reopened.identity, initial.identity);
+        if (mode === "manual") assert.deepEqual(await f.manual(), { result: "canceled", reason: "account_changed" });
+        else await f.due();
+        assert.deepEqual(await f.rows(), []);
+        assert.deepEqual(f.sent, []);
+        assert.ok(f.probed.every(dir => dir === f.a), "the replacement folder must not verify the old stop");
+      }
+});
+
+test("a failed native identity read leaves a recoverable selection, not another account's authority", async t => {
+  for (const cli of ["claude", "codex"] as const) for (const mode of ["manual", "auto"] as const) {
+    const f = await fixture(t, cli, "cli_login");
+    f.state.failNative = true;
+    await f.stop();
+    const first = await f.row();
+    assert.match(first.stopSelection!, /^[a-f0-9]{64}$/);
+    assert.equal(first.identity, undefined);
+    assert.equal(first.launch?.selection, undefined);
+    f.state.failNative = false;
+    f.state.used = 100;
+    // Repeat through the real planner without an open; this may now establish the same native account.
+    await f.stop(2);
+    const repeated = await f.row();
+    assert.equal(repeated.id, first.id);
+    assert.equal(repeated.stopSelection, first.stopSelection);
+    assert.equal(repeated.identity, nativeIdentity(cli, "A"));
+    assert.equal(repeated.dueAt, "2026-12-28T12:02:00.000Z");
+    await f.restart();
+    if (mode === "manual") assert.deepEqual(await f.manual(), { result: "used_up", until: f.state.reset });
+    else await f.due();
+    f.state.used = 10;
+    f.state.folder = f.b;
+    if (mode === "manual") assert.deepEqual(await f.manual(), { result: "canceled", reason: "account_changed" });
+    else await f.due();
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(await f.rows(), []);
+    assert.ok(f.probed.every(dir => dir === f.a));
+
+    // The first successful check need not be another stop. A delivery can verify the
+    // original pin, persist its native identity while usage is exhausted, then resume.
+    const later = await fixture(t, cli, "cli_login");
+    later.state.failNative = true;
+    await later.scan("startup");
+    const withoutIdentity = await later.row();
+    assert.match(withoutIdentity.stopSelection!, /^[a-f0-9]{64}$/);
+    assert.equal(withoutIdentity.identity, undefined);
+    later.state.failNative = false;
+    later.state.used = 100;
+    await later.restart();
+    if (mode === "manual") assert.deepEqual(await later.manual(), { result: "used_up", until: later.state.reset });
+    else await later.due();
+    const held = await later.row();
+    assert.equal(held.identity, nativeIdentity(cli, "A"));
+    assert.equal(held.stopSelection, withoutIdentity.stopSelection);
+    later.state.used = 10;
+    await later.restart();
+    if (mode === "manual") assert.deepEqual(await later.manual(), { result: "sent" });
+    else await later.due();
+    assert.deepEqual(later.sent, ["agent"]);
+  }
+});
+
+test("a scan uses an opening that was seen, rather than treating every scan as a missed opening", async t => {
+  for (const cli of ["claude", "codex"] as const) {
+    const same = await fixture(t, cli, "cli_login");
+    await same.open();
+    await same.scan("background");
+    const job = await same.row();
+    assert.equal(job.identity, nativeIdentity(cli, "A"));
+    assert.equal(job.stopSelection, job.launch?.selection);
+    assert.deepEqual(await same.manual(), { result: "sent" });
+
+    const changed = await fixture(t, cli, "cli_login");
+    await changed.open();
+    changed.state.folder = changed.b;
+    await changed.scan("background");
+    const unbound = await changed.row();
+    assert.match(unbound.stopSelection!, /^[a-f0-9]{64}$/);
+    assert.equal(unbound.stopSelection, unbound.launch?.selection);
+    assert.equal(unbound.identity, undefined);
+    assert.deepEqual(changed.probed, []);
+    await changed.restart();
+    assert.deepEqual(await changed.manual(), { result: "canceled", reason: "account_changed" });
+    assert.deepEqual(changed.sent, []);
+  }
+});
+
+test("an opening that failed before the provider kind was read does not become a missed login opening", async t => {
+  for (const cli of ["claude", "codex"] as const) for (const origin of ["background", "live"] as const) {
+    const f = await fixture(t, cli, "cli_login");
+    f.state.failConfiguration = true;
+    await f.open();
+    f.state.failConfiguration = false;
+    if (origin === "live") await f.stop(); else await f.scan(origin);
+    const job = await f.row();
+    assert.equal(job.identity, undefined);
+    assert.equal(job.launch?.selection, "unclassified-opening");
+    assert.equal(job.stopSelection, "unread-instance");
+    assert.deepEqual(f.probed, []);
+    await f.restart();
+    assert.deepEqual(await f.manual(), { result: "unverified", waiting: "auth" });
+    await f.due();
+    assert.equal((await f.row()).waiting, "auth");
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.probed, []);
+  }
+});
+
+test("an unseen typed-token stop stays unbound after a reopen, repeat and restart", async t => {
+  for (const origin of ["startup", "background", "live"] as const) {
+    const f = await fixture(t);
+    if (origin === "live") await f.stop(); else await f.scan(origin);
+    const first = await f.row();
+    assert.equal(first.identity, undefined);
+    assert.equal(first.stopSelection, "unseen-instance");
+    assert.equal(first.launch?.selection, undefined);
+    await f.restart();
+
+    await f.open();
+    await f.stop(2);
+    const again = await f.row();
+    assert.equal(again.id, first.id);
+    assert.equal(again.dueAt, "2026-12-28T12:02:00.000Z", "the repeat reached the production planner");
+    assert.ok(f.checked.some(c => c.at === "planning" && !!c.identity), "the later opening now knows a slot");
+    assert.equal(again.identity, undefined);
+    assert.equal(again.stopSelection, "unseen-instance");
+    assert.match(again.launch?.selection ?? "", /^[a-f0-9]{64}$/);
+    await f.restart();
+    assert.deepEqual(await f.manual(), { result: "unverified", waiting: "auth" });
+    await f.due();
+    assert.equal((await f.row()).waiting, "auth");
+    assert.deepEqual(f.probed, []);
+    assert.deepEqual(f.sent, []);
+  }
+});
+
+test("the login recovery exception does not bind an unobserved trusted gateway", async t => {
+  for (const cli of ["claude", "codex"] as const) for (const origin of ["startup", "live"] as const) {
+    const f = await fixture(t, cli, "cli_login");
+    if (cli === "claude") f.state.url = gateway;
+    else f.state.codexGateway = true;
+    if (origin === "live") await f.stop(); else await f.scan(origin);
+    const first = await f.row();
+    assert.equal(first.identity, undefined);
+    assert.equal(first.gatewayUrl, undefined);
+    await f.open();
+    await f.stop(2);
+    const again = await f.row();
+    assert.equal(again.id, first.id);
+    assert.equal(again.dueAt, "2026-12-28T12:02:00.000Z");
+    assert.ok(f.checked.some(c => c.at === "planning" && !!c.identity), "the later stop has gateway evidence");
+    assert.equal(again.identity, undefined);
+    assert.equal(again.gatewayUrl, undefined);
+    await f.restart();
+    assert.deepEqual(await f.manual(), { result: "unverified", waiting: "auth" });
+    await f.due();
+    assert.deepEqual(f.sent, []);
+  }
+});
+
+test("an unseen direct API-key stop is still excluded", async t => {
+  for (const cli of ["claude", "codex"] as const) {
+    const f = await fixture(t, cli, "api_key");
+    await f.stop();
+    assert.deepEqual(await f.rows(), []);
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.probed, []);
+  }
+});
+
+test("replanning a bound recovered login cannot substitute the next stop's different selection", async t => {
+  for (const cli of ["claude", "codex"] as const) {
+    const f = await fixture(t, cli, "cli_login");
+    await f.stop();
+    assert.equal((await f.row()).identity, nativeIdentity(cli, "A"));
+    f.state.folder = f.b;
+    await f.stop(2);
+    assert.ok(f.checked.some(c => c.at === "planning" && c.identity === nativeIdentity(cli, "B")),
+      "the independent second stop was checked, but it must not reinterpret the kept row");
+    assert.deepEqual(await f.rows(), []);
+    assert.deepEqual(f.sent, []);
+  }
+});
+
+test("a missing opening and temporarily invalid current configuration can recover a native identity", async t => {
+  for (const cli of ["claude", "codex"] as const) for (const mode of ["manual", "auto"] as const) {
+    const f = await fixture(t, cli, "typo");
+    await f.stop();
+    const first = await f.row();
+    assert.equal(first.identity, undefined);
+    assert.equal(first.stopSelection, undefined, "nothing has read a selection and no opening was seen");
+    f.state.source = "cli_login";
+    f.state.used = 100;
+    await f.restart();
+    if (mode === "manual") assert.deepEqual(await f.manual(), { result: "used_up", until: f.state.reset });
+    else await f.due();
+    assert.equal((await f.row()).identity, nativeIdentity(cli, "A"));
+    f.state.folder = f.b;
+    f.state.used = 10;
+    await f.restart();
+    if (mode === "manual") assert.deepEqual(await f.manual(), { result: "canceled", reason: "account_changed" });
+    else await f.due();
+    assert.deepEqual(await f.rows(), []);
+    assert.deepEqual(f.sent, []);
+  }
+});
+
+test("a failed opening-kind read does not change the no-account-settings recovery rule", async t => {
+  for (const cli of ["claude", "codex"] as const) {
+    const f = await fixture(t, cli, "cli_login");
+    f.state.added = false;
+    f.state.failConfiguration = true;
+    await f.open();
+    f.state.failConfiguration = false;
+    f.state.folder = f.b;
+    await f.stop();
+    const job = await f.row();
+    assert.equal(job.identity, nativeIdentity(cli, "B"));
+    assert.equal(job.stopSelection, undefined);
+    await f.restart();
+    assert.deepEqual(await f.manual(), { result: "sent" });
+  }
+});
+
+test("the real repeat carries noticeSlot: a verified slot at the second stop cannot bind the first", async t => {
+  const f = await fixture(t);
+  await f.open();
+  f.state.exists = false;
+  await f.stop(1);
+  const first = await f.row();
+  assert.equal(first.identity, undefined);
+  assert.equal(first.dueAt, "2026-12-28T11:02:00.000Z");
+  f.state.exists = true;
+  await f.stop(2);
+  const again = await f.row();
+  assert.equal(again.id, first.id);
+  assert.equal(again.dueAt, "2026-12-28T12:02:00.000Z", "the repeat reached the real planner");
+  assert.ok(f.checked.some(c => c.at === "planning" && !!c.identity), "the second check supplied a bindable slot");
+  assert.equal(again.identity, undefined);
+  await f.restart();
+  assert.deepEqual(await f.manual(), { result: "unverified", waiting: "auth" });
+  assert.deepEqual(f.sent, []);
+});
+
+function decoded(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (!value || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([name, child]) => [name, ...decoded(child)]);
+}
+
+test("opaque direct slots follow the notice across restart without native probes or raw account data", async t => {
+  for (const mode of ["manual", "auto"]) for (const change of ["none", "folder", "source", "url", "missing"]) {
+    const f = await fixture(t);
+    await f.open();
+    await f.stop();
+    const planned = await f.row();
+    assert.equal(planned.dueAt, "2026-12-28T11:02:00.000Z");
+    assert.match(planned.identity!, /^[a-f0-9]{64}$/);
+    const strings = decoded(JSON.parse(await readFile(f.path, "utf8")));
+    for (const forbidden of [f.root, "oauthToken", "secretStatus", "<present>", "test-A", "test-B"])
+      assert.ok(strings.every(s => !s.includes(forbidden)), "decoded reservation contains private account data");
+    await f.restart();
+    assert.deepEqual(f.sent, []);
+    if (change === "folder") f.state.folder = f.b;
+    if (change === "source") f.state.source = "api_key";
+    if (change === "url") f.state.url = "https://untrusted.example/v1";
+    if (change === "missing") f.state.exists = false;
+    if (mode === "manual") {
+      const result = await f.manual();
+      assert.deepEqual(result, change === "none" ? { result: "sent" } : change === "missing"
+        ? { result: "unverified", waiting: "auth" } : { result: "canceled", reason: "account_changed" });
+    } else {
+      await f.due();
+      if (change === "missing") assert.equal((await f.row()).waiting, "auth");
+      else if (change !== "none") assert.deepEqual(await f.rows(), []);
+    }
+    assert.deepEqual(f.sent, change === "none" ? ["agent"] : []);
+    assert.deepEqual(f.probed, []);
+  }
+});
+
+test("each additional session switch can turn cloud billing on or off over the provider through restart", async t => {
+  for (const name of ["CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"]) {
+    for (const gatewayRoute of [false, true]) {
+      const on = await fixture(t);
+      on.state.url = gatewayRoute ? gateway : "";
+      on.state.env[name] = "0";
+      await on.open({ [name]: "yes" });
+      await on.stop();
+      assert.deepEqual(await on.rows(), [], name + " on excludes the stop");
+      assert.deepEqual(on.probed, []);
+      const off = await fixture(t);
+      off.state.url = gatewayRoute ? gateway : "";
+      off.state.env[name] = "1";
+      await off.open({ [name]: "FaLsE" });
+      await off.stop();
+      assert.ok((await off.row()).identity);
+      await off.restart();
+      assert.deepEqual(await off.manual(), { result: "sent" });
+      assert.deepEqual(off.sent, ["agent"]);
+      assert.deepEqual(off.probed, []);
+    }
+  }
+});
+
+test("changing an instance after the first delivery read is caught before the claim", async t => {
+  const f = await fixture(t);
+  await f.open(); await f.stop(); await f.restart();
+  f.state.afterTail = () => { f.state.folder = f.b; };
+  assert.deepEqual(await f.manual(), { result: "canceled", reason: "account_changed" });
+  assert.deepEqual(f.sent, []);
+});
+
+test("ordinary env folders retain the pre-instance limit and the existing native identity", async t => {
+  for (const cli of ["claude", "codex"] as const) {
+    const f = await fixture(t, cli, "cli_login");
+    f.state.added = false;
+    await f.open();
+    f.state.folder = f.b;
+    await f.stop();
+    const j = await f.row();
+    assert.equal(j.stopSelection, undefined);
+    assert.equal(j.identity, cli === "codex" ? hash("codex", "seat-B", "test-model") :
+      hash("claude", "acct-B", "org-B", "test-model"));
+    assert.ok(f.probed.includes(f.b));
   }
 });

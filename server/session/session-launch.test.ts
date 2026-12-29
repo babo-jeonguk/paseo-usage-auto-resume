@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyLaunch, captureLaunch, captureTokens, PLACEHOLDER, routed, routeFingerprint, StoredLaunchSchema } from "./session-launch";
+import { applyLaunch, captureLaunch, captureTokens, compareSelections, PLACEHOLDER, routed, routeFingerprint, StopSelectionSchema, StoredLaunchSchema } from "./session-launch";
 
 test("persisted launch context contains only paths and presence flags, never keys or tokens", () => {
   const context = captureLaunch({ env: { CODEX_HOME: "/tmp/sub", OPENAI_API_KEY: "private-api-key", ANTHROPIC_AUTH_TOKEN: "private-token", OTHER_SECRET: "private-secret" } });
@@ -72,4 +72,25 @@ test("a session's own Claude base URL is absent, known by its fingerprint, or on
   assert.deepEqual(own({ ANTHROPIC_BASE_URL: "https://a.example/" }), [true, routeFingerprint("https://a.example")]);
   assert.deepEqual(own({ ANTHROPIC_BASE_URL: "https://user:private@a.example" }), own({ ANTHROPIC_BASE_URL: "https://b.example/?key=private" }),
     "nothing is kept of a URL that can never be trusted");
+});
+
+test("old launches decode unchanged and a damaged selection fails closed", () => {
+  const legacy = { env: {}, authEnv: {}, cli: "claude" as const };
+  assert.deepEqual(StoredLaunchSchema.parse(legacy), legacy);
+  assert.deepEqual(StoredLaunchSchema.parse({ ...legacy, selection: "raw-folder" }),
+    { ...legacy, selection: "unread-instance" });
+});
+
+test("an unseen stop is distinct from an unreadable or unclassified opening", () => {
+  assert.equal(StopSelectionSchema.parse(undefined), undefined);
+  assert.equal(StopSelectionSchema.parse("unseen-instance"), "unseen-instance");
+  assert.equal(StopSelectionSchema.parse("unclassified-opening"), "unread-instance");
+  assert.equal(StopSelectionSchema.parse("not evidence"), "unread-instance");
+  const launch = { env: {}, authEnv: {}, selection: "unclassified-opening" };
+  assert.deepEqual(StoredLaunchSchema.parse(JSON.parse(JSON.stringify(launch))), launch);
+  assert.equal(StoredLaunchSchema.parse({ ...launch, selection: "unseen-instance" }).selection, "unread-instance");
+  assert.equal(compareSelections("unseen-instance", "unread-instance"), "unknown");
+  assert.equal(compareSelections("unseen-instance", "a".repeat(64)), "unknown");
+  assert.equal(compareSelections("unclassified-opening", "ordinary"), "same", "legacy route compatibility");
+  assert.equal(compareSelections("unclassified-opening", "a".repeat(64)), "unknown");
 });

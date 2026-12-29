@@ -113,7 +113,7 @@ export function createResumer(options: {
    */
   function rememberSession(
     request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; cwd?: string; labels?: PluginSessionOpenRequest["labels"] | null },
-    paseo?: Pick<Paseo, "configuration">,
+    paseo?: Pick<Paseo, "configuration"> & Partial<Pick<Paseo, "providers">>,
   ): Promise<void> {
     const readConfig = async () => {
       const { cwd } = request;
@@ -128,7 +128,8 @@ export function createResumer(options: {
     const reading = readConfig();
     // A route that cannot be read must be saved as `UNREAD_ROUTE`, not left out: without a route the check of a Codex
     // session finds no contradiction to any trusted gateway.
-    return sessions.opened(request, readOpenedRoute(reading, readSettings, options.readCodexConfig).catch(() => UNREAD_ROUTE), reading.then((read) => read?.cli, () => undefined));
+    return sessions.opened(request, readOpenedRoute(reading, readSettings, options.readCodexConfig).catch(async () =>
+      ({ cli: (await reading.catch(() => undefined))?.cli, route: UNREAD_ROUTE })));
   }
 
   async function resumableSource(paseo: Paseo, provider: string, settings: ProviderSettings): Promise<UsageSource | null | undefined> {

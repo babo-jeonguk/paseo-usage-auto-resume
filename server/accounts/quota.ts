@@ -13,6 +13,8 @@ export interface SubscriptionCheck {
   gateway?: string | null;
   cliChanged?: { to: UsageSource | null };
   noticeSlot?: true;
+  selectionChanged?: true;
+  stopSelection?: string;
 }
 
 export const onGateway = (check: SubscriptionCheck): boolean => check.gateway !== undefined;
