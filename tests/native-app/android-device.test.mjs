@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { androidDevice } from './android-device.mjs';
+import { poll } from './poll.mjs';
 
 const EMULATOR = 'echo $$ > "$SDK/child"\nexec sleep 60';
 const CREATE = 'echo "$4" > "$SDK/avd"';
@@ -32,7 +33,14 @@ async function machine(t, adb) {
   const device = (folder) => androidDevice({ sandbox: { root: join(root, folder), env: { PATH: '/usr/bin:/bin' } }, sdk, systemImage: 'image', port: 5584, host: {},
     clock: { now: () => now, sleep: async (ms) => { now += ms; } } });
   const read = (file) => readFile(join(sdk, file), 'utf8').catch(() => '');
-  return { root, device, asked: async () => (await read('asked')).split('\n').filter(Boolean), child: async () => Number(await read('child')), avd: async () => (await read('avd')).trim() };
+  const child = () => poll(async () => {
+    const record = await readFile(join(sdk, 'child'), 'utf8');
+    if (!record.endsWith('\n')) return false;
+    const pid = Number(record);
+    assert(Number.isSafeInteger(pid) && pid > 0, 'fake emulator wrote an invalid child PID');
+    return pid;
+  }, 'the fake emulator to write its child PID', 5_000, { retry: (error) => error.code === 'ENOENT' });
+  return { root, device, asked: async () => (await read('asked')).split('\n').filter(Boolean), child, avd: async () => (await read('avd')).trim() };
 }
 const running = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const options = { skip: process.platform === 'win32' && 'the runner needs Linux' };
@@ -43,9 +51,13 @@ test('another emulator on the port gets no command, and only the child of this r
   await assert.rejects(phone.boot(), /is another emulator/);
   await assert.rejects(phone.screenshot(join(root, 'failure.png')), /not confirmed/);
   await assert.rejects(phone.shell('am', 'force-stop', 'x'), /not confirmed/);
-  const pid = await child();
-  assert(running(pid));
-  await phone.stop();
+  let pid;
+  try {
+    pid = await child();
+    assert(running(pid));
+  } finally {
+    await phone.stop();
+  }
   assert.equal(running(pid), false);
   assert.deepEqual((await asked()).filter((command) => command !== 'emu avd name' && command !== 'kill-server' && !command.endsWith('kill-server')), []);
 });
