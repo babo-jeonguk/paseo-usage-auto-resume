@@ -290,9 +290,9 @@ For interactive parent sessions, [launch evidence](#stored-records) survives wit
 
 For a session opened before the plugin loaded, account checks use the daemon environment plus provider configuration. Environment values added by other plugins at session open are not available. For Codex and Claude, unrecognized quota shapes and custom launchers with multiple command arguments wait for verification. OpenCode waits when its agent session is not in its database or the database is unreadable. Antigravity instead preserves its notice/retry behavior. Known one-command launchers can use native account/status protocols.
 
-Because the plugin reads session opens, Paseo reopens the session of each open agent before its next prompt whenever the plugin starts, stops or reloads, including on install and update. A continue whose reopen fails is recorded as could not be sent.
+When the plugin starts, stops or reloads, including on install and update, Paseo keeps the sessions of open agents running, because this plugin changes nothing in how they launch. Before an agent's next prompt, Paseo tells the reloaded plugin about the session as a refresh, not as a new opening. A session that Paseo has closed, for example at a daemon restart, reopens for its next prompt with the provider settings of that moment. A continue whose reopen fails is recorded as could not be sent.
 
-This is why the current direct CLI login can verify a stop the plugin recovered without an opening. A known opening that disagrees with the selection, or a failed opening read, is handled by the [account evidence rules](accounts.md#accounts-added-in-paseo), not by this recovery exception.
+The current direct CLI login can verify a stop the plugin recovered without an opening. If the session is still running and the account's login folder was changed since it opened, that login is not the one the session uses. A known opening that disagrees with the selection, or a failed opening read, is handled by the [account evidence rules](accounts.md#accounts-added-in-paseo), not by this recovery exception.
 
 ## Data access and storage
 
