@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import type { PluginButtonContentProps, PluginButtonRegistration, PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
 import { changesSubscription, listScheduledRpc, type ScheduledJob } from "../../shared/rpc";
+import { accessDenied } from "../../shared/access";
 import { clockLabel, shortDay } from "./local-time";
 import { onScheduleChanged } from "./schedule-changes";
 
@@ -25,6 +26,11 @@ export function installConversationControls(client: PluginClientContext, Content
     if (entry.label === label) return;
     entry.button.update({ label });
     entry.label = label;
+  }
+
+  function removeAll() {
+    for (const entry of registrations.values()) entry.button.remove();
+    registrations.clear();
   }
 
   async function refresh(invalidate = false) {
@@ -65,10 +71,12 @@ export function installConversationControls(client: PluginClientContext, Content
         entry.button.remove();
         registrations.delete(id);
       }
-    } catch {
-      // After a failed read the pills must stay, so that the user can open one and retry, but without their last times,
-      // which may be wrong by now.
-      if (!stopped) for (const entry of registrations.values()) updateLabel(entry, "Unavailable");
+    } catch (error) {
+      // A refused read removes the pills; any other failed read keeps them for retry, without their last times.
+      if (!stopped) {
+        if (accessDenied(error)) removeAll();
+        else for (const entry of registrations.values()) updateLabel(entry, "Unavailable");
+      }
     } finally {
       loading = false;
       if (requested && !stopped) { requested = false; void refresh(); }
@@ -112,7 +120,6 @@ export function installConversationControls(client: PluginClientContext, Content
     if (retry) clearTimeout(retry);
     void subscription?.release();
     unsubscribeChanges();
-    for (const entry of registrations.values()) entry.button.remove();
-    registrations.clear();
+    removeAll();
   };
 }

@@ -15,8 +15,9 @@ import {
 } from "../../shared/rpc";
 import { clockLabel, relativeLabel, relativeSpoken } from "./local-time";
 import { historyDateLabel, historyLabel, historySummary } from "./reservation-history";
-import { bulkAction, groupByDay, notePreview, placeLabel, providerLabel, reservationStateLine, summaryLabels } from "./reservation-labels";
+import { bulkAction, groupByDay, isChangeable, notePreview, placeLabel, providerLabel, reservationStateLine, summaryLabels } from "./reservation-labels";
 import { delayChoices } from "./reservation-time";
+import { granted, isDenied, NO_ACCESS, READ_ONLY, readOrDenied, type Denied } from "../common/access";
 import { Toggle } from "../common/toggle";
 import { TimeEditor } from "./time-editor";
 import { editorLocks, openEditor, type EditEvent, type EditSession } from "./edit-session";
@@ -207,6 +208,7 @@ function JobRow(props: {
   onOpen?: (agentId: string) => void;
 }) {
   const { job, now, styles, theme, onOpen, session, dispatch } = props;
+  const changeable = isChangeable(job);
   const editing = session?.reservation === job.id ? session.kind : null;
   const on = job.enabled;
   const busy = job.sending;
@@ -251,15 +253,19 @@ function JobRow(props: {
         <View style={styles.jobBody}>
           {editing === "time" ? null : (
             <View style={styles.timeLine}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Change time for ${title}, now ${clockLabel(job.dueAt)}`}
-                disabled={timeLocked}
-                hitSlop={8}
-                onPress={() => dispatch(openEditor("time", job))}
-              >
-                <Text style={[styles.time, { color: tone }, timeLocked ? null : styles.timeEditable]}>{clockLabel(job.dueAt)}</Text>
-              </Pressable>
+              {changeable ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Change time for ${title}, now ${clockLabel(job.dueAt)}`}
+                  disabled={timeLocked}
+                  hitSlop={8}
+                  onPress={() => dispatch(openEditor("time", job))}
+                >
+                  <Text style={[styles.time, { color: tone }, timeLocked ? null : styles.timeEditable]}>{clockLabel(job.dueAt)}</Text>
+                </Pressable>
+              ) : (
+                <Text style={[styles.time, { color: tone }]}>{clockLabel(job.dueAt)}</Text>
+              )}
               <SpokenText style={[styles.relative, styles.status]} spoken={reservationStateLine("list", job, relativeSpoken(job.dueAt, now))}>
                 {status}
               </SpokenText>
@@ -269,7 +275,7 @@ function JobRow(props: {
             <Text style={[styles.title, styles.titleText, { color: tone }]} numberOfLines={1}>
               {title}
             </Text>
-            {props.compact && editing === null ? noteButton : null}
+            {changeable && props.compact && editing === null ? noteButton : null}
           </View>
           {job.note && editing !== "note" ? (
             <Text style={styles.note} numberOfLines={1}>
@@ -296,18 +302,20 @@ function JobRow(props: {
         </View>
         {editing ? null : (
           <View style={styles.rowActions}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`${bump.spoken} for ${title}`}
-              accessibilityHint={bump.problem ?? undefined}
-              disabled={bumpUnavailable}
-              hitSlop={6}
-              onPress={() => props.onReschedule(job, bump.dueAt)}
-              style={({ pressed }) => [styles.pill, bumpUnavailable ? styles.disabled : null, pressed ? styles.pressed : null]}
-            >
-              <Text style={styles.pillText}>{bump.label}</Text>
-            </Pressable>
-            {props.compact ? null : noteButton}
+            {changeable ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${bump.spoken} for ${title}`}
+                accessibilityHint={bump.problem ?? undefined}
+                disabled={bumpUnavailable}
+                hitSlop={6}
+                onPress={() => props.onReschedule(job, bump.dueAt)}
+                style={({ pressed }) => [styles.pill, bumpUnavailable ? styles.disabled : null, pressed ? styles.pressed : null]}
+              >
+                <Text style={styles.pillText}>{bump.label}</Text>
+              </Pressable>
+            ) : null}
+            {changeable && !props.compact ? noteButton : null}
             {onOpen ? (
               <Pressable
                 accessibilityRole="button"
@@ -320,13 +328,15 @@ function JobRow(props: {
                 <Icon name="SquareArrowOutUpRight" size={18} color={theme.colors.foregroundMuted} />
               </Pressable>
             ) : null}
-            <Toggle
-              value={on}
-              disabled={busy}
-              onValueChange={(value) => props.onToggle(job, value)}
-              theme={theme}
-              accessibilityLabel={`Continue ${title} automatically at ${clockLabel(job.dueAt)}, ${resetSpoken}`}
-            />
+            {changeable ? (
+              <Toggle
+                value={on}
+                disabled={busy}
+                onValueChange={(value) => props.onToggle(job, value)}
+                theme={theme}
+                accessibilityLabel={`Continue ${title} automatically at ${clockLabel(job.dueAt)}, ${resetSpoken}`}
+              />
+            ) : null}
           </View>
         )}
       </View>
@@ -340,14 +350,14 @@ function JobRow(props: {
 }
 
 function HistorySection(props: {
-  query: UseQueryResult<HistoryRow[]>;
+  query: UseQueryResult<HistoryRow[] | Denied>;
   theme: Theme;
   styles: Styles;
   onOpen?: (agentId: string) => void;
 }) {
   const { query, theme, styles, onOpen } = props;
   const [open, setOpen] = useState(false);
-  if (query.isPending) return null;
+  if (query.isPending || isDenied(query.data)) return null;
   if (query.isError) {
     return (
       <View style={styles.section}>
@@ -364,7 +374,7 @@ function HistorySection(props: {
       </View>
     );
   }
-  const entries = query.data;
+  const entries = granted(query.data) ?? [];
   if (entries.length === 0) return null;
   const summary = historySummary(entries);
   return (
@@ -455,13 +465,13 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
 
   const query = useQuery({
     queryKey,
-    queryFn: async () => (await listScheduled({})).jobs,
+    queryFn: () => readOrDenied(async () => (await listScheduled({})).jobs),
     refetchInterval: 120_000,
   });
   const [session, dispatch] = useEditSession(query.data);
   const history = useQuery({
     queryKey: historyKey,
-    queryFn: async () => (await listHistory({})).entries,
+    queryFn: () => readOrDenied(async () => (await listHistory({})).entries),
     refetchInterval: 120_000,
   });
   useScheduleChanges(queryClient, host.id, "list");
@@ -484,15 +494,25 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
   const toggleAll = useMutation(edits.bulk);
 
   const openAgent = navigation ? (agentId: string) => navigation.openAgent({ agentId }) : undefined;
-  const jobs = query.data ?? [];
+  const jobs = granted(query.data) ?? [];
+  const changeableJobs = jobs.filter(isChangeable);
   const summary = summaryLabels(jobs);
-  const bulk = bulkAction(jobs);
+  const bulk = bulkAction(changeableJobs);
 
   let content;
   if (query.isPending) {
     content = (
       <View style={styles.centered}>
         <ActivityIndicator color={theme.colors.foregroundMuted} />
+      </View>
+    );
+  } else if (isDenied(query.data)) {
+    content = (
+      <View style={styles.centered}>
+        <Text style={styles.emptyTitle}>{NO_ACCESS}</Text>
+        <Pressable accessibilityRole="button" onPress={() => void query.refetch()} style={styles.retry}>
+          <Text style={styles.retryText}>Try again</Text>
+        </Pressable>
       </View>
     );
   } else if (!query.data) {
@@ -525,17 +545,20 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
               {summary.title}
             </Text>
             {summary.detail ? <Text style={styles.summaryDetail}>{summary.detail}</Text> : null}
+            {changeableJobs.length === 0 ? <Text style={styles.summaryDetail}>{READ_ONLY}</Text> : null}
           </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={bulk.label}
-            hitSlop={4}
-            onPress={() => toggleAll.mutate({ enabled: bulk.enabled, jobs: jobs.filter((job) => !job.sending) })}
-            style={({ pressed }) => [styles.button, pressed ? styles.pressed : null]}
-          >
-            <Icon name={bulk.enabled ? "Power" : "PowerOff"} size={14} color={theme.colors.foreground} />
-            <Text style={styles.buttonText}>{layout.compact ? bulk.shortLabel : bulk.label}</Text>
-          </Pressable>
+          {changeableJobs.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={bulk.label}
+              hitSlop={4}
+              onPress={() => toggleAll.mutate({ enabled: bulk.enabled, jobs: changeableJobs.filter((job) => !job.sending) })}
+              style={({ pressed }) => [styles.button, pressed ? styles.pressed : null]}
+            >
+              <Icon name={bulk.enabled ? "Power" : "PowerOff"} size={14} color={theme.colors.foreground} />
+              <Text style={styles.buttonText}>{layout.compact ? bulk.shortLabel : bulk.label}</Text>
+            </Pressable>
+          ) : null}
           {layout.compact ? null : (
             <Pressable
               accessibilityRole="button"
@@ -589,7 +612,7 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
         />
       }
     >
-      {query.isError && query.data ? (
+      {query.isError && granted(query.data) ? (
         <View style={styles.stale}>
           <Icon name="TriangleAlert" size={16} color={theme.colors.statusDanger} />
           <Text accessibilityRole="alert" style={styles.staleText}>Couldn’t refresh schedules. This list may be out of date.</Text>
@@ -602,7 +625,7 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
         </View>
       ) : null}
       {content}
-      {!query.data ? null : (
+      {granted(query.data) === undefined ? null : (
         <HistorySection query={history} theme={theme} styles={styles} onOpen={openAgent} />
       )}
     </ScrollView>

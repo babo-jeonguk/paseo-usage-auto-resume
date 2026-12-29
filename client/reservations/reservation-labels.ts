@@ -18,6 +18,10 @@ export function providerLabel(row: { provider: string; providerLabel?: string })
 
 export const byDueAt = (jobs: ScheduledJob[]) => [...jobs].sort((left, right) => left.dueAt.localeCompare(right.dueAt));
 
+export function isChangeable(job: ScheduledJob): boolean {
+  return job.editable !== false;
+}
+
 interface DayGroup {
   label: string;
   jobs: ScheduledJob[];

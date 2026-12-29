@@ -5,6 +5,7 @@ import { Text, View } from "react-native";
 import { listProvidersRpc, listScheduledRpc } from "../../shared/rpc";
 import { isProviderOn, providerSettings, ProviderSettingsSchema, USAGE_SOURCES } from "../../shared/settings";
 import { useGatewayPanels } from "./gateway-panels";
+import { granted, isDenied, NO_ACCESS, readOrDenied } from "../common/access";
 import { jobsQueryKey } from "../common/query-keys";
 import { ResumeSettings } from "./resume-settings";
 import { SaveFailureNote } from "./save-failure-note";
@@ -22,7 +23,7 @@ function useProviders(hostId: string) {
   const listProviders = useRpc(listProvidersRpc);
   return useQuery({
     queryKey: ["usage-auto-resume", "providers", hostId],
-    queryFn: async () => (await listProviders({})).providers,
+    queryFn: () => readOrDenied(async () => (await listProviders({})).providers),
   });
 }
 
@@ -35,12 +36,15 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
   const listScheduled = useRpc(listScheduledRpc);
   const jobs = useQuery({
     queryKey: jobsQueryKey(host.id),
-    queryFn: async () => (await listScheduled({})).jobs,
+    queryFn: () => readOrDenied(async () => (await listScheduled({})).jobs),
   });
   const pending = new Map<string, number>();
-  for (const job of jobs.data ?? []) if (!job.sending) pending.set(job.provider, (pending.get(job.provider) ?? 0) + 1);
+  for (const job of granted(jobs.data) ?? []) {
+    if (!job.sending) pending.set(job.provider, (pending.get(job.provider) ?? 0) + 1);
+  }
 
-  if (!providers.data) {
+  const providerRows = granted(providers.data);
+  if (!providerRows) {
     return providers.error ? (
       <SettingsSection title="Providers">
         <SettingsCard>
@@ -56,7 +60,7 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
       <Text style={unsizedText(theme)}>Loading providers…</Text>
     );
   }
-  if (providers.data.length === 0) {
+  if (providerRows.length === 0) {
     return <Text style={{ ...unsizedText(theme), color: theme.colors.foregroundMuted }}>Paseo has no Claude, Codex, Antigravity, or OpenCode provider.</Text>;
   }
 
@@ -81,7 +85,7 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
         <SaveFailureNote note={edits.background.note} theme={theme} />
       </SettingsSection>
       {USAGE_SOURCES.map((cli) => {
-        const rows = sortProviders(providers.data.filter((provider) => provider.cli === cli)).map((provider) => ({ provider, control: edits.provider(provider) }));
+        const rows = sortProviders(providerRows.filter((provider) => provider.cli === cli)).map((provider) => ({ provider, control: edits.provider(provider) }));
         if (rows.length === 0) return null;
         return (
           <SettingsSection key={cli} title={CLI_NAMES[cli]}>
@@ -115,44 +119,59 @@ export function ProviderSettingsScreen({ theme, host }: PluginSurfaceProps) {
   const edits = useProviderEdits(settings);
   const providers = useProviders(host.id);
   const ready = settings.status === "ready" && edits.status === "ready" ? { settings, edits } : null;
-  const gateways = useGatewayPanels(host.id, providers.data ?? [], ready, theme);
+  const providerRows = granted(providers.data) ?? [];
+  const gateways = useGatewayPanels(host.id, providerRows, ready, theme);
   return (
     <ScrollView
       keyboardShouldPersistTaps="handled"
       contentContainerStyle={{ padding: 24, gap: 16, maxWidth: 600, width: "100%", alignSelf: "center" }}
     >
-      {settings.status === "ready" ? (
-        ready ? (
-          <View style={{ gap: 16 }}>
-            <ProviderSwitches {...ready} providers={providers} gateways={gateways} host={host} theme={theme} />
-          </View>
-        ) : null
-      ) : settings.status === "loading" ? (
-        <Text style={unsizedText(theme)}>Loading provider settings…</Text>
-      ) : (
-        <SettingsSection title="Provider settings">
+      {isDenied(providers.data) ? (
+        <SettingsSection title="Settings">
           <SettingsCard>
             <SettingsAction
-              label="Provider settings could not be read"
-              hint={settings.error}
+              label={NO_ACCESS}
               actionLabel="Retry"
-              onPress={() => void edits.retryRead()}
+              onPress={() => void providers.refetch()}
             />
-            {edits.status === "invalid" ? (
-              <SettingsAction
-                label="Reset provider settings"
-                hint="Turns every Claude, Codex, Antigravity, and OpenCode provider back on and removes trusted gateways."
-                actionLabel="Reset"
-                disabled={settings.saving}
-                onPress={() => void edits.documentReset.save()}
-              />
-            ) : null}
           </SettingsCard>
-          <SaveFailureNote note={edits.documentReset.note} theme={theme} />
         </SettingsSection>
+      ) : (
+        <>
+          {settings.status === "ready" ? (
+            ready ? (
+              <View style={{ gap: 16 }}>
+                <ProviderSwitches {...ready} providers={providers} gateways={gateways} host={host} theme={theme} />
+              </View>
+            ) : null
+          ) : settings.status === "loading" ? (
+            <Text style={unsizedText(theme)}>Loading provider settings…</Text>
+          ) : (
+            <SettingsSection title="Provider settings">
+              <SettingsCard>
+                <SettingsAction
+                  label="Provider settings could not be read"
+                  hint={settings.error}
+                  actionLabel="Retry"
+                  onPress={() => void edits.retryRead()}
+                />
+                {edits.status === "invalid" ? (
+                  <SettingsAction
+                    label="Reset provider settings"
+                    hint="Turns every Claude, Codex, Antigravity, and OpenCode provider back on and removes trusted gateways."
+                    actionLabel="Reset"
+                    disabled={settings.saving}
+                    onPress={() => void edits.documentReset.save()}
+                  />
+                ) : null}
+              </SettingsCard>
+              <SaveFailureNote note={edits.documentReset.note} theme={theme} />
+            </SettingsSection>
+          )}
+          <ResumeSettings theme={theme} />
+          {gateways.advanced}
+        </>
       )}
-      <ResumeSettings theme={theme} />
-      {gateways.advanced}
     </ScrollView>
   );
 }
