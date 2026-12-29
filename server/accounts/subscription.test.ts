@@ -1155,7 +1155,7 @@ test("older gateway and typed-slot bindings use their historical identity inputs
   assert.deepEqual(await read({ ...ordinary, mode: "identity", gatewayContext: deliver(gatewayIdentity) }),
     { ...existing, status: "unknown" });
 
-  // A native typed slot and its gateway wrapper are not released yet. Pin both digest inputs from now on.
+  // Derive the saved slot and its gateway wrapper without asking the reader for either identity.
   for (const url of ["", GATEWAY]) {
     const settings = { credentialSource: "oauth_token", configDir: { mode: "custom", path: dir }, baseUrl: url };
     const p = instancePaseo("claude", settings);
@@ -1181,11 +1181,12 @@ test("older gateway and typed-slot bindings use their historical identity inputs
     const identity = await read({ ...old, mode: "identity", gatewayContext: deliver(expected) });
     assert.deepEqual([identity.identity, identity.auth, identity.status], [expected, "subscription", "unknown"]);
 
-    // The endpoint-only hash is not the typed slot and cannot prove it.
-    // Returning the actual different identity lets delivery cancel, not authorize the old row.
+    // Delivery needs the actual differing binding to cancel; an empty unknown result would only wait.
     const endpoint = await read({ ...old, gatewayContext: deliver(gatewayIdentity) });
-    assert.notEqual(endpoint.identity, gatewayIdentity);
+    assert.equal(endpoint.auth, "subscription");
     assert.equal(endpoint.status, "unknown");
+    assert.equal(endpoint.identity, expected);
+    assert.equal(endpoint.gateway, url ? expected : undefined);
   }
 
   // Using a typed API key behind a trusted route does not make an older endpoint-only hash account evidence.

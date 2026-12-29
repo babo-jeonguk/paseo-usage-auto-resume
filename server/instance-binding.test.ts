@@ -15,7 +15,7 @@ import { DEFAULT_PROVIDER_SETTINGS } from "../shared/settings";
 const start = new Date("2026-12-28T10:00:00Z");
 const gateway = "https://gateway.example/v1";
 const hour = 3_600_000;
-const hash = (...parts: string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+const hash = (...parts: (string | null)[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 
 async function fixture(t: TestContext, cli: "claude" | "codex" = "claude", source = "oauth_token") {
   const root = await mkdtemp(join(tmpdir(), "uar-opening-"));
@@ -35,7 +35,7 @@ async function fixture(t: TestContext, cli: "claude" | "codex" = "claude", sourc
   };
   const probed: string[] = [], sent: string[] = [], checked: Array<{
     at: string; mode: "identity" | "usage"; identity?: string; recheckSelection?: string;
-    comparedSelection?: string; auth: string;
+    comparedSelection?: string; auth: string; stopSelection?: string; launchUser?: string;
   }> = [];
   const agent = { id: "agent", provider: "work", cwd: root, status: "idle", model: "test-model",
     title: "Fixture", updatedAt: start.toISOString(), lastUserMessageAt: new Date(+start - 60_000).toISOString(),
@@ -99,7 +99,7 @@ async function fixture(t: TestContext, cli: "claude" | "codex" = "claude", sourc
       at: req.gatewayContext.for, mode: req.mode ?? "usage", identity: result.identity,
       recheckSelection: result.recheckSelection,
       comparedSelection: req.gatewayContext.for === "delivery" ? req.gatewayContext.checkedSelection : undefined,
-      auth: result.auth,
+      auth: result.auth, stopSelection: result.stopSelection, launchUser: req.session?.launch?.env.USER,
     });
     if (req.gatewayContext?.for === "delivery" && req.mode === "identity") {
       const action = state.afterFinal;
@@ -624,14 +624,18 @@ test("ordinary env folders retain the pre-instance limit and the existing native
   }
 });
 
-async function legacyRow(f: Awaited<ReturnType<typeof fixture>>, cli: "claude" | "codex", identity?: string) {
+async function legacyRow(
+  f: Awaited<ReturnType<typeof fixture>>, cli: "claude" | "codex", identity?: string,
+  savedGateway?: { urlHash: string; route: string },
+) {
   await createJobStore(f.path).update("agent", () => ({
     id: "pre-selection-reservation", agentId: "agent", provider: "work", cli, model: "test-model",
     state: "pending", enabled: true, attempts: 0, retries: 0,
     baseline: new Date(+start - 60_000).toISOString(), stoppedAt: start.toISOString(),
     resetAt: "2026-12-28T11:00:00.000Z", dueAt: "2026-12-28T11:02:00.000Z",
     ...(identity ? { identity } : {}),
-    launch: { env: {}, authEnv: {}, cli },
+    ...(savedGateway ? { gatewayUrl: savedGateway.urlHash } : {}),
+    launch: { env: {}, authEnv: {}, cli, ...(savedGateway ? { route: savedGateway.route } : {}) },
   }));
 }
 
@@ -844,4 +848,123 @@ test("a final auth failure cannot postpone an edited or disabled reservation", a
       if (edit === "move") assert.equal(after.userChosenTime, true);
       assert.deepEqual(f.sent, []);
     }
+});
+
+test("a repeated live stop cannot attach its folder to a saved endpoint-only gateway identity", async t => {
+  for (const cli of ["claude", "codex"] as const)
+    for (const mode of ["manual", "auto"] as const)
+      for (const reload of [false, true]) {
+        const f = await fixture(t, cli, cli === "claude" ? "api_key" : "cli_login");
+        if (cli === "claude") f.state.url = gateway;
+        else f.state.codexGateway = true;
+        const urlHash = hash("usage-auto-resume/token", "ANTHROPIC_BASE_URL", gateway);
+        const oldRoute = cli === "claude" ? urlHash :
+          urlHash + ":" + hash("usage-auto-resume/token", "CODEX_PROVIDER", "pool");
+        const endpoint = hash("trusted-gateway", cli, gateway, "test-model", cli === "claude" ? null : "pool");
+        await legacyRow(f, cli, endpoint, { urlHash, route: oldRoute });
+        const old = await f.row();
+        assert.equal(old.launch?.selection, undefined);
+        assert.equal(old.stopSelection, undefined);
+        await f.restart();
+        await f.open();
+        const a = (await f.row()).launch?.selection;
+        assert.match(a ?? "", /^[a-f0-9]{64}$/);
+        assert.deepEqual(await f.manual(), { result: "unverified", waiting: "auth" });
+
+        f.state.folder = f.b;
+        await f.open();
+        const reopened = await f.row();
+        const b = reopened.launch?.selection;
+        assert.match(b ?? "", /^[a-f0-9]{64}$/);
+        assert.notEqual(b, a);
+        assert.equal(reopened.launch?.route, oldRoute);
+        assert.equal(reopened.id, old.id);
+        assert.equal(reopened.stopSelection, undefined);
+        const mark = f.checked.length;
+        await f.stop(2);
+        assert.ok(f.checked.slice(mark).some(c => c.at === "planning" && c.mode === "identity" &&
+          c.identity === endpoint && c.stopSelection === b), "the observed repeat independently identified B's gateway");
+        const repeat = await f.row();
+        assert.equal(repeat.id, old.id);
+        assert.equal(repeat.dueAt, "2026-12-28T12:02:00.000Z");
+        assert.equal(repeat.identity, endpoint);
+        assert.equal(repeat.launch?.selection, b);
+        assert.equal(repeat.gatewayUrl, urlHash);
+        if (reload) await f.restart();
+
+        const from = f.checked.length;
+        if (mode === "manual") assert.deepEqual(await f.manual(), { result: "unverified", waiting: "auth" });
+        else await f.due();
+        assert.ok(f.checked.slice(from).some(c => c.at === "delivery"), "the due row was actually tried");
+        assert.deepEqual(f.sent, []);
+        const held = await f.row();
+        assert.equal(held.id, old.id);
+        assert.equal(held.state, "pending");
+        assert.equal(held.identity, endpoint);
+        assert.equal(held.gatewayUrl, urlHash);
+        assert.equal(repeat.stopSelection, undefined);
+        assert.equal(held.stopSelection, undefined);
+        if (mode === "manual") assert.deepEqual(held, repeat);
+        else {
+          assert.equal(held.waiting, "auth");
+          assert.equal(held.dueAt, new Date(+f.state.clock + 15 * 60_000).toISOString());
+        }
+      }
+});
+
+test("a repeated stop keeps the historical native proof and can establish a previously missing native binding", async t => {
+  for (const cli of ["claude", "codex"] as const)
+    for (const mode of ["manual", "auto"] as const)
+      for (const bound of [true, false]) {
+        const f = await fixture(t, cli, "cli_login");
+        const id = nativeIdentity(cli, "A");
+        await legacyRow(f, cli, bound ? id : undefined);
+        await f.restart();
+        await f.open();
+        const before = await f.row();
+        assert.equal(before.stopSelection, undefined);
+        await f.stop(2);
+        const repeat = await f.row();
+        assert.equal(repeat.id, before.id);
+        assert.equal(repeat.dueAt, "2026-12-28T12:02:00.000Z");
+        assert.equal(repeat.identity, id);
+        assert.match(repeat.launch?.selection ?? "", /^[a-f0-9]{64}$/);
+        assert.equal(repeat.stopSelection, bound ? undefined : repeat.launch?.selection);
+        await f.restart();
+        if (mode === "manual") assert.deepEqual(await f.manual(), { result: "sent" });
+        else await f.due();
+        assert.deepEqual(f.sent, ["agent"]);
+        assert.equal((await f.row()).id, before.id);
+        assert.equal((await f.row()).state, "sent");
+      }
+});
+
+test("a failed last native read delays a pinless added login without saving the first read's identity or launch", async t => {
+  for (const cli of ["claude", "codex"] as const) {
+    const f = await fixture(t, cli, "cli_login");
+    await legacyRow(f, cli);
+    await f.restart();
+    const currentUser = "first-read-only";
+    await f.open({ USER: currentUser });
+    const before = await f.row();
+    assert.equal(before.identity, undefined);
+    assert.equal(before.stopSelection, undefined);
+    assert.equal(before.launch?.env.USER, undefined);
+    f.state.afterTail = () => { f.state.failNative = true; };
+    const mark = f.checked.length;
+    await f.due();
+    const reads = f.checked.slice(mark).filter(c => c.at === "delivery");
+    assert.deepEqual(reads.map(c => c.mode), ["usage", "identity"]);
+    assert.equal(reads[0]!.identity, nativeIdentity(cli, "A"));
+    assert.equal(reads[0]!.launchUser, currentUser);
+    assert.match(reads[0]!.recheckSelection ?? "", /^[a-f0-9]{64}$/);
+    assert.equal(reads[1]!.comparedSelection, reads[0]!.recheckSelection);
+    assert.equal(reads[1]!.identity, undefined);
+    assert.equal(reads[1]!.auth, "unknown");
+    assert.deepEqual(f.sent, []);
+    const after = await f.row();
+    assert.deepEqual(after, {
+      ...before, waiting: "auth", dueAt: new Date(+f.state.clock + 15 * 60_000).toISOString(),
+    });
+  }
 });

@@ -358,6 +358,25 @@ test("a trusted gateway's route is checked again just before the claim", async (
   }
 });
 
+test("an unavailable final identity postpones a staged overload without spending its limit retries", async t => {
+  const row = job({
+    identity: "route-a", kind: "overload", overloadStep: 2, attempts: 4, retries: 2,
+    userChosenTime: true, note: "keep",
+  });
+  let calls = 0;
+  const w = await world(t, row, {
+    provider: provider({ trustedGateways }),
+    usage: () => ++calls === 1 ? gateway("route-a") : { auth: "unknown", status: "unknown" },
+  });
+  assert.deepEqual(await w.attempt("auto"), { result: "postponed" });
+  assert.deepEqual(w.asked.map(c => c.mode), [undefined, "identity"]);
+  assert.deepEqual(w.sent, []);
+  assert.deepEqual(await w.results(), []);
+  assert.deepEqual(plain(await w.row()), plain({
+    ...row, userChosenTime: undefined, waiting: "auth", dueAt: "2026-10-06T03:15:00.000Z",
+  }));
+});
+
 test("a gateway route its stop never verified is held, and never learned from a later check", async (t) => {
   for (const usage of [
     gateway("route-b"), gateway("route-b", { status: "limited", windows: [{ id: "w", usedPct: 100, resetAt: LATER }] }), unproven("route-b"),
