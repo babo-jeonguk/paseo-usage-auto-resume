@@ -37,7 +37,7 @@ test("a listener that throws does not stop the others", (t) => {
   assert.match(String(errors.mock.calls[0]!.arguments[0]), /change listener failed/);
 });
 
-test("a subscription is told to read as it opens, and then of every change", async () => {
+test("a subscription is told to read as it opens, and then of every change", { timeout: 5000 }, async () => {
   // Paseo's app opens a subscription again on a new connection without telling the plugin's client, so a change made
   // while disconnected would stay hidden until the next one.
   const feed = createChangeFeed();
@@ -51,11 +51,12 @@ test("a subscription is told to read as it opens, and then of every change", asy
   assert.deepEqual(one.seen, [0, 1, 2]);
 });
 
-test("a subscription stays open until it is aborted or the plugin stops", async () => {
+test("a subscription stays open until it is aborted or the plugin stops", { timeout: 5000 }, async () => {
   // Paseo closes the caller's connection once the handler returns.
   const feed = createChangeFeed();
   const subscriptions = createChangeSubscriptions(feed);
   const one = subscriber(subscriptions), two = subscriber(subscriptions);
+  await Promise.all([one.pushed(1), two.pushed(1)]);
   assert.equal(await one.state(), "open");
   one.release();
   assert.deepEqual([await one.closed, await two.state()], ["quietly", "open"]);
@@ -70,25 +71,28 @@ test("a subscription stays open until it is aborted or the plugin stops", async 
   assert.deepEqual(two.seen, [0, 1]);
 });
 
-test("an account is told nothing of a change it may not read, not even that there was one", async () => {
+test("an account is told nothing of a change it may not read, not even that there was one", { timeout: 5000 }, async () => {
   const feed = createChangeFeed();
   const asked: string[] = [];
   const one = subscriber(createChangeSubscriptions(feed), reaching(async (agentId) => {
     asked.push(agentId);
     if (agentId === "hidden") throw new AccountDenied();
   }));
+  await one.pushed(1);
+  assert.deepEqual(one.seen, [0]);
   for (const [agentId, seen] of [["hidden", [0]], ["open", [0, 1]], ["hidden", [0, 1]], ["open", [0, 1, 2]]] as const) {
     feed.notify(agentId);
     await one.pushed(seen.length);
     await drained();
-    assert.deepEqual([asked.at(-1), one.seen], [agentId, seen]);
+    assert.deepEqual([asked.splice(0), one.seen], [[agentId], seen]);
   }
   assert.equal(await one.state(), "open");
 });
 
-test("a change whose access could not be checked ends the subscription, so the screen reads again", async () => {
+test("a change whose access could not be checked ends the subscription, so the screen reads again", { timeout: 5000 }, async () => {
   const feed = createChangeFeed();
   const one = subscriber(createChangeSubscriptions(feed), reaching(async () => { throw new Error("busy"); }));
+  await one.pushed(1);
   feed.notify("a1");
   assert.equal(await one.closed, "Error: busy");
   feed.notify("a2");
@@ -96,14 +100,18 @@ test("a change whose access could not be checked ends the subscription, so the s
   assert.deepEqual(one.seen, [0]);
 });
 
-test("a check still running when the subscription ends pushes nothing", async () => {
+test("a check still running when the subscription ends pushes nothing", { timeout: 5000 }, async () => {
   const feed = createChangeFeed();
-  let allow!: () => void;
-  const one = subscriber(createChangeSubscriptions(feed), reaching(() => new Promise((resolve) => { allow = resolve; })));
+  let began!: () => void, allow!: () => void;
+  const checking = new Promise<void>((resolve) => { began = resolve; }), allowed = new Promise<void>((resolve) => { allow = resolve; });
+  const one = subscriber(createChangeSubscriptions(feed), reaching(() => { began(); return allowed; }));
+  await one.pushed(1);
   feed.notify("a1");
-  await drained();
+  await checking;
   one.release();
   allow();
   assert.equal(await one.closed, "quietly");
+  // The subscription can close before the released check goes on.
+  await drained();
   assert.deepEqual(one.seen, [0]);
 });

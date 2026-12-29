@@ -111,24 +111,31 @@ test("one answer about the account decides a change, not two that never held tog
   await denied(account.confirm("a1", "write"));
 });
 
-test("a confirmation counts for one second from the last answer it needed", async () => {
-  for (const order of [["agent", "access"], ["access", "agent"]] as const) {
-    const answer: Record<string, () => void> = {};
-    const gate = (name: string) => new Promise<void>((resolve) => { answer[name] = resolve; });
-    const waits = { agent: gate("agent"), access: gate("access") };
-    const { account, asked, clock } = caller(WRITER, {
-      agent: async (id) => { await waits.agent; return found(id); },
-      access: async () => { await waits.access; return { currentAccount: { permissions: WRITER } }; },
+test("a confirmation counts for one second from the last answer it needed", { timeout: 5000 }, async () => {
+  for (const [first, last] of [["agent", "access"], ["access", "agent"]] as const) {
+    const gate = () => {
+      let open!: () => void;
+      const opened = new Promise<void>((resolve) => { open = resolve; });
+      return { opened, open };
+    };
+    const asked = { agent: gate(), access: gate() }, answer = { agent: gate(), access: gate() };
+    const { account, clock } = caller(WRITER, {
+      agent: async (id) => { asked.agent.open(); await answer.agent.opened; return found(id); },
+      access: async () => { asked.access.open(); await answer.access.opened; return { currentAccount: { permissions: WRITER } }; },
     });
     const confirmed = account.confirm("a1", "write");
+    // Neither question may wait for the other's answer.
+    await Promise.all([asked.agent.opened, asked.access.opened]);
+    clock.at = 400;
+    answer[first].open();
     await drained();
-    assert.deepEqual([...asked].sort(), ["access", "agent a1"], "neither question waits for the other");
-    for (const [index, name] of order.entries()) { clock.at = 400 * (index + 1); answer[name]!(); await drained(); }
+    clock.at = 800;
+    answer[last].open();
     const counts = await confirmed;
     clock.at = 1_800;
-    assert.equal(counts(), true, order.join());
+    assert.equal(counts(), true, `${last} last`);
     clock.at = 1_801;
-    assert.equal(counts(), false, order.join());
+    assert.equal(counts(), false, `${last} last`);
   }
 });
 
@@ -154,20 +161,26 @@ test("only conversations the account may read are returned", async () => {
 });
 
 test("an answer too old by the time the last one arrives is asked for again", { timeout: 5000 }, async () => {
-  let hidden = false, quickShown!: () => void;
-  const quick = new Promise<void>((resolve) => { quickShown = resolve; });
+  let early: unknown, answered!: () => void, arrive!: () => void, hidden = false, askedAgain = false;
+  const earlyAnswered = new Promise<void>((resolve) => { answered = resolve; }), lateArrives = new Promise<void>((resolve) => { arrive = resolve; });
   const { account, clock } = caller(READER, {
+    // Whichever conversation is asked for first answers at once, the other one late.
     agent: async (id) => {
-      if (id === "slow") {
-        await quick;
-        clock.at += 1_001;
-        hidden = true;
-      } else if (hidden) throw refusal();
+      early ??= id;
+      if (id !== early) await lateArrives;
+      else if (hidden) { askedAgain = true; throw refusal(); }
+      else answered();
       return found(id);
     },
   });
-  const rows = await account.readable(["quick", "slow"], async ({ agent }) => { if (agent!.id === "quick") quickShown(); return "row"; });
-  assert.deepEqual([...rows], [["slow", "row"]]);
+  const reading = account.readable(["a", "b"], async () => "row");
+  await earlyAnswered;
+  await drained();
+  clock.at = 1_001;
+  hidden = true;
+  arrive();
+  assert.deepEqual([...await reading], [[early === "a" ? "b" : "a", "row"]]);
+  assert.equal(askedAgain, true);
 });
 
 test("access that ends while the details of a conversation are read is respected, and slow details are read once", async () => {
