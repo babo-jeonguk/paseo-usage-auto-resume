@@ -465,8 +465,8 @@ try {
     if (due) await editJob(a.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
     const fresh = newContinues(provider), rec0 = recoveryPrompts(provider);
     await resources.start();
-    // A connected app polls the plugin's list RPC, which hands the restarted plugin the Paseo API its tick needs; keep
-    // polling while recovery and the tick settle.
+    // On older hosts a list poll supplies the connection the restarted plugin's tick needs; keep polling while recovery
+    // and the tick settle.
     for (const until = Date.now() + 150000; Date.now() < until;) {
       await rpc('auto-resume.list').catch(() => {});
       await sleep(3000);

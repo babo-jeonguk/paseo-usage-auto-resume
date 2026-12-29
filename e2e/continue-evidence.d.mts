@@ -13,8 +13,8 @@ interface NewContinues {
   settledNone(): Promise<void>;
   one(options?: {
     /**
-     * Set this after a daemon restart: the plugin then has no Paseo API to send with until a hook or a request brings
-     * one, so `handOver` must be called while waiting.
+     * Set this after a daemon restart: on a host that gives the plugin no connection of its own, it cannot send until a
+     * hook or a request brings one, so `handOver` must be called while waiting.
      */
     afterRestart?: boolean;
   }): Promise<ModelRequest>;

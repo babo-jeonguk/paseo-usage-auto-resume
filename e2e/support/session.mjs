@@ -65,6 +65,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
     return saved.values;
   };
 
+  // After a restart this list poll connects older hosts; on hosts with a plugin connection it is ordinary app traffic.
   const newContinues = continueEvidence({ requests: allRequests, apis: API, defaultMark, waitFor, sleep, handOver: () => rpc('auto-resume.list') });
   const pluginInfo = async () => { const j = JSON.parse(await paseo('plugin', 'ls', PLUGIN, '--json')); return Array.isArray(j) ? j.find((p) => p.id === PLUGIN) ?? j[0] : j; };
   const pluginDir = async () => { const i = await pluginInfo(); return i.path ?? i.directory ?? i.dir; };
