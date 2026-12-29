@@ -123,6 +123,8 @@ test("every request the plugin answers is checked for the connection it leaves b
 for (const name of Object.keys(REQUESTS)) {
   test(`after ${name} ends, background work still uses the plugin's connection`, { timeout: 5000 }, async (t) => {
     const host = entry(t, { ownConnection: true });
+    // Startup has sampled resumeBackground=false by the time it lists candidates.
+    await host.scannedOver();
     await host.request(name);
     host.includeBackground();
     assert.equal(await host.backgroundReadOver(), "plugin");
