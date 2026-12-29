@@ -209,6 +209,23 @@ Times use the viewing device's time zone. The time left until a due time, on the
 
 Conversations with a reservation have an **Auto Resume** composer pill. It shows the reservation time (a **Retry** time for an overload retry), **Resume off**, **Resuming…**, or a **Check** time for verification waits. Selecting it opens a popover on desktop or a sheet on mobile. When its contents are taller than the space, they scroll. In a browser at phone width on Paseo 0.20, dragging down on the sheet's contents does not close it. Its handle and a tap outside it do. The reservation time has an edit button for the time editor and **+10m**, **+30m** and **+1h** below it, followed by the same per-reservation switch, the reservation's **extra instructions** and **Resume now**. Delays start from the reservation time and use the [same editing range](#time-and-switches). The pill remains available while off and disappears after execution, skip or cancellation. Sending jobs cannot be edited.
 
+### Shared Paseo hosts
+
+On Paseo 0.23 and later, what an account can do with reservations follows its Paseo permissions. Role names play no part. Older versions check no account.
+
+| Paseo permission | What it allows |
+| --- | --- |
+| `workspace.read` | See the reservations and **Recent activity** of the conversations within the account’s reach |
+| `workspace.write` and `workspace.read` | Also change those reservations and use **Resume now**, including on reservations that came from someone else’s work |
+| `daemon.manage` | Also use the plugin’s settings: providers, trusted gateways, the continue prompt and Labs |
+
+- **Reach.** Confirm the exact conversation with the account’s own access, including its limits to projects, workspaces and folders. Leave out what it cannot read from lists, counts and change events. An account with `daemon.manage` keeps seeing reservations and results of agents that are gone.
+- **Changes.** Confirm write access again when a change waited longer than a second for saved reservations. Refuse a conversation out of reach the same way as one that does not exist. Turning all on or off skips the ones the account may not change.
+- **Resume now.** Read the conversation and send with the requesting account’s access. A refusal never ends the reservation and is not recorded as a failed resume. Provider configuration is read with the plugin’s own access, as for automatic resumes.
+- **Extra instructions.** The plugin sends them at the scheduled time, so the conversation does not show who wrote them.
+- **Change events.** Confirm access before each event. A refusal ends the subscription.
+- **Screens.** Read-only accounts see reservations without controls. When access is refused, the list, conversation controls and settings say so instead of showing an error, and the composer pills disappear.
+
 ### Editing a reservation
 
 | Action | If the reservation moved since display |
