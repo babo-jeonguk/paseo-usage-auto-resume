@@ -425,28 +425,89 @@ test("a Claude background command notification alone leaves the original continu
   assert.deepEqual(sent, [{ agentId: "m1", text: DEFAULT_CONTINUE_PROMPT }]);
 });
 
-test("notification turns still check new messages and preserve a sent continue until real completion", async () => {
-  const { api, agents, resumer } = await setup({ m1: { provider: "claude-sub" } });
+test("a completion with no provider row leaves the continue due when the old prompt falls out of the tail", async () => {
+  const { api, sent, resumer } = await setup({ m1: { provider: "claude" } });
   const notice = claudeNotice(CLAUDE_LIMIT);
-  const end = () => turnEnded("m1", "claude-sub", { kind: "completed" }, [
-    ...notice, taskNotification("turn-1"), pluginRow, taskNotification("turn-1"), pluginRow,
-  ]);
-  await resumer.onTurnEnded(turnEnded("m1", "claude-sub", failed(CLAUDE_LIMIT), notice), api);
+  for (const item of notice) rowTurns.set(item, "turn-1");
+  await resumer.onTurnEnded(turnEnded("m1", "claude", failed(CLAUDE_LIMIT), notice), api);
   const before = await store.list();
   assert.equal(before[0]?.state, "pending");
-  await resumer.onTurnEnded(end(), api);
-  assert.deepEqual(await store.list(), before);
+  assert.equal(before[0]?.dueAt, "2026-10-06T06:02:00.000Z");
 
-  agents.set("m1", { provider: "claude-sub", lastUserMessageAt: "2026-10-06T03:30:00.000Z" });
-  await resumer.onTurnEnded(end(), api);
-  assert.deepEqual(await recorded(), ["m1 canceled/new_message"]);
-  await store.update("m1", () => ({ ...before[0], state: "sent" }));
-  await resumer.onTurnEnded(end(), api);
+  const stats = Array.from({ length: 19 }, (_, i) => {
+    const item: AgentTimelineItem = {
+      type: "plugin", id: "stats-" + i, pluginId: "stats", kind: "turn-stats", version: 1, data: {},
+    };
+    rowTurns.set(item, "turn-3");
+    return item;
+  });
+  for (const [id, items] of [
+    ["turn-2", notice], ["turn-3", [...notice, ...stats].slice(-20)],
+  ] as const) {
+    const end = turnEnded("m1", "claude", { kind: "completed" }, [...items]);
+    await resumer.onTurnEnded({ ...end, turnId: id }, api);
+    assert.deepEqual(await store.list(), before, id);
+    assert.deepEqual(await recorded(), [], id);
+  }
+
+  clock = new Date("2026-10-06T06:01:59.999Z");
+  await resumer.tick();
+  assert.deepEqual(sent, []);
+  advance(1);
+  await resumer.tick();
+  assert.deepEqual(sent, [{ agentId: "m1", text: DEFAULT_CONTINUE_PROMPT }]);
+  await resumer.tick();
+  assert.equal(sent.length, 1);
   assert.equal((await store.list())[0]?.state, "sent");
-  await resumer.onTurnEnded(turnEnded("m1", "claude-sub", { kind: "completed" }), api);
-  assert.deepEqual(await store.list(), []);
-  assert.deepEqual(await recorded(), ["m1 canceled/new_message"]);
+  assert.deepEqual(await recorded(), ["m1 continued"]);
 });
+
+for (const shape of ["synthetic", "no match", "no match with older prompt"] as const) {
+  test(`${shape}: a newer message retires pending; only an ordinary finish clears sent`, async () => {
+    const { api, agents, resumer } = await setup({ m1: { provider: "claude-sub" } }, {
+      readResumeSettings: async () => ({ ...DEFAULT_RESUME_SETTINGS, overloadRetry: true }),
+    });
+    const earlier: AgentTimelineItem = { type: "assistant_message", text: "Earlier work" };
+    rowTurns.set(earlier, "turn-0");
+    const prompt: AgentTimelineItem = { type: "user_message", text: "Go" };
+    rowTurns.set(prompt, "turn-1");
+    const base = shape === "no match with older prompt" ? [earlier, prompt] : [earlier];
+    const overload = shape === "no match";
+    const error = failed(overload ? "API Error: 529 Overloaded" : CLAUDE_LIMIT);
+    await resumer.onTurnEnded(turnEnded("m1", "claude-sub", error, base), api);
+    const before = await store.list();
+    assert.equal(before[0]?.state, "pending");
+    if (overload) assert.equal(before[0]?.overloadStep, 1);
+    else assert.equal(before[0]?.resetAt, "2026-10-06T06:00:00.000Z");
+
+    const end = () => {
+      const items = shape === "synthetic"
+        ? [...base, taskNotification("turn-2"), pluginRow, taskNotification("turn-2"), pluginRow]
+        : base;
+      return { ...turnEnded("m1", "claude-sub", { kind: "completed" }, items), turnId: "turn-2" };
+    };
+    await resumer.onTurnEnded(end(), api);
+    assert.deepEqual(await store.list(), before);
+    assert.deepEqual(await recorded(), []);
+
+    agents.set("m1", { provider: "claude-sub", lastUserMessageAt: "2026-10-06T03:30:00.000Z" });
+    await resumer.onTurnEnded(end(), api);
+    assert.deepEqual(await store.list(), []);
+    assert.deepEqual(await recorded(), ["m1 canceled/new_message"]);
+
+    await store.update("m1", () => ({ ...before[0]!, state: "sent", attempts: 1 }));
+    const sent = await store.list();
+    assert.equal(sent[0]?.state, "sent");
+    await resumer.onTurnEnded(end(), api);
+    assert.deepEqual(await store.list(), sent);
+    const output: AgentTimelineItem = { type: "assistant_message", text: "Done" };
+    rowTurns.set(output, "turn-3");
+    const finished = turnEnded("m1", "claude-sub", { kind: "completed" }, [...base, output]);
+    await resumer.onTurnEnded({ ...finished, turnId: "turn-3" }, api);
+    assert.deepEqual(await store.list(), []);
+    assert.deepEqual(await recorded(), ["m1 canceled/new_message"]);
+  });
+}
 
 test("real work or uncertain notification evidence keeps normal completion handling", async () => {
   const { api, resumer } = await setup({ m1: { provider: "claude" } });
@@ -456,12 +517,23 @@ test("real work or uncertain notification evidence keeps normal completion handl
   rowTurns.set(output, "turn-1");
   const lookalike = taskNotification("turn-1");
   if (lookalike.type === "tool_call") lookalike.metadata = { source: "claude_task_notification" };
+  const statsOnly: AgentTimelineItem = { ...pluginRow };
+  rowTurns.set(statsOnly, "turn-1");
+  const unnamed: AgentTimelineItem = { type: "assistant_message", text: "Done" };
+  rowTurns.set(unnamed, " ");
+  const ownPrompt: AgentTimelineItem = { type: "user_message", text: "A silent command" };
+  rowTurns.set(ownPrompt, "turn-1");
+  const earlier: AgentTimelineItem = { type: "assistant_message", text: "Earlier work" };
+  rowTurns.set(earlier, "turn-0");
+  const canceled: string[] = [];
   for (const [name, timeline, turnId] of [
     ["work before", [...notice, output, marker], "turn-1"],
     ["work after", [...notice, marker, output], "turn-1"],
     ["not synthetic", [...notice, lookalike], "turn-1"],
     ["missing hook ID", [...notice, marker], null],
-    ["different turn", [...notice, marker], "turn-2"],
+    ["blank hook ID", [...notice, marker], " "],
+    ["no provider ID", [unnamed, statsOnly], "turn-2"],
+    ["own prompt alone", [earlier, ownPrompt], "turn-1"],
     ["possibly clipped", [marker], "turn-1"],
     ["unattributed output", [...notice, marker, { type: "assistant_message", text: "Done" }], "turn-1"],
   ] as const) {
@@ -470,7 +542,8 @@ test("real work or uncertain notification evidence keeps normal completion handl
     const end = turnEnded("m1", "claude", { kind: "completed" }, [...timeline]);
     await resumer.onTurnEnded({ ...end, turnId }, api);
     assert.deepEqual(await store.list(), [], name);
-    assert.equal((await recorded()).at(-1), "m1 canceled/turn_finished", name);
+    canceled.push("m1 canceled/turn_finished");
+    assert.deepEqual(await recorded(), canceled, name);
   }
 });
 
