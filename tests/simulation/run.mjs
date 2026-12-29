@@ -12,7 +12,7 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runResources } from '../../e2e/run-resources.mjs';
 import { paseoHost, startLocalServices, writeDaemonHome } from '../../e2e/support/daemon.mjs';
-import { providerConfig } from '../../e2e/support/providers.mjs';
+import { addCodexAccountFixtures, providerConfig } from '../../e2e/support/providers.mjs';
 import { makeSandbox } from '../../e2e/support/sandbox.mjs';
 import { scenarios } from '../../e2e/support/scenarios.mjs';
 import { pluginSession } from '../../e2e/support/session.mjs';
@@ -22,7 +22,7 @@ import { PROVIDERS } from './lanes.mjs';
 import { readOptions } from './options.mjs';
 import { paseoPackages } from './paseo-versions.mjs';
 import { concludeRun, createResult, failureReport, KnownFailure } from './results.mjs';
-import { suiteChecks, suiteNames } from './suites.mjs';
+import { runsAccountInstances, suiteChecks, suiteNames } from './suites.mjs';
 
 const MINUTE = 60_000;
 const DEADLINE_MS = { smoke: 15 * MINUTE, full: 35 * MINUTE, upgrade: 25 * MINUTE };
@@ -131,10 +131,15 @@ try {
   await resources.use(async () => {
     const { modelUrl, proxyUrl } = await startLocalServices(resources, sandbox.files);
     ports.push(portOf(modelUrl), portOf(proxyUrl));
-    await writeDaemonHome(sandbox.home, { recoveryMark: 'unused', providers: await providerConfig({ root, suites: [provider], binaries: { [provider]: binary }, modelUrl, proxyUrl }) });
+    const providers = await providerConfig({ root, suites: [provider], binaries: { [provider]: binary }, modelUrl, proxyUrl });
+    if (runsAccountInstances({ suite, provider, paseo: paseoVersion })) {
+      context.seats = await addCodexAccountFixtures(providers, root, modelUrl);
+      context.root = root;
+    }
+    await writeDaemonHome(sandbox.home, { recoveryMark: 'unused', providers });
     await resources.start();
     await session.openWorkspace('UAR simulation');
-    for (const { id, run } of suiteChecks({ suite, provider })) await timed(id, () => run(context));
+    for (const { id, run } of suiteChecks({ suite, provider, paseo: paseoVersion })) await timed(id, () => run(context));
   }, { deadlineMs: DEADLINE_MS[suite] });
 } catch (error) {
   failure = error;

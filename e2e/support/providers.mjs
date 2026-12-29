@@ -53,3 +53,27 @@ export async function providerConfig({ root, suites, binaries, modelUrl, proxyUr
   }
   return providers;
 }
+
+export async function addCodexAccountFixtures(providers, root, modelUrl) {
+  const seats = [];
+  for (const name of ['one', 'two']) {
+    const id = 'account-' + name, dir = join(root, id), email = name + '@example.invalid';
+    await mkdir(dir, { recursive: true });
+    const jwt = (data) => ['fixture', Buffer.from(JSON.stringify(data)).toString('base64url'), 'fixture'].join('.');
+    const access = jwt({ email, sub: id, exp: 4102444800,
+      'https://api.openai.com/auth': { chatgpt_account_id: id, chatgpt_plan_type: 'plus', chatgpt_user_id: name } });
+    await writeFile(join(dir, 'auth.json'), JSON.stringify({
+      auth_mode: 'chatgpt', last_refresh: new Date().toISOString(),
+      tokens: { id_token: jwt({ email, sub: id, 'https://api.openai.com/auth': { chatgpt_account_id: id } }),
+        access_token: access, refresh_token: 'fixture-refresh-' + name, account_id: id },
+    }));
+    await writeFile(join(dir, 'config.toml'),
+      'model = "gpt-fake"\nmodel_provider = "fixture-' + name + '"\n[model_providers.fixture-' + name +
+      ']\nname = "fixture"\nbase_url = ' + JSON.stringify(modelUrl + '/v1') +
+      '\nenv_key = "FAKE_KEY"\nwire_api = "responses"\n');
+    providers[id] = { extends: 'codex', label: 'Account ' + name,
+      instanceSettings: { credentialSource: 'cli_login', codexHome: { mode: 'custom', path: dir } } };
+    seats.push({ id, dir, email, access, route: 'fixture-' + name });
+  }
+  return seats;
+}

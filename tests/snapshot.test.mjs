@@ -71,7 +71,8 @@ async function repository(t, { check = PASSING, places = HERE } = {}) {
   await writeFile(join(root, 'gitconfig'), '[user]\nname = Test\nemail = test@example.invalid\n');
   const env = { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp, GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', SNAPSHOT_CANARY: 'canary-secret' };
   const put = async (path, text) => { await mkdir(dirname(join(repo, path)), { recursive: true }); await writeFile(join(repo, path), text); };
-  for (const path of ['tests/snapshot.mjs', 'tests/ci/placement.mjs', 'tests/native-app/signoff.mjs', 'e2e/support/providers.mjs',
+  for (const path of ['tests/snapshot.mjs', 'tests/ci/placement.mjs', 'tests/native-app/signoff.mjs',
+    ...['account-instances', 'providers', 'waits'].map((name) => `e2e/support/${name}.mjs`),
     ...['options', 'results', 'suites'].map((name) => `tests/simulation/${name}.mjs`)]) await cp(join(project, path), join(repo, path));
   for (const [name, copy] of [['paseo-versions', 'every-paseo-version'], ['lanes', 'every-lane']]) await cp(join(project, `tests/simulation/${name}.mjs`), join(repo, `tests/simulation/${copy}.mjs`));
   const files = {

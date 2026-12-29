@@ -171,7 +171,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
   };
 
   return {
-    resources, paseo, defaultMark, jobsFile, historyFile, get workspace() { return workspace; }, rpc, readJobs, readHistory, writeJobs, jobOf, editJob, setUsage, setModel, allRequests,
+    resources, paseo, defaultMark, jobsFile, historyFile, get workspace() { return workspace; }, rpc, readJobs, readHistory, writeJobs, replaceFile: replace, jobOf, editJob, setUsage, setModel, allRequests,
     writeSettings, setResumeBackground, newContinues, pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors: logErrors, openWorkspace, mkAgent, taskOf, timelineRows, timelineText,
     readAgent, agentStatus, agentCount, outcomeCount, probeFor, afterContinue, judgeContinue, hit,
   };
