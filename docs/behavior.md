@@ -219,12 +219,12 @@ On Paseo 0.23 and later, what an account can do with reservations follows its Pa
 | `workspace.write` and `workspace.read` | Also change those reservations and use **Resume now**, including on reservations that came from someone else’s work |
 | `daemon.manage` | Also use the plugin’s settings: providers, trusted gateways, the continue prompt and Labs |
 
-- **Reach.** Confirm the exact conversation with the account’s own access, including its limits to projects, workspaces and folders. Leave out what it cannot read from lists, counts and change events. An account with `daemon.manage` keeps seeing reservations and results of agents that are gone.
+- **Reach.** Confirm the exact conversation with the account’s own access, including its limits to projects, workspaces and folders. Leave out what it cannot read from lists, counts and change events. An account that manages the host keeps the reservations and results of agents that are gone or cannot be read just now, but not of those Paseo refuses it.
 - **Changes.** Confirm write access again when a change waited longer than a second for saved reservations. Refuse a conversation out of reach the same way as one that does not exist. Turning all on or off skips the ones the account may not change.
 - **Resume now.** Read the conversation and send with the requesting account’s access. A refusal never ends the reservation and is not recorded as a failed resume. Provider configuration is read with the plugin’s own access, as for automatic resumes.
 - **Extra instructions.** The plugin sends them at the scheduled time, so the conversation does not show who wrote them.
-- **Change events.** Confirm access before each event. A refusal ends the subscription.
-- **Screens.** Read-only accounts see reservations without controls. When access is refused, the list, conversation controls and settings say so instead of showing an error, and the composer pills disappear.
+- **Change events.** Confirm access before each event. Skip the event of a conversation out of reach, so the account does not learn of the change. When access cannot be checked, end the subscription and let the app open it again. Paseo ends it when the account may no longer read conversations.
+- **Screens.** Read-only accounts see reservations without controls. When access is refused, the list, conversation controls and settings say so in place of what they showed, and the composer pills disappear. Open screens notice a change of access within two minutes.
 
 ### Editing a reservation
 
@@ -253,8 +253,8 @@ Refresh on changes, after local scheduling actions and every two minutes to pick
 
 | Surface | Subscription ends | Read fails |
 | --- | --- | --- |
-| Composer directory | Refresh immediately. Retry after 5, 15 and 60 seconds, then every minute. | Show **Unavailable** instead of a time. |
-| Open screen | Refresh immediately. Keep periodic refresh until reopened. | Keep the list with a stale warning and **Try again**. Conversation controls retain the loaded reservation, disable changes and offer retry. |
+| Composer directory | Refresh immediately. Retry after 5, 15 and 60 seconds, then every minute. When access is refused, retry every minute. | Show **Unavailable** instead of a time. |
+| Open screen | Refresh immediately. Keep periodic refresh until reopened. | For a failure other than refused access, keep the list with a stale warning and **Try again**. Conversation controls retain the loaded reservation, disable changes and offer retry. |
 
 ### Provider and agent eligibility
 
