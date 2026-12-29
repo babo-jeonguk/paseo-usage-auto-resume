@@ -29,17 +29,43 @@ export async function uiPhase(run) {
   const iso = (ms) => new Date(ms).toISOString();
   const pill = () => page.getByRole('button', { name: 'Auto Resume', exact: true }).filter({ hasText: /^(Resume|Tmr|Mon|Tue|Wed|Thu|Fri|Sat|Sun|Check|Resuming|Unavailable)\b/ });
   const toast = (t) => page.getByText(t, { exact: true });
+  const withUnlabelledFilter = (check) => async () => {
+    // With no catalogue labels the picker is unreachable until a filter is active.
+    const original = await page.evaluate(() => {
+      const raw = localStorage.getItem('sidebar-view');
+      const view = raw === null ? { version: 8, state: {} } : JSON.parse(raw);
+      view.state.labelFilter = { labels: [''] };
+      localStorage.setItem('sidebar-view', JSON.stringify(view));
+      return raw;
+    });
+    try {
+      await page.reload();
+      return await check();
+    } finally {
+      await page.evaluate((raw) => {
+        if (raw === null) localStorage.removeItem('sidebar-view');
+        else localStorage.setItem('sidebar-view', raw);
+      }, original);
+      await page.reload();
+    }
+  };
+  const expectUnlabelledFilter = async () => {
+    await page.getByTestId('sidebar-display-preferences-menu').click({ timeout: 15000 });
+    await page.getByTestId('sidebar-display-label-filter').click({ timeout: 15000 });
+    await expect(page.getByTestId('sidebar-label-filter-option-unlabelled'))
+      .toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('sidebar-display-preferences-content')).toHaveCount(0);
+  };
   const openFromList = async (title, agentId) => {
-    const prefix = 'e2e-open ';
-    const [message] = await Promise.all([
-      page.waitForEvent('console', { predicate: (event) => event.text().startsWith(prefix), timeout: 45000 }),
-      page.getByRole('button', { name: `Open ${title}`, exact: true }).click(),
-    ]);
-    const { input } = JSON.parse(message.text().slice(prefix.length));
-    assert.deepEqual(input, { agentId, focusHost: true });
+    const open = page.getByRole('button', { name: `Open ${title}`, exact: true });
+    await expectUnlabelledFilter();
+    await open.click();
+    await expect(open).toBeHidden({ timeout: 45000 });
     const tab = page.getByTestId('workspace-tab-agent_' + agentId);
     await expect(tab).toBeVisible({ timeout: 45000 });
     await expect(tab).toHaveAttribute('aria-selected', 'true', { timeout: 45000 });
+    await expectUnlabelledFilter();
   };
   const openConversation = async (a) => {
     await page.goto(origin);
@@ -503,12 +529,12 @@ export async function uiPhase(run) {
       }
     });
 
-    await guarded(15, 'screen row Open goes to its conversation', async () => {
+    await guarded(15, 'screen row Open goes to its conversation and keeps the sidebar label filter', withUnlabelledFilter(async () => {
       await openScreen();
-      await openFromList(T1, r1.id);
+      await openFromList(T2, r2.id);
       await expect(pill()).toBeVisible({ timeout: 45000 });
-      return `conversation of "${T1}" opened with its Auto Resume pill`;
-    });
+      return `conversation of "${T2}" opened with its Auto Resume pill`;
+    }));
 
     await guarded(15, 'Turn all off / Turn all on change every pending reservation on screen', async () => {
       await openScreen();
@@ -566,7 +592,7 @@ export async function uiPhase(run) {
       return `${job.dueAt} pill appeared ${ms} ms after the reservation was stored, with the conversation already open (no reload)`;
     });
 
-    await guarded(12, 'Recent activity (UI) shows continued, resume-now, skipped, canceled outcomes and opens the skipped conversation', async () => {
+    await guarded(12, 'Recent activity (UI) shows continued, resume-now, skipped, canceled outcomes and opens the skipped conversation without clearing the sidebar label filter', withUnlabelledFilter(async () => {
       await page.goto(origin);
       await page.getByRole('button', { name: 'Auto Resume', exact: true }).first().click({ timeout: 60000 });
       const header = page.getByRole('button', { name: /^Recent activity in the last 24 hours/ });
@@ -586,7 +612,7 @@ export async function uiPhase(run) {
       assert.ok(seen.filter((s) => s.endsWith(':y')).length >= 4, seen.join(' '));
       await openFromList(T1, r1.id);
       return `header "${summary.replace(/\s+/g, ' ')}"; rows ${seen.join(', ')}; chip "Claude Sub"`;
-    });
+    }));
 
     await guarded(23, 'gateway suggestions require confirmation and removing trust restores the suggestion', async () => {
       await openSettings();

@@ -224,7 +224,7 @@ Instructions survive edits, postponement and replanning. They accompany one cont
 
 ### Activity and refresh
 
-Opening a conversation from a reservation or **Recent activity** selects only the destination host in the sidebar and clears project and label filters. Clients without navigation show no open button.
+Opening a conversation from a reservation or **Recent activity** preserves the sidebar’s host, project and label filters. If those filters exclude the conversation, it opens without appearing in the sidebar list. Clients without navigation show no open button.
 
 The reservation list, conversation controls and plugin settings follow Paseo’s interface text size. The extra instructions and continue prompt editors follow the content size. Clients that supply no font sizes keep the original sizes.
 

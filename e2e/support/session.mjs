@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { continueEvidence } from '../continue-evidence.mjs';
-import { patchEntry, patchNavigation } from '../patch-plugin.mjs';
+import { patchEntry } from '../patch-plugin.mjs';
 import { API, OPENCODE_MODEL } from './providers.mjs';
 import { sleep, waitFor } from './waits.mjs';
 
@@ -69,12 +69,8 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
   const pluginInfo = async () => { const j = JSON.parse(await paseo('plugin', 'ls', PLUGIN, '--json')); return Array.isArray(j) ? j.find((p) => p.id === PLUGIN) ?? j[0] : j; };
   const pluginDir = async () => { const i = await pluginInfo(); return i.path ?? i.directory ?? i.dir; };
   const pluginRevision = async () => { const i = await pluginInfo(); return i.installation?.currentRevision ?? i.commit ?? i.revision ?? ''; };
-  const patchInstalled = async ({ observeNavigation = false } = {}) => {
+  const patchInstalled = async () => {
     const dir = await pluginDir();
-    if (observeNavigation) {
-      const client = join(dir, 'index.client.tsx');
-      await writeFile(client, patchNavigation(await readFile(client, 'utf8')));
-    }
     const entry = join(dir, 'index.server.ts');
     await writeFile(entry, patchEntry(await readFile(entry, 'utf8'), files));
     await resources.client.reloadPlugin(PLUGIN);
