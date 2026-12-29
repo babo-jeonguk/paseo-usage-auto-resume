@@ -352,7 +352,9 @@ test("a trusted gateway's route is checked again just before the claim", async (
     assert.deepEqual(outcome, mode === "auto" ? auto : manual, `${label} (${mode})`);
     assert.equal(w.sent.length, outcome.result === "sent" ? 1 : 0, label);
     assert.deepEqual(w.asked, [{ mode: undefined, trustedGateways }, { mode: "identity", trustedGateways }], label);
-    if (outcome.result === "postponed" || outcome.result === "unverified") assert.deepEqual(plain(await w.row()), plain(row), "nothing is decided");
+    if (outcome.result === "unverified") assert.deepEqual(plain(await w.row()), plain(row), "nothing is decided");
+    if (outcome.result === "postponed") assert.deepEqual(plain(await w.row()),
+      plain({ ...row, dueAt: "2026-10-06T03:15:00.000Z", waiting: "auth" }), "only the next check is stored");
   }
 });
 

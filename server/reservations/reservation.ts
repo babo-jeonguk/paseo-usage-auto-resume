@@ -2,7 +2,7 @@ import type { Waiting } from "../../shared/rpc";
 import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS } from "../../shared/schedule";
 import { ACCOUNT_CHANGED, canceled, CLI_CHANGED, isLater, laterTime, NEW_MESSAGE, type Cancellation, type Outcome } from "./decisions";
 import { usageHold, type SubscriptionCheck } from "../accounts/quota";
-import { compareSelections, sameRoute, UNREAD_SELECTION, UNSEEN_SELECTION, withRoute, type LaunchContext } from "../session/session-launch";
+import { compareSelections, isUnavailableSelection, sameRoute, withRoute, type LaunchContext } from "../session/session-launch";
 import type { ResumeJob, StoredRow } from "./reservation-row";
 import { isProviderOn, type ProviderSettings } from "../../shared/settings";
 
@@ -104,7 +104,7 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     : dueFor(plan.kind === "reset" ? plan.resetAt : null, at);
   const stopSelection = kept?.stopSelection ?? stop.stopSelection;
   const identity = kept ? kept.identity ??
-    (stop.gateway || stop.noticeSlot || stopSelection === UNREAD_SELECTION || stopSelection === UNSEEN_SELECTION
+    (stop.gateway || stop.noticeSlot || isUnavailableSelection(stopSelection)
       ? undefined : stop.identity) : stop.identity;
   // `gatewayUrl` may be taken from the stop only together with the stop's identity: removing the trust in a gateway the
   // reservation does not use would otherwise cancel it.

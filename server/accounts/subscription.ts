@@ -9,8 +9,8 @@ import { applyLaunch } from "../session/session-launch";
 import { createCodexCheck, type CodexDeps } from "./codex-usage";
 import { createClaudeCheck, type ClaudeDeps } from "./claude-usage";
 import { apiCheck, type NativeRequest } from "./native-check";
-import { readClaudeRoute } from "./claude-route";
-import { selectedAccount, accountEvidence, stopEvidence } from "./account-selection";
+import { readClaudeRoute, type ClaudeRoute } from "./claude-route";
+import { checkSelectedAccount, stopEvidence } from "./account-selection";
 
 export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): SubscriptionReader {
   const checkCodex = createCodexCheck(deps);
@@ -53,7 +53,7 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
           const request: NativeRequest = { binary: command[0] ?? source, options, model, at, mode,
             trusted: trustedUrls(trustedGateways, agent.provider, source), openedRoute: launch?.route,
             uncertain: session?.uncertain, ownUrl: launch?.fingerprints?.ANTHROPIC_BASE_URL, gatewayContext };
-          let claude: Awaited<ReturnType<typeof readClaudeRoute>> | undefined;
+          let claude: ClaudeRoute | undefined;
           if (source === "claude" && command.length === 1) {
             try { claude = await readClaudeRoute(env, agent.cwd, runtime.account?.source); }
             catch (error) {
@@ -61,34 +61,12 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
               return { ...unknownCheck(), ...stopEvidence(!!runtime.account, session, gatewayContext, runtime.account?.source) };
             }
           }
-          const current = selectedAccount(agent.provider, source, runtime, env, claude, request.ownUrl);
-          const evidence = accountEvidence(current, session, gatewayContext, runtime.account?.source);
-          const pin = evidence.stopSelection ? { stopSelection: evidence.stopSelection } : {};
-          if (evidence.admission === "changed") return { ...unknownCheck(), selectionChanged: true, ...pin };
-          // A forced/direct API-key launch cannot use a subscription, even without an opening.
-          if ((source === "codex" || command.length !== 1 || !claude?.url) && runtime.account?.source === "api_key")
-            return { ...apiCheck(), ...pin };
-          if (evidence.admission !== "check") return { ...unknownCheck(), ...pin };
-          // With a command of several words, such as a wrapper with its own arguments, it is unknown which CLI and
-          // login the agent runs on.
-          if (command.length !== 1) return { ...unknownCheck(), ...pin };
-          const inspect = (req: NativeRequest) => source === "codex" ? checkCodex(req) : checkClaude(req, claude!, runtime.account && {
-            provider: agent.provider, account: runtime.account,
-            stored: selected => storedClaudeCredential(paseo, config, agent.provider, selected),
-          });
-          try {
-            if (runtime.account && gatewayContext?.for === "delivery" && !gatewayContext.stopSelection && gatewayContext.identity) {
-              // An older row can prove the native identity or the folder-bound OAuth slot it already saved.
-              // An ordinary gateway identity proves only an endpoint/model, not an added provider's folder.
-              const past = await inspect({ ...request, mode: "identity" });
-              if (past.gateway !== undefined && claude?.credential !== "stored-token") return unknownCheck();
-              if (!past.identity || past.identity !== gatewayContext.identity || mode === "identity") return past;
-            }
-            return { ...await inspect(request), ...pin };
-          } catch (error) {
-            throwIfConnectionClosed(error);
-            return { ...unknownCheck(), ...pin };
-          }
+          return await checkSelectedAccount({ provider: agent.provider, source, launch: runtime, request, session, claude },
+            (req, inspection) => inspection.kind === "codex" ? checkCodex(req)
+              : checkClaude(req, inspection.current, inspection.billing, runtime.account && {
+                provider: agent.provider, account: runtime.account,
+                stored: selected => storedClaudeCredential(paseo, config, agent.provider, selected),
+              }));
         }
       }
     } catch (error) {

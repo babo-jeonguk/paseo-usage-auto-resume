@@ -22,12 +22,40 @@ export const SelectionSchema = z.union([selectionValue, z.literal(UNCLASSIFIED_S
   .optional().catch(UNREAD_SELECTION);
 export const StopSelectionSchema = z.union([selectionValue, z.literal(UNSEEN_SELECTION)])
   .optional().catch(UNREAD_SELECTION);
-export function isAddedSelection(_selection: string | undefined): boolean { throw new Error("not implemented"); }
-export function isSelectionDigest(_selection: string | undefined): _selection is string { throw new Error("not implemented"); }
-export function isUnavailableSelection(_selection: string | undefined): boolean { throw new Error("not implemented"); }
-export function selectedAtOpening(_selection: string | undefined): string | undefined { throw new Error("not implemented"); }
+type SelectionKind = "absent" | "ordinary" | "unread" | "unseen" | "unclassified" | "digest";
+
+function selectionKind(selection: string | undefined): SelectionKind {
+  switch (selection) {
+    case undefined: return "absent";
+    case PLAIN_SELECTION: return "ordinary";
+    case UNREAD_SELECTION: return "unread";
+    case UNSEEN_SELECTION: return "unseen";
+    case UNCLASSIFIED_SELECTION: return "unclassified";
+    default: return "digest";
+  }
+}
+
+export function isAddedSelection(selection: string | undefined): boolean {
+  const kind = selectionKind(selection);
+  return kind === "digest" || kind === "unread" || kind === "unseen";
+}
+
+export function isSelectionDigest(selection: string | undefined): selection is string {
+  return selectionKind(selection) === "digest";
+}
+
+/** A negative stop pin is not a binding a later stop may complete. */
+export function isUnavailableSelection(selection: string | undefined): boolean {
+  const kind = selectionKind(selection);
+  return kind === "unread" || kind === "unseen";
+}
+
+/** An unclassified actual opening is unreadable for a known added provider, not absent. */
+export function selectedAtOpening(selection: string | undefined): string | undefined {
+  return selectionKind(selection) === "unclassified" ? UNREAD_SELECTION : selection;
+}
 const addedSwitch = (key: string) => (addedCloudSwitches as readonly string[]).includes(key);
-// Claude's cloud switches are not secret, and their exact value matters: `0` turns one off.
+// Claude's cloud switches are not secret. Their on/off state matters: `0` turns one off.
 const SAFE_ENV = [
   "HOME", "USERPROFILE", "USER", "PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
   ...cloudSwitches,
@@ -91,14 +119,14 @@ export interface RouteReading { route: string | undefined; cli: UsageSource | un
 
 export function compareSelections(left: string | undefined, right: string | undefined): "same" | "different" | "unknown" {
   // A failed read of the provider kind must not add a new conflict on the ordinary path.
-  if (left === UNCLASSIFIED_SELECTION || right === UNCLASSIFIED_SELECTION) {
-    const other = left === UNCLASSIFIED_SELECTION ? right : left;
-    return other === undefined || other === PLAIN_SELECTION || other === UNCLASSIFIED_SELECTION
-      ? "same" : "unknown";
+  if (selectionKind(left) === "unclassified" || selectionKind(right) === "unclassified") {
+    const other = selectionKind(left) === "unclassified" ? right : left;
+    return isAddedSelection(other) ? "unknown" : "same";
   }
-  if ([left, right].some(value => value === UNREAD_SELECTION || value === UNSEEN_SELECTION)) return "unknown";
+  if (isUnavailableSelection(left) || isUnavailableSelection(right)) return "unknown";
   if (left === right) return "same";
-  if (!left || !right) return (left ?? right) === PLAIN_SELECTION ? "same" : "unknown";
+  if (selectionKind(left) === "absent" || selectionKind(right) === "absent")
+    return selectionKind(left ?? right) === "ordinary" ? "same" : "unknown";
   return "different";
 }
 
@@ -140,8 +168,7 @@ export const sameRoute = (left: LaunchContext | undefined, right: LaunchContext)
 
 export function applyLaunch(base: NodeJS.ProcessEnv, launch: LaunchContext | undefined, tokens: LaunchTokens | undefined): NodeJS.ProcessEnv {
   const own = Object.entries(launch?.env ?? {}).filter(([key]) =>
-    !addedSwitch(key) || (!!launch?.selection && launch.selection !== PLAIN_SELECTION &&
-      launch.selection !== UNCLASSIFIED_SELECTION));
+    !addedSwitch(key) || isAddedSelection(launch?.selection));
   const env: NodeJS.ProcessEnv = { ...base, ...Object.fromEntries(own) };
   for (const [key, present] of Object.entries(launch?.authEnv ?? {})) {
     env[key] = present ? PLACEHOLDER : "";

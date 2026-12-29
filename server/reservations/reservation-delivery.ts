@@ -191,6 +191,12 @@ export function createReservationDelivery(deps: {
       const answer = await cancel(outcome, () => observation.current() && trustHolds());
       return answer.result === "changed" ? withdraw(outcome.title ?? null) : answer;
     };
+    const postponeChecked = async (
+      hold: Parameters<StoredReservations["postpone"]>[1], holds: AtWrite, title: string | null,
+    ): Promise<AutoResult> => {
+      const result = await rows.postpone(job, hold, holds);
+      return result === "stale" ? withdraw(title) : { result: "postponed" };
+    };
     // What the usage check found about a gateway counts only while the trust read before the check is unchanged;
     // otherwise a reservation could be canceled, postponed or sent on outdated trust. A changed CLI does not depend on
     // trust.
@@ -208,11 +214,9 @@ export function createReservationDelivery(deps: {
       return usage.answer;
     }
     if (usage.kind === "postpone") {
-      const held = await rows.postpone(job, {
+      return postponeChecked({
         renewsAt: usage.renewsAt, waiting: usage.waiting, at, usedUp: usage.usedUp, ...verifiedFacts(job, check, session),
-      }, holdable);
-      if (held === "stale") return withdraw(title);
-      return { result: "postponed" };
+      }, holdable, title);
     }
     // `paseo.tail` must be read before the second `paseo.agent`, so that a provider switched meanwhile is still seen,
     // and only after usage lets the continue go: reading the timeline of a closed agent can open its session, always on
@@ -234,11 +238,13 @@ export function createReservationDelivery(deps: {
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
-    // A gateway's trust and route can change without any session event, so both must be checked again with the settings
-    // just read. The continue could otherwise go through a gateway that is no longer trusted.
-    if (onGateway(check) || job.stopSelection !== undefined) {
+    // A gateway's trust and an added account's selection may change without a session event.
+    // The account check says when its selection has to be compared again, even if the row predates selection pins.
+    if (onGateway(check) || check.recheckSelection !== undefined) {
+      const finalPurpose = check.recheckSelection === undefined ? purpose
+        : { ...purpose, checkedSelection: check.recheckSelection };
       const latest = await readSubscription({ paseo, agent: rechecked, source, at, mode: "identity",
-        ...forGatewayCheck(latestRead, session, purpose) });
+        ...forGatewayCheck(latestRead, session, finalPurpose) });
       if (!observation.current()) return stale();
       // The settings must be read once more after this second `readSubscription`, which takes seconds: the provider may
       // have been turned off or the trust changed meanwhile.
@@ -253,7 +259,15 @@ export function createReservationDelivery(deps: {
         if (!confirmed.unchanged()) return withdraw(latestTitle);
         return cancelChecked({ ...outcome, title: latestTitle }, confirmed.unchanged);
       }
-      if (!latest.identity || latest.identity !== (job.identity ?? check.identity)) return manual ? { result: "unverified", waiting: "auth" } : { result: "postponed" };
+      if (!latest.identity || latest.identity !== (job.identity ?? check.identity)) {
+        if (!(await earlySessionValid())) return stale();
+        const holds = () => observation.current() && session.holds() &&
+          latestRead.unchanged() && confirmed.unchanged();
+        if (!holds()) return withdraw(latestTitle);
+        if (manual) return { result: "unverified", waiting: "auth" };
+        // Do not save the first reading's identity or launch: they were not confirmed by the last check.
+        return postponeChecked({ at, renewsAt: null, waiting: "auth", usedUp: false }, holds, latestTitle);
+      }
     }
     const sameSession = observation.against(latestAgent);
     const authorized = () => sameSession() && session.holds() && latestRead.checkIsCurrent(check);

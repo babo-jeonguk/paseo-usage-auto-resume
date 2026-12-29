@@ -2,15 +2,14 @@ import { join } from "node:path";
 import { createClaudeCredentialReader, type ClaudeCredentialReader } from "./claude-credentials";
 import { cliHome, runCli } from "./cli-launch";
 import { unknownCheck, type QuotaWindow, type SubscriptionCheck } from "./quota";
-import { fingerprint, gatewayRoute, PLACEHOLDER, routeFingerprint } from "../session/session-launch";
+import { fingerprint, PLACEHOLDER, routeFingerprint } from "../session/session-launch";
 import {
   afterBinding, apiCheck, identityOf, nativeHttp, resetIso, rolling, string,
   type NativeRequest,
 } from "./native-check";
 import { READ_TIMEOUT_MS, finiteNumber, record } from "./usage-read";
-import { storedSource, type ClaudeRoute } from "./claude-route";
+import { storedSource, type ClaudeRoute, type ClaudeInspection } from "./claude-route";
 import type { ProviderLaunch } from "./provider-config";
-import { normalizeGatewayUrl } from "../../shared/settings";
 import { gatewayCheck, trustedGatewayIdentity } from "./trusted-gateway";
 
 export type ClaudeDeps = {
@@ -49,30 +48,12 @@ function claudeUsage(usage: Record<string, unknown>, identity: string, model: st
   return rolling(windows, identity);
 }
 
-async function claudeGateway(request: NativeRequest, url: string | undefined, slot?: string): Promise<SubscriptionCheck | null> {
-  const { options, model, trusted, openedRoute: opened, ownUrl } = request;
-  const { env } = options;
-  // An active cloud route suppresses the environment URL; it is not an opted-in gateway.
-  if (!url && env.ANTHROPIC_BASE_URL) return null;
-  const openedRoute = gatewayRoute(opened);
-  if (!trusted.length) return url || openedRoute ? apiCheck() : null;
-  if (url === PLACEHOLDER && !ownUrl) return unknownCheck();
-  const route = url === PLACEHOLDER ? ownUrl : url && routeFingerprint(url);
-  if (!route && !openedRoute) return null;
-  const known = (fingerprint: string | undefined) => trusted.find((entry) => routeFingerprint(entry) === fingerprint);
-  if ((route && !known(route)) || (openedRoute && !known(openedRoute))) return apiCheck();
-  if (!model) return { ...unknownCheck(), gateway: null };
-  const ordinary = trustedGatewayIdentity("claude", known(route) ?? null, model);
-  const id = slot ? identityOf("paseo-oauth-gateway", slot, ordinary) : ordinary;
-  return gatewayCheck(id, route === openedRoute, request).check;
-}
-
 export function createClaudeCheck(deps: ClaudeDeps) {
   const run = deps.run ?? runCli;
   const readClaudeCredentials = deps.readClaudeCredentials ?? createClaudeCredentialReader();
   const { answer, json } = nativeHttp(deps.fetch ?? fetch);
 
-  const checkClaude = async (request: NativeRequest, current: ClaudeRoute, instance?: {
+  const checkClaude = async (request: NativeRequest, current: ClaudeRoute, route: ClaudeInspection, instance?: {
     provider: string; account: NonNullable<ProviderLaunch["account"]>; stored: (source: "oauth_token" | "api_key") => Promise<boolean>;
   }): Promise<SubscriptionCheck> => {
     const { binary, options, model, at, mode } = request;
@@ -84,9 +65,6 @@ export function createClaudeCheck(deps: ClaudeDeps) {
       claudeUsage(await json("https://api.anthropic.com/api/oauth/usage", headersFor(token)), identity, selectedModel));
     const credential = current.credential;
     const hidden = credential === "stored-token" && instance;
-    if (credential === "cloud") return apiCheck();
-    if (hidden && hidden.account.configuredUrl &&
-        (!normalizeGatewayUrl(hidden.account.configuredUrl) || /[?#]/.test(hidden.account.configuredUrl))) return unknownCheck();
     const slot = hidden && model ? identityOf(
       "paseo/claude/oauth-slot/v1", hidden.provider, model,
       hidden.account.configuredDir ?? null, env.CLAUDE_CONFIG_DIR ?? null, env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? null,
@@ -95,25 +73,21 @@ export function createClaudeCheck(deps: ClaudeDeps) {
       hidden.account.configuredUrl ? routeFingerprint(hidden.account.configuredUrl) : null,
       current.url ? routeFingerprint(current.url) : null,
     ) : undefined;
-    // The gateway must be checked before `claude auth status`, which reports a gateway token like a setup token and
-    // leaves out the base URL.
-    const gateway = await claudeGateway(request, current.url, slot);
-    if (gateway?.auth === "api") return gateway;
-    if (credential === "unverified") return unknownCheck();
-    if (gateway && instance?.account.source === "oauth_token" && !hidden) return unknownCheck();
     const stored = credential && storedSource(credential);
     if (stored && instance && !(await instance.stored(stored))) return unknownCheck();
-    if (gateway) return gateway;
-    if (credential === undefined) {
-      if (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL) return apiCheck();
-    } else if (credential === "stored-key" || credential === "visible-key" || credential === "bearer" ||
-               credential === "file-key" || credential === "file-bearer") return apiCheck();
+    // The gateway must be checked before `claude auth status`, which reports a gateway token like a setup token and
+    // leaves out the base URL.
+    if (route.kind === "gateway") {
+      if (!model) return { ...unknownCheck(), gateway: null };
+      const ordinary = trustedGatewayIdentity("claude", route.url, model);
+      const id = slot ? identityOf("paseo-oauth-gateway", slot, ordinary) : ordinary;
+      return gatewayCheck(id, route.agrees, request).check;
+    }
     // `uncertain` means that the session may run on another login than the one configured now, so the configured login
     // must not decide the session's reservation.
     if (request.uncertain) return unknownCheck();
     if (hidden) {
-      if (!slot || gatewayRoute(request.openedRoute) ||
-          (request.gatewayContext?.for === "delivery" && !request.gatewayContext.identity)) return unknownCheck();
+      if (!slot) return unknownCheck();
       return { auth: "subscription", status: mode === "identity" ? "unknown" : "ready", identity: slot, noticeSlot: true };
     }
     const status = record(JSON.parse(await run(binary, ["auth", "status", "--json"], { ...options, timeoutMs: READ_TIMEOUT_MS, maxBytes: 2_000_000 })));

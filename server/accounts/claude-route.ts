@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { normalizeGatewayUrl } from "../../shared/settings";
 import { usesClaudeCloud } from "../session/claude-cloud";
-import { PLACEHOLDER } from "../session/session-launch";
+import { gatewayRoute, PLACEHOLDER, routeFingerprint } from "../session/session-launch";
 import { cliHome } from "./cli-launch";
-import { string } from "./native-check";
+import { string, type NativeRequest } from "./native-check";
 import type { ProviderLaunch } from "./provider-config";
 import { record } from "./usage-read";
 
@@ -79,6 +80,51 @@ export async function readClaudeRoute(env: NodeJS.ProcessEnv, cwd?: string, sour
 }
 
 export type ClaudeRoute = Awaited<ReturnType<typeof readClaudeRoute>>;
+
+export type ClaudeInspection =
+  | { kind: "direct" }
+  | { kind: "gateway"; url: string | null; agrees: boolean };
+type ClaudeBilling = ClaudeInspection | { kind: "api" } | { kind: "unavailable" };
+
+export function claudeBilling(
+  request: NativeRequest, current: ClaudeRoute, account: ProviderLaunch["account"],
+): ClaudeBilling {
+  const { env } = request.options;
+  const { url, credential } = current;
+  // Forced cloud/API billing is known without a login, including on a stop for which the opening was missed.
+  if (credential === "cloud" || (account?.source === "api_key" && !url)) return { kind: "api" };
+
+  const opened = gatewayRoute(request.openedRoute);
+  let route: ClaudeInspection = { kind: "direct" };
+  // Preserve the old route interpretation when a settings file or a cloud switch suppresses the environment URL.
+  if (url || !env.ANTHROPIC_BASE_URL) {
+    if (!request.trusted.length && (url || opened)) return { kind: "api" };
+    if (url === PLACEHOLDER && !request.ownUrl) return { kind: "unavailable" };
+    const effective = url === PLACEHOLDER ? request.ownUrl : url && routeFingerprint(url);
+    if (effective || opened) {
+      const known = (fingerprint: string | undefined) => request.trusted.find(entry => routeFingerprint(entry) === fingerprint);
+      if ((effective && !known(effective)) || (opened && !known(opened))) return { kind: "api" };
+      route = { kind: "gateway", url: known(effective) ?? null, agrees: effective === opened };
+    }
+  }
+
+  // Trust is not proof that a selected credential exists or is the credential in effect.
+  const hidden = credential === "stored-token";
+  if (credential === "unverified" ||
+      (route.kind === "gateway" && account?.source === "oauth_token" && !hidden))
+    return { kind: "unavailable" };
+  if (hidden && account?.configuredUrl &&
+      (!normalizeGatewayUrl(account.configuredUrl) || /[?#]/.test(account.configuredUrl)))
+    return { kind: "unavailable" };
+  if (route.kind === "gateway") return route;
+
+  // These are the existing direct-route exclusions, with ordinary-provider behavior kept intact.
+  if (credential === undefined ? env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL
+    : credential === "stored-key" || credential === "visible-key" || credential === "bearer" ||
+      credential === "file-key" || credential === "file-bearer") return { kind: "api" };
+  if (hidden && opened) return { kind: "unavailable" };
+  return route;
+}
 
 export async function claudeBaseUrl(env: NodeJS.ProcessEnv, cwd?: string, source?: Source): Promise<string | undefined> {
   return (await readClaudeRoute(env, cwd, source)).url;
