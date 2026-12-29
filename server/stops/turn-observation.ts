@@ -12,7 +12,7 @@ import type { AtWrite, Observation, SessionFreshness } from "../session/session-
 import type { StoredReservations } from "../reservations/stored-reservations";
 import type { ResumeJob } from "../reservations/reservation-row";
 import { isSubagent } from "../paseo/subagent";
-import { isNotificationOnlyTurn, liveTurnView } from "./timeline";
+import { liveTurnView, type LiveTurnView } from "./timeline";
 
 type TurnEnded = PluginHookEvents["agent.turn.after"];
 
@@ -48,9 +48,7 @@ type StopVerdict =
   | { kind: "limit"; resetAt: Date | null }
   | { kind: "overload"; source: UsageSource };
 
-type EndVerdict =
-  | { kind: "finished" | "failed" | "stopped" | "notification-only" }
-  | StopVerdict;
+type EndVerdict = { kind: LiveTurnView["ordinaryEnd"] } | StopVerdict;
 
 interface TailEvidence {
   identified: boolean;
@@ -164,15 +162,13 @@ function tailEvidence(
     identified: view.identified,
     stale: view.stale,
     judge() {
-      if (outcome.kind === "completed" && isNotificationOnlyTurn(entries, turnId)) return { kind: "notification-only" };
+      if (view.ordinaryEnd === "unconfirmed-completion") return { kind: view.ordinaryEnd };
       const limit = detectLimitStop(view, observedAt);
       if (limit) return { kind: "limit", resetAt: limit.resetAt };
       // The overload verdict must stay a function of the CLI, which is read only when the overload check runs.
       return (source: UsageSource | null): EndVerdict => {
         if (source && detectOverloadStop(view, source)) return { kind: "overload", source };
-        if (outcome.kind === "completed") return { kind: "finished" };
-        if (outcome.kind === "failed") return { kind: "failed" };
-        return { kind: "stopped" };
+        return { kind: view.ordinaryEnd };
       };
     },
   };

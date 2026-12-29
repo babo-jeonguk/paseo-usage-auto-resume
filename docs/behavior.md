@@ -69,7 +69,7 @@ Replanning preserves the first stop time. Older reservations without it rely on 
 
 ### Delayed turn ends
 
-The plugin remembers the reservation and the agent's message time before reading the timeline. If the first agent read fails while the connection is still open, it tries once more. If both reads fail, the first successful agent read after the timeline supplies the baseline. An observed empty message time still counts as an observation, so a first message can supersede it. It ignores an end if another identified turn or an untagged user message follows the first matching provider row. A prompt explicitly in the same turn can steer it. If the ended turn cannot be located, an identified prompt from another turn also blocks the end. A different active turn or an advance in the agent's message time blocks the end even if the timeline has yet to show the new prompt. A newer message still cancels the old pending reservation. The ignored end cannot create a reservation, treat a turn as finished or clear a sent record.
+The plugin remembers the reservation and the agent's message time before reading the timeline. If the first agent read fails while the connection is still open, it tries once more. If both reads fail, the first successful agent read after the timeline supplies the baseline. An observed empty message time still counts as an observation, so a first message can supersede it. It ignores an end if another identified turn or an untagged user message follows the first matching provider row. A prompt explicitly in the same turn can steer it. If no provider row matches the hook, an identified prompt from another turn still blocks the end. This freshness check applies even when the hook reports a failure. For the separate question of whether a completion counts as a finish, see [Turn events](#turn-events). A different active turn or an advance in the agent's message time blocks the end even if the timeline has yet to show the new prompt. A newer message still cancels the old pending reservation. The ignored end cannot create a reservation, treat a turn as finished or clear a sent record.
 
 A live plan keeps the initial message time. Before writing a plan or cleaning up for API billing, the plugin rereads the latest 20 items and checks the agent again. If the initial tail had provider IDs, the plugin skips the write if all IDs disappear or the agent cannot be read. A replacement reservation is left alone. A stop for a strictly newer prompt can still create its own reservation in an empty slot when another hook has already canceled the old pending reservation. The hook has no prompt timestamp. If neither read distinguishes a follow-up from the original prompt, especially on timelines without IDs, the plugin can miss it. The reads and write are separate operations.
 
@@ -77,21 +77,21 @@ The plugin compares the latest message time it has observed during the hook with
 
 ### Turn events
 
-A newer message cancels the pending reservation before any event can start a new plan. Both messages and normal completion apply across provider switches. If the agent cannot be read, completion still counts, a stop creates no plan and delivery can detect the message later.
+A newer message cancels the pending reservation before any event can start a new plan. Both messages and normal completion apply across provider switches. If the agent cannot be read, an ordinary finish still counts, a stop creates no plan and delivery can detect the message later.
 
 The table assumes the same provider, no new message and an eligible stop. See [replanning](#replanning) for provider changes.
 
 | Event | Pending reservation | Sent record | None |
 |---|---|---|---|
 | A turn starts | kept | kept | — |
-| A turn delivers only Claude task notifications | kept | kept | — |
-| A turn finishes | canceled as a finished turn | cleared, unrecorded | — |
+| A completion is unconfirmed (defined below) | kept | kept | — |
+| A turn otherwise finishes normally | canceled as a finished turn | cleared, unrecorded | — |
 | A turn fails without a limit | kept | kept | — |
 | A turn is stopped | kept | kept | — |
 | A turn stops at a limit | planned again as a limit reservation, below | a new limit reservation, one more continue counted | a new limit reservation |
 | A turn ends with a detected provider overload (Labs on) | kept without counting or resampling its time | next overload stage, one more continue counted, or give up at a bound | first overload stage |
 
-A completed turn counts as notification-only when its nonblank turn ID matches the last group of provider rows in the timeline tail. Ignore plugin rows. There must be a preceding provider row before the first match so the turn does not appear to start at the cut. From the first match onward, every provider row must carry that same ID and be a `task_notification` tool call with `metadata.synthetic` set to `true` and `metadata.source` set to `claude_task_notification`. Otherwise the usual turn-end rules apply.
+A completion is unconfirmed when the hook has a nonblank turn ID, at least one provider row in the latest 20 timeline items has a nonblank turn ID, and no provider row matches the hook. This can happen when Claude receives a background subagent's result. A completion is also unconfirmed if a provider row precedes the first match and, from that match onward, every provider row has the hook's ID and is a `task_notification` tool call with `metadata.synthetic` set to `true` and `metadata.source` set to `claude_task_notification`. Ignore plugin rows in both checks. A matching prompt alone counts as a row, even if the command produced no output. Without a nonblank hook ID or any provider ID, use the usual turn-end rules.
 
 ### Replanning
 

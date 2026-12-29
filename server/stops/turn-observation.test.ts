@@ -178,6 +178,7 @@ test("what a stop may still plan is read once, last, and refused when the turn o
     ["another turn runs", agent({ activeTurn: { turnId: "turn-2" } }), true, null, false],
     ["a new message", agent({ lastUserMessageAt: T2 }), true, null, false],
     ["turn IDs lost", agent(), true, tail(LIMIT), false],
+    ["the turn's rows left the tail", agent(), true, notification.slice(0, 1), true],
     ["a later turn in the tail", agent(), true, [...tail(LIMIT, "turn-1"), ...tail("More", "turn-2").slice(1)], false],
   ];
   for (const [name, last, tagged, lastTail, admitted] of cases) {
