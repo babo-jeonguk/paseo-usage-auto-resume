@@ -168,7 +168,7 @@ export function scenarios(s) {
       const { token } = await resources.client.createAccessInvitation({ targetKind: 'new_account', targetLabel: label, targetPermissions });
       const client = await host.connectGuest(token, label);
       guests.push(client);
-      const { sessions } = await resources.client.listConnectedClients(), { sessionId } = sessions.find((entry) => entry.accountLabel === label);
+      const { sessions } = await resources.client.listConnectedClients({ includeInternal: true }), { sessionId } = sessions.find((entry) => entry.accountLabel === label);
       return { call: (method, input = {}) => client.invokePluginRpc(PLUGIN, method, input), limitTo: (scope) => resources.client.setAccessSessionScope(sessionId, scope) };
     };
     const seenBy = async ({ call }) => (await call('auto-resume.list')).jobs.filter((row) => row.agentId === agent.id).map(({ id, editable }) => ({ id, editable }));
