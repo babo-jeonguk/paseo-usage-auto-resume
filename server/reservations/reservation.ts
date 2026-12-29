@@ -99,7 +99,7 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
   }
   const planned = retry ? new Date(at.getTime() + RETRY_DELAYS_MS[retries - 1]!).toISOString()
     : dueFor(plan.kind === "reset" ? plan.resetAt : null, at);
-  const identity = kept ? kept.identity ?? (stop.gateway ? undefined : stop.identity) : stop.identity;
+  const identity = kept ? kept.identity ?? (stop.gateway || stop.noticeSlot ? undefined : stop.identity) : stop.identity;
   // `gatewayUrl` may be taken from the stop only together with the stop's identity: removing the trust in a gateway the
   // reservation does not use would otherwise cancel it.
   const gatewayUrl = kept?.gatewayUrl ?? (identity === stop.identity ? stop.gatewayUrl : undefined);

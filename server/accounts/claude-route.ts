@@ -28,13 +28,25 @@ async function settingsEnv(path: string): Promise<Record<string, unknown>> {
   try { return record(record(JSON.parse(new TextDecoder(encoding).decode(bytes))).env); } catch { return {}; }
 }
 
-export async function claudeBaseUrl(env: NodeJS.ProcessEnv, cwd?: string): Promise<string | undefined> {
+export async function readClaudeRoute(env: NodeJS.ProcessEnv, cwd?: string) {
   const managed = MANAGED_SETTINGS[process.platform];
   const layers = await Promise.all([
     join(env.CLAUDE_CONFIG_DIR || join(cliHome(env), ".claude"), "settings.json"),
     ...(cwd ? [join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json")] : []),
     ...(managed ? [managed] : []),
   ].map(settingsEnv));
-  const effective: Record<string, unknown> = Object.assign({}, env, ...layers);
-  return claudeCloudSwitchedOn(effective) ? undefined : string(effective.ANTHROPIC_BASE_URL);
+  const fileEnv: Record<string, unknown> = Object.assign({}, ...layers);
+  const effective: Record<string, unknown> = { ...env, ...fileEnv };
+  const cloud = claudeCloudSwitchedOn(effective);
+  return {
+    url: cloud ? undefined : string(effective.ANTHROPIC_BASE_URL),
+    cloud,
+    otherCloud: ["CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"]
+      .some(key => !["", "false", "0"].includes(String(effective[key] ?? "").toLowerCase())),
+    fileAuth: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].some(key => Object.hasOwn(fileEnv, key)),
+  };
+}
+
+export async function claudeBaseUrl(env: NodeJS.ProcessEnv, cwd?: string): Promise<string | undefined> {
+  return (await readClaudeRoute(env, cwd)).url;
 }

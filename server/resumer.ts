@@ -246,6 +246,7 @@ export function createResumer(options: {
       id: randomUUID(),
       agentId: agent.id, provider: seen.provider, plan, at: overload ? observedAt : at, baseline: admitted.baseline,
       stoppedAt: observedAt.toISOString(), cli: source, identity: bound ? check.identity : undefined, gateway: onGateway(check),
+      noticeSlot: check.noticeSlot,
       gatewayUrl, model: subscriptionModel(agent), launch, background,
     };
     const written = await rows.plan(

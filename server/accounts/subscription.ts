@@ -1,7 +1,7 @@
 import type { SubscriptionReader } from "./account-request";
 import { subscriptionModel } from "../paseo/paseo-types";
 import { trustedUrls } from "../../shared/settings";
-import { cliFor, providerLaunch } from "./provider-config";
+import { cliFor, providerLaunch, storedClaudeCredential } from "./provider-config";
 import { createOpenCodeUsageReader } from "./opencode-usage";
 import { unknownCheck } from "./quota";
 import { throwIfConnectionClosed } from "../paseo/connection";
@@ -44,14 +44,18 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
           const model = subscriptionModel(agent);
           const options = { cwd: agent.cwd, env };
           const command = runtime.command ?? [source];
+          if (source === "codex" && runtime.account?.source === "api_key") return apiCheck();
           // With a command of several words, such as a wrapper with its own arguments, it is unknown which CLI and
           // login the agent runs on.
-          if (command.length !== 1) return unknownCheck();
+          if (command.length !== 1) return runtime.account?.source === "api_key" ? apiCheck() : unknownCheck();
           const binary = command[0]!;
           const request: NativeRequest = { binary, options, model, at, mode,
             trusted: trustedUrls(trustedGateways, agent.provider, source), openedRoute: launch?.route, uncertain: session?.uncertain, ownUrl: launch?.fingerprints?.ANTHROPIC_BASE_URL, gatewayContext };
           if (source === "codex") return await checkCodex(request);
-          return await checkClaude(request);
+          return await checkClaude(request, runtime.account && {
+            provider: agent.provider, account: runtime.account,
+            stored: () => storedClaudeCredential(paseo, config, agent.provider, runtime.account?.source === "api_key" ? "api_key" : "oauth_token"),
+          });
         }
       }
     } catch (error) {

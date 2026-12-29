@@ -1,7 +1,8 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import type { DaemonConfig } from "../paseo/paseo";
+import type { DaemonConfig, Paseo } from "../paseo/paseo";
 import { paseoHome } from "../paseo/paseo-home";
 import { USAGE_SOURCES, type UsageSource } from "../../shared/settings";
 
@@ -129,4 +130,15 @@ export function providerLaunch(config: DaemonConfig, provider: string, daemon: R
     env, ...cmd, emailDir: env[key] || null,
     account: { source: s.credentialSource, configuredDir: path, configuredUrl: s.baseUrl || undefined },
   };
+}
+
+export async function storedClaudeCredential(
+  paseo: Partial<Pick<Paseo, "providers">>, config: DaemonConfig, provider: string, source: "oauth_token" | "api_key",
+): Promise<boolean> {
+  const view = (await paseo.providers?.())?.entries.find(e => e.provider === provider)?.instanceSettings;
+  const key = source === "oauth_token" ? "oauthToken" : "apiKey";
+  if (view?.secretStatus?.[key] !== true || view.values?.credentialSource !== source) return false;
+  const leaf = config.providers[provider] as ProviderEntry | undefined;
+  const saved = claudeSettings.safeParse(leaf?.instanceSettings), seen = claudeSettings.safeParse(view.values);
+  return saved.success && seen.success && isDeepStrictEqual(saved.data, seen.data);
 }

@@ -12,7 +12,7 @@ type GatewayPurpose =
 export type GatewayContext = GatewayPurpose & { holds: () => boolean };
 
 export interface AccountRequest {
-  paseo: Pick<Paseo, "configuration">;
+  paseo: Pick<Paseo, "configuration"> & Partial<Pick<Paseo, "providers">>;
   agent: PaseoAgent;
   source: UsageSource;
   at: Date;

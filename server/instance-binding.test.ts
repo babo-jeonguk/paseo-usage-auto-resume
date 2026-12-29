@@ -20,7 +20,8 @@ test("an opaque slot follows the notice, survives restart, and cannot continue a
     let clock = baseTime, folder = dir, source = "oauth_token", exists = true, url = "", sends = 0, probes = 0;
     const settings = () => ({ credentialSource: source, configDir: { mode: "custom", path: folder }, baseUrl: url });
     const agent = { id: "a", provider: "work", cwd: dir, status: "idle", model: "sonnet",
-      title: "Test", updatedAt: baseTime.toISOString() } as PaseoAgent;
+      title: "Test", updatedAt: baseTime.toISOString(), lastUserMessageAt: null, activeTurn: null,
+      pendingPermissions: [], attentionReason: null, archivedAt: null, labels: {} } as unknown as PaseoAgent;
     const paseo = scriptedPaseo({
       configuration: [() => ({ config: { providers: { work: { extends: "claude", instanceSettings: settings() } } } })],
       providers: [() => ({ entries: [{ provider: "work", instanceSettings: { values: settings(), secretStatus: { oauthToken: exists } } }] })],
