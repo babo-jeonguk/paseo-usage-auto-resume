@@ -1,5 +1,6 @@
 import { cliHome, type CliOptions } from "./cli-launch";
 import { string } from "./native-check";
+import { isExecutableOnlyCommand } from "./provider-config";
 import { fingerprint, NATIVE_ROUTE, routeFingerprint, UNCHECKED_ROUTE, UNREAD_ROUTE } from "../session/session-launch";
 import { record } from "./usage-read";
 
@@ -46,8 +47,8 @@ const codexConfigEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fro
   Object.entries(env).filter(([key]) => CODEX_CONFIG_ENV.has(process.platform === "win32" ? key.toUpperCase() : key)));
 
 async function codexConfig(launchCommand: string[] | undefined, { cwd, env }: CliOptions, read: CodexConfigReader): Promise<Record<string, unknown> | undefined> {
-  const [command, ...rest] = launchCommand ?? ["codex"];
-  if (!command || rest.length) return undefined;
+  const [command] = launchCommand ?? ["codex"];
+  if (!command || !isExecutableOnlyCommand(launchCommand)) return undefined;
   const { config } = record(await read(command, [], { cwd, env: codexConfigEnv(env) }));
   return config && typeof config === "object" ? record(config) : undefined;
 }

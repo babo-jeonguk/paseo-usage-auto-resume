@@ -93,6 +93,10 @@ export interface ProviderLaunch {
   emailDir: string | null;
 }
 
+export function isExecutableOnlyCommand(command: readonly string[] | undefined): boolean {
+  return (command?.length ?? 1) === 1;
+}
+
 export function hasAccountSettings(config: DaemonConfig, provider: string, cli: UsageSource | null | undefined): boolean {
   const entry = config.providers[provider] as ProviderEntry | undefined;
   return (cli === "claude" || cli === "codex") && entry?.instanceSettings !== undefined;

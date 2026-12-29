@@ -10,7 +10,7 @@ import { cliHome } from "./cli-launch";
 import { claudeBilling, type ClaudeRoute, type ClaudeInspection } from "./claude-route";
 import { apiCheck, identityOf, type NativeRequest } from "./native-check";
 import { onGateway, unknownCheck, type SubscriptionCheck } from "./quota";
-import type { ProviderLaunch } from "./provider-config";
+import { isExecutableOnlyCommand, type ProviderLaunch } from "./provider-config";
 import { throwIfConnectionClosed } from "../paseo/connection";
 
 function route(raw: string | undefined, own?: string): string | null {
@@ -26,7 +26,7 @@ export function selectedAccount(
   const account = launch.account;
   if (!account) return PLAIN_SELECTION;
   const command = launch.command ?? [cli];
-  if (command.length !== 1) return UNREAD_SELECTION;
+  if (!isExecutableOnlyCommand(command)) return UNREAD_SELECTION;
   // This is the existing, explicitly supplied automation-token channel, never a Paseo or settings-file secret.
   const automationName = cli === "codex" ? "CODEX_ACCESS_TOKEN" : claude?.credential === "visible-token" ? "CLAUDE_CODE_OAUTH_TOKEN" : undefined;
   const visible = automationName && env[automationName];
@@ -90,7 +90,7 @@ function configuredRoute({ source, launch, request, claude }: Reading): Configur
   const account = launch.account;
   // With a command of several words, such as a wrapper with its own arguments, it is unknown which CLI and login the
   // agent runs on.
-  if ((launch.command ?? [source]).length !== 1)
+  if (!isExecutableOnlyCommand(launch.command))
     return account?.source === "api_key" ? { kind: "api" } : { kind: "unavailable" };
   if (source === "codex") {
     // Codex sends requests to `OPENAI_BASE_URL` when it is set, but its app-server does not report the variable, so the

@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { DaemonConfig, Paseo } from "../paseo/paseo";
-import { cliFor, providerLaunch } from "./provider-config";
+import { cliFor, isExecutableOnlyCommand, providerLaunch } from "./provider-config";
 import { cliHome } from "./cli-launch";
 import type { DiscoveredProvider } from "../../shared/rpc";
 import { GATEWAY_URL_MAX_CHARS, normalizeGatewayUrl, type TrustedGatewayCli, type UsageSource } from "../../shared/settings";
@@ -60,7 +60,8 @@ async function codexEmail(codexHome: string): Promise<string | null> {
 
 async function providerEmail(config: DaemonConfig, provider: string, source: UsageSource): Promise<string | null> {
   if (source !== "codex" && source !== "claude") return null;
-  const { env, account, emailDir } = providerLaunch(config, provider);
+  const { env, account, emailDir, command } = providerLaunch(config, provider);
+  if (account && !isExecutableOnlyCommand(command)) return null;
   if (account && source === "claude") {
     const selected = await readClaudeRoute(env, undefined, account.source);
     if (selected.credential !== "native" || selected.url) return null;

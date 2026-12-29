@@ -1,7 +1,9 @@
 import type { SubscriptionReader } from "./account-request";
 import { subscriptionModel } from "../paseo/paseo-types";
 import { trustedUrls } from "../../shared/settings";
-import { cliFor, hasAccountSettings, providerLaunch, storedClaudeCredential, type ProviderLaunch } from "./provider-config";
+import {
+  cliFor, hasAccountSettings, isExecutableOnlyCommand, providerLaunch, storedClaudeCredential, type ProviderLaunch,
+} from "./provider-config";
 import { createOpenCodeUsageReader } from "./opencode-usage";
 import { unknownCheck } from "./quota";
 import { throwIfConnectionClosed } from "../paseo/connection";
@@ -54,7 +56,7 @@ export function createSubscriptionReader(deps: CodexDeps & ClaudeDeps = {}): Sub
             trusted: trustedUrls(trustedGateways, agent.provider, source), openedRoute: launch?.route,
             uncertain: session?.uncertain, ownUrl: launch?.fingerprints?.ANTHROPIC_BASE_URL, gatewayContext };
           let claude: ClaudeRoute | undefined;
-          if (source === "claude" && command.length === 1) {
+          if (source === "claude" && isExecutableOnlyCommand(command)) {
             try { claude = await readClaudeRoute(env, agent.cwd, runtime.account?.source); }
             catch (error) {
               throwIfConnectionClosed(error);
