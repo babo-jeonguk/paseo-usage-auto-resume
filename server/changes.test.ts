@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { setImmediate as settled } from "node:timers/promises";
 import { test } from "node:test";
 import { createChangeFeed, createChangeSubscriptions } from "./changes";
 import { AccountDenied, type Account } from "./paseo/access";
+
+// Subscriptions wait only on the fakes of a test here, so after one turn of the event loop nothing is left to run.
+const drained = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 const reaching = (confirm: (agentId: string) => Promise<void>): Account => ({
   write: false,
@@ -12,10 +14,14 @@ const reaching = (confirm: (agentId: string) => Promise<void>): Account => ({
 
 function subscriber(subscriptions: ReturnType<typeof createChangeSubscriptions>, account?: Account) {
   const seen: number[] = [], released = new AbortController();
-  let ended: string | undefined;
-  const closed = subscriptions.listen({ push: async (revision) => { seen.push(revision); }, signal: released.signal, account })
-    .then(() => { ended = "quietly"; }, (error: unknown) => { ended = String(error); });
-  return { seen, release: () => released.abort(), ended: async () => { await settled(); return ended; }, closed };
+  let arrived = () => {};
+  const push = async (revision: number) => { seen.push(revision); arrived(); };
+  const closed = subscriptions.listen({ push, signal: released.signal, account }).then(() => "quietly", (error: unknown) => String(error));
+  return {
+    seen, closed, release: () => released.abort(),
+    pushed: async (count: number) => { while (seen.length < count) await new Promise<void>((resolve) => { arrived = resolve; }); },
+    state: () => Promise.race([closed, drained().then(() => "open")]),
+  };
 }
 
 test("a listener that throws does not stop the others", (t) => {
@@ -37,11 +43,11 @@ test("a subscription is told to read as it opens, and then of every change", asy
   const feed = createChangeFeed();
   feed.notify("a1");
   const one = subscriber(createChangeSubscriptions(feed));
-  await settled();
-  assert.equal(one.seen.length, 1);
+  await one.pushed(1);
+  assert.deepEqual(one.seen, [0]);
   feed.notify("a1");
   feed.notify("a2");
-  await settled();
+  await one.pushed(3);
   assert.deepEqual(one.seen, [0, 1, 2]);
 });
 
@@ -50,16 +56,17 @@ test("a subscription stays open until it is aborted or the plugin stops", async 
   const feed = createChangeFeed();
   const subscriptions = createChangeSubscriptions(feed);
   const one = subscriber(subscriptions), two = subscriber(subscriptions);
-  assert.equal(await one.ended(), undefined);
+  assert.equal(await one.state(), "open");
   one.release();
-  assert.deepEqual([await one.ended(), await two.ended()], ["quietly", undefined]);
+  assert.deepEqual([await one.closed, await two.state()], ["quietly", "open"]);
   feed.notify("a1");
-  await settled();
+  await two.pushed(2);
+  await drained();
   assert.deepEqual([one.seen, two.seen], [[0], [0, 1]]);
   subscriptions.clear();
-  assert.equal(await two.ended(), "quietly");
+  assert.equal(await two.closed, "quietly");
   feed.notify("a1");
-  await settled();
+  await drained();
   assert.deepEqual(two.seen, [0, 1]);
 });
 
@@ -72,19 +79,20 @@ test("an account is told nothing of a change it may not read, not even that ther
   }));
   for (const [agentId, seen] of [["hidden", [0]], ["open", [0, 1]], ["hidden", [0, 1]], ["open", [0, 1, 2]]] as const) {
     feed.notify(agentId);
-    await settled();
+    await one.pushed(seen.length);
+    await drained();
     assert.deepEqual([asked.at(-1), one.seen], [agentId, seen]);
   }
-  assert.equal(await one.ended(), undefined);
+  assert.equal(await one.state(), "open");
 });
 
 test("a change whose access could not be checked ends the subscription, so the screen reads again", async () => {
   const feed = createChangeFeed();
   const one = subscriber(createChangeSubscriptions(feed), reaching(async () => { throw new Error("busy"); }));
   feed.notify("a1");
-  assert.equal(await one.ended(), "Error: busy");
+  assert.equal(await one.closed, "Error: busy");
   feed.notify("a2");
-  await settled();
+  await drained();
   assert.deepEqual(one.seen, [0]);
 });
 
@@ -93,9 +101,9 @@ test("a check still running when the subscription ends pushes nothing", async ()
   let allow!: () => void;
   const one = subscriber(createChangeSubscriptions(feed), reaching(() => new Promise((resolve) => { allow = resolve; })));
   feed.notify("a1");
-  await settled();
+  await drained();
   one.release();
   allow();
-  assert.equal(await one.ended(), "quietly");
+  assert.equal(await one.closed, "quietly");
   assert.deepEqual(one.seen, [0]);
 });

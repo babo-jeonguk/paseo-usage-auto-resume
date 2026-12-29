@@ -3,7 +3,6 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
-import { setImmediate } from "node:timers/promises";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { RawPaseo } from "./server/paseo/paseo-adapter";
 import { rawPaseo } from "./server/paseo/test-paseo";
@@ -135,8 +134,10 @@ function entry(t: TestContext, { ownConnection }: { ownConnection: boolean }) {
     },
     subscribe: (as: Caller) => {
       const events: Event[] = [];
-      const { release } = open(changesSubscription.name, as, async (event) => { events.push(event); });
-      return { events, release };
+      let arrived = () => {};
+      const { release } = open(changesSubscription.name, as, async (event) => { events.push(event); arrived(); });
+      const pushed = async (count: number) => { while (events.length < count) await new Promise<void>((resolve) => { arrived = resolve; }); };
+      return { events, pushed, release };
     },
     includeBackground: () => { values = { ...values, resumeBackground: true }; changed(ready(values)); },
   };
@@ -202,21 +203,23 @@ test("a reader sees the reservations and may do nothing else", async (t) => {
 });
 
 test("an account is shown only what it may read, and hears of no other change", { timeout: 5000 }, async (t) => {
+  // A change is stored and announced before its request ends. What follows waits only on the fake connection, so after
+  // one turn of the event loop nothing is left to run.
+  const drained = () => new Promise<void>((resolve) => setImmediate(resolve));
   const host = entry(t, { ownConnection: true });
-  let hidden = true, checks = 0;
+  let hidden = true;
   const as = { permissions: COLLABORATOR, hides: () => hidden };
-  const subscription = host.subscribe({ ...as, hides: () => { checks += 1; return hidden; } });
-  // Paseo's answers here take no time, so a check that has begun has ended, and pushed, by the next turn of the loop.
-  const checked = async (count: number) => { while (checks < count) await setImmediate(); await setImmediate(); };
+  const subscription = host.subscribe(as);
   const note = (text: string) => host.request(setNoteRpc.name, { input: { agentId: row.agentId, id: row.id, note: text } });
   assert.deepEqual(await list(host, as), []);
   assert.deepEqual(await note("one"), { changed: true });
-  await checked(1);
+  await drained();
   assert.deepEqual(subscription.events, [{ revision: 0 }]);
   hidden = false;
   assert.deepEqual((await list(host, as)).map(({ agentId, editable, note: text }) => [agentId, editable, text]), [["a1", true, "one"]]);
   assert.deepEqual(await note(""), { changed: true });
-  await checked(2);
+  await subscription.pushed(2);
+  await drained();
   assert.deepEqual(subscription.events, [{ revision: 0 }, { revision: 1 }]);
   subscription.release();
 });

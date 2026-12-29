@@ -16,7 +16,8 @@ function caller(permissions: readonly string[], answers: RawAnswers = {}, now: r
   const paseo = callerPaseo(createPaseoBinder(), { paseo: raw, account: { permissions } }, service, () => clock.at);
   return { paseo, account: paseo.account!, asked, clock };
 }
-const settled = () => new Promise((resolve) => setImmediate(resolve));
+// Access waits only on the fakes of a test here, so after one turn of the event loop nothing is left to run.
+const drained = () => new Promise<void>((resolve) => setImmediate(resolve));
 const denied = (run: Promise<unknown>) => assert.rejects(run, (error) => error instanceof AccountDenied);
 const titles = (account: Account, ids: string[]) =>
   account.readable(ids, async (read) => read.kind === "found" ? read.agent.title : read.kind).then((map) => [...map].sort());
@@ -54,23 +55,24 @@ const ACCOUNTS = {
   "a manager who lost both": [OWNER, READER],
 } as const;
 const A = "admitted", D = "refused", F = "failed";
-// For each account above, in order: what reading gives, then what changing gives.
-const REACH: Record<string, { agent: (id: unknown) => unknown; read: string[]; write: string[] }> = {
-  "the very conversation": { agent: found, read: [A, A, A, A, A, A], write: [D, A, A, A, D, D] },
+// For each account above, in order: what reading gives, then what changing gives. `row` is what a list shows once admitted.
+const REACH: Record<string, { agent: (id: unknown) => unknown; read: string[]; write: string[]; row?: string }> = {
+  "the very conversation": { agent: found, row: "title of a1", read: [A, A, A, A, A, A], write: [D, A, A, A, D, D] },
   "another whose ID begins the same": { agent: () => found("a1-longer"), read: [D, D, D, D, D, D], write: [D, D, D, D, D, D] },
   "a refusal": { agent: () => { throw refusal(); }, read: [D, D, D, D, D, D], write: [D, D, D, D, D, D] },
-  "no conversation": { agent: () => null, read: [D, D, A, D, A, D], write: [D, D, A, D, D, D] },
-  "a failure": { agent: () => { throw busy; }, read: [F, F, A, F, A, F], write: [D, F, A, F, D, D] },
+  "no conversation": { agent: () => null, row: "missing", read: [D, D, A, D, A, D], write: [D, D, A, D, D, D] },
+  "a failure": { agent: () => { throw busy; }, row: "unreadable", read: [F, F, A, F, A, F], write: [D, F, A, F, D, D] },
 };
 
 test("reach follows what Paseo answers for the conversation and what the account may do now", async () => {
-  for (const [answer, { agent, read, write }] of Object.entries(REACH)) {
+  for (const [answer, { agent, read, write, row }] of Object.entries(REACH)) {
     for (const [index, [who, [session, now]]] of Object.entries(ACCOUNTS).entries()) {
-      const { account } = caller(session, { agent }, now), label = `${who}, ${answer}`;
+      const { account } = caller(session, { agent: (id) => id === "near" ? found(id) : agent(id) }, now), label = `${who}, ${answer}`;
       assert.equal(await outcome(account.confirm("a1", "read")), read[index], `${label}, reading`);
       assert.equal(await outcome(account.confirm("a1", "write")), write[index], `${label}, changing`);
-      const listed = await outcome(titles(account, ["a1"]).then((rows) => { if (rows.length === 0) throw new AccountDenied(); }));
-      assert.equal(listed, read[index], `${label}, listing`);
+      const listed = titles(account, ["a1", "near"]), near = ["near", "title of near"];
+      if (read[index] === F) await assert.rejects(listed, (error) => error === busy, `${label}, listing`);
+      else assert.deepEqual(await listed, read[index] === A ? [["a1", row], near] : [near], `${label}, listing`);
     }
   }
 });
@@ -119,9 +121,9 @@ test("a confirmation counts for one second from the last answer it needed", asyn
       access: async () => { await waits.access; return { currentAccount: { permissions: WRITER } }; },
     });
     const confirmed = account.confirm("a1", "write");
-    await settled();
+    await drained();
     assert.deepEqual([...asked].sort(), ["access", "agent a1"], "neither question waits for the other");
-    for (const [index, name] of order.entries()) { clock.at = 400 * (index + 1); answer[name]!(); await settled(); }
+    for (const [index, name] of order.entries()) { clock.at = 400 * (index + 1); answer[name]!(); await drained(); }
     const counts = await confirmed;
     clock.at = 1_800;
     assert.equal(counts(), true, order.join());
@@ -151,19 +153,21 @@ test("only conversations the account may read are returned", async () => {
   assert.deepEqual(await titles(caller(OWNER, { agent }).account, ids), [["a", "title of a"], ["b", "title of b"], ["gone", "missing"]]);
 });
 
-test("an answer too old by the time the last one arrives is asked for again", async () => {
-  let hidden = false;
+test("an answer too old by the time the last one arrives is asked for again", { timeout: 5000 }, async () => {
+  let hidden = false, quickShown!: () => void;
+  const quick = new Promise<void>((resolve) => { quickShown = resolve; });
   const { account, clock } = caller(READER, {
     agent: async (id) => {
       if (id === "slow") {
-        await settled();
+        await quick;
         clock.at += 1_001;
         hidden = true;
       } else if (hidden) throw refusal();
       return found(id);
     },
   });
-  assert.deepEqual(await titles(account, ["quick", "slow"]), [["slow", "title of slow"]]);
+  const rows = await account.readable(["quick", "slow"], async ({ agent }) => { if (agent!.id === "quick") quickShown(); return "row"; });
+  assert.deepEqual([...rows], [["slow", "row"]]);
 });
 
 test("access that ends while the details of a conversation are read is respected, and slow details are read once", async () => {
