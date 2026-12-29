@@ -120,8 +120,10 @@ Apply these checks in order. Stop at the first blocking outcome. A wait keeps th
 ### Final checks and delivery
 
 1. Check for a [recorded prompt](#new-messages) after the stop. Cancel if found. If the timeline is unavailable, use the agent's message time. This lookup waits until usage permits delivery because reading a closed timeline can reopen the session even if a later check cancels: always on Paseo 0.18.x, and on later versions when Paseo has no saved history for the agent, as after an upgrade. If a closed agent’s session changes during the lookup, run all delivery checks again, once, before continuing.
-2. Read the live agent again, then provider settings. Reapply the provider switch and the checks from subagent through reservation switch. Recheck Labs for overloads and [trust and route](accounts.md#delivery) for gateways. For a reservation with a recorded added-account selection, recheck selection and identity before the claim even on a direct route.
+2. Read the live agent again, then provider settings. Reapply the provider switch and the checks from subagent through reservation switch. Recheck Labs for overloads and [trust and route](accounts.md#delivery) for gateways. For an added account, compare the selection from the successful usage check and the required identity again before the claim, even on a direct route or a row without a stored selection.
 3. [Claim the reservation](#session-changes-and-claims) before sending. A continue reopens a closed session. Record a failed reopen as a failed send. If another turn starts in the gap, steer into it where supported.
+
+If the final identity check cannot confirm the account and has not established a cancellation, an automatic attempt schedules the next authentication check in 15 minutes and clears the user-chosen time flag, using the normal guarded postponement. **Resume now** reports that authentication is unverified and keeps the reservation and time unchanged. A stale session or trust read cannot rewrite a replacement reservation. A confirmed different account or removed trust follows the cancellation rules.
 
 ### Resume now
 
