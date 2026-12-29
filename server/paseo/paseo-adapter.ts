@@ -1,4 +1,6 @@
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import { accessDenied } from "../../shared/access";
+import { ownConnection } from "./access";
 import { throwIfConnectionClosed } from "./connection";
 import type { Paseo } from "./paseo";
 
@@ -13,8 +15,9 @@ export function attachBackgroundPaseo(
   bind: (raw: RawPaseo) => Paseo,
   attach: (host: Paseo) => Promise<void>,
 ): typeof attach | undefined {
-  if (server.paseo) {
-    void attach(bind(server.paseo));
+  const own = ownConnection(server);
+  if (own) {
+    void attach(bind(own));
     return undefined;
   }
   return attach;
@@ -28,13 +31,14 @@ const TAIL_TIMELINE_ITEMS = 20;
  */
 export function createPaseoBinder(): (raw: RawPaseo, denied?: () => Error) => Paseo {
   const unreadableWorkspaces = new Set<string>();
-  return (raw, _denied) => ({
+  return (raw, denied) => ({
     async agent(agentId) {
       try {
         const found = await raw.agents.ref(agentId).refresh();
         return found?.agent != null ? { kind: "found", agent: found.agent, project: found.project } : { kind: "missing", agent: null };
       } catch (cause) {
         throwIfConnectionClosed(cause);
+        if (denied && accessDenied(cause)) throw denied();
         return { kind: "unreadable", agent: null, cause };
       }
     },
@@ -44,6 +48,7 @@ export function createPaseoBinder(): (raw: RawPaseo, denied?: () => Error) => Pa
         page = await raw.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: TAIL_TIMELINE_ITEMS });
       } catch (error) {
         throwIfConnectionClosed(error);
+        if (denied && accessDenied(error)) throw denied();
         page = { error: String(error), entries: [] };
       }
       if (page.error) {
@@ -60,6 +65,7 @@ export function createPaseoBinder(): (raw: RawPaseo, denied?: () => Error) => Pa
         return !!workspace?.background;
       } catch (error) {
         throwIfConnectionClosed(error);
+        if (denied && accessDenied(error)) throw denied();
         if (!unreadableWorkspaces.has(workspaceId)) {
           unreadableWorkspaces.add(workspaceId);
           console.error(`[usage-auto-resume] could not read workspace ${workspaceId}; using the agent's own background flag`, String(error));
@@ -95,6 +101,7 @@ export function createPaseoBinder(): (raw: RawPaseo, denied?: () => Error) => Pa
         return { sent: true };
       } catch (cause) {
         throwIfConnectionClosed(cause);
+        if (denied && accessDenied(cause)) throw denied();
         return { sent: false, cause };
       }
     },

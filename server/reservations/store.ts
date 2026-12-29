@@ -17,7 +17,6 @@ export function createJobStore(path = defaultStorePath(), onChange?: (agentId: s
     noun: "job",
     field: "jobs",
     decode: decodeRow,
-    onChange: () => onChange?.("not implemented"),
   });
 
   return {
@@ -36,7 +35,7 @@ export function createJobStore(path = defaultStorePath(), onChange?: (agentId: s
         if (changed === null) return { rows: rest, result: null };
         const next: StoredRow = changed.state === "settled" ? changed : { ...changed, id: changed.id ?? randomUUID() };
         return { rows: [...rest, next], result: reservationOf(next) };
-      }),
+      }, () => onChange?.(agentId)),
   };
 }
 

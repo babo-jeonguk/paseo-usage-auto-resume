@@ -14,12 +14,11 @@ export function createRowFile<T>(options: {
    * the file would be written over at the next change.
    */
   strict?: boolean;
-  onChange?: () => void;
 }): {
   list(): Promise<T[]>;
   edit<R>(change: (rows: T[]) => { rows?: readonly T[]; result: R }, stored?: () => void): Promise<R>;
 } {
-  const { path, noun, field, decode, strict, onChange } = options;
+  const { path, noun, field, decode, strict } = options;
   // Hooks and the tick change the same file in one process, so every read and change must go through this queue: of two
   // changes that overlap, one could be lost.
   let tail: Promise<unknown> = Promise.resolve();
@@ -102,13 +101,13 @@ export function createRowFile<T>(options: {
 
   return {
     list: () => serialize(read),
-    edit: <R>(change: (rows: T[]) => { rows?: readonly T[]; result: R }) =>
+    edit: <R>(change: (rows: T[]) => { rows?: readonly T[]; result: R }, stored?: () => void) =>
       serialize(async () => {
         const rows = await read();
         const changed = change(rows);
         if (changed.rows !== undefined) {
           await write(changed.rows);
-          onChange?.();
+          stored?.();
         }
         return changed.result;
       }),

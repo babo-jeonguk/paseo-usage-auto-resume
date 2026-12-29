@@ -1,6 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createChangeFeed, createChangeSubscriptions } from "./server/changes";
 import { createHistoryStore } from "./server/reservations/history";
+import { admitting, callerPaseo, ownConnection, READ_PERMISSION, WRITE_PERMISSION, type CallerContext, type CallerPaseo } from "./server/paseo/access";
 import { attachBackgroundPaseo, createPaseoBinder } from "./server/paseo/paseo-adapter";
 import { discoverGateway, discoverProviders } from "./server/accounts/providers";
 import { createResumer } from "./server/resumer";
@@ -44,6 +45,13 @@ export default function contribute(server: PluginServerContext) {
   void resumer.recover();
   // COMPAT(serverPaseo): added in v0.23.0; at that floor attach bind(server.paseo) here and delete attachShared sites.
   const attachShared = attachBackgroundPaseo(server, bind, resumer.attach);
+  const own = ownConnection(server);
+  const service = own ? bind(own) : undefined;
+  const caller = (context: CallerContext): CallerPaseo => {
+    const host = callerPaseo(bind, context, service);
+    void attachShared?.(host);
+    return host;
+  };
 
   // Turning background resumption on must start a scan: stops of background agents were skipped while it was off, and
   // they could otherwise stay without a reservation until the next plugin start.
@@ -87,50 +95,40 @@ export default function contribute(server: PluginServerContext) {
       void attachShared?.(bind(paseo));
     }),
   ];
-  server.handle(changesSubscription, (_input, { paseo, push, signal }) => {
-    void attachShared?.(bind(paseo));
-    return changeSubscriptions.listen({ push: (revision) => push({ revision }), signal });
+  server.handle(admitting(server, changesSubscription, READ_PERMISSION), (_input, context) => {
+    const host = caller(context);
+    return changeSubscriptions.listen({ push: (revision) => context.push({ revision }), signal: context.signal, account: host.account });
   });
-  server.handle(listScheduledRpc, async (_input, { paseo }) => {
-    const host = bind(paseo);
-    void attachShared?.(host);
-    return { jobs: await resumer.listScheduled(host) };
+  server.handle(admitting(server, listScheduledRpc, READ_PERMISSION), async (_input, context) => {
+    return { jobs: await resumer.listScheduled(caller(context)) };
   });
-  server.handle(listHistoryRpc, async (_input, { paseo }) => {
-    const host = bind(paseo);
-    void attachShared?.(host);
-    return { entries: await resumer.listHistory(host) };
+  server.handle(admitting(server, listHistoryRpc, READ_PERMISSION), async (_input, context) => {
+    return { entries: await resumer.listHistory(caller(context)) };
   });
-  server.handle(listProvidersRpc, async (_input, { paseo }) => {
-    const host = bind(paseo);
-    void attachShared?.(host);
-    return { providers: await discoverProviders(host) };
+  server.handle(listProvidersRpc, async (_input, context) => {
+    return { providers: await discoverProviders(caller(context)) };
   });
-  server.handle(discoverGatewayRpc, async (provider, { paseo }) => {
-    const host = bind(paseo);
-    void attachShared?.(host);
-    return discoverGateway(host, provider);
+  server.handle(discoverGatewayRpc, async (provider, context) => {
+    return discoverGateway(caller(context), provider);
   });
-  server.handle(setEnabledRpc, async ({ agentId, id, dueAt, enabled }, { paseo }) => {
-    void attachShared?.(bind(paseo));
+  server.handle(admitting(server, setEnabledRpc, WRITE_PERMISSION), async ({ agentId, id, dueAt, enabled }, context) => {
+    void caller(context);
     return { changed: await resumer.setEnabled(agentId, { id, dueAt }, enabled) };
   });
-  server.handle(setAllEnabledRpc, async ({ enabled, jobs }, { paseo }) => {
-    void attachShared?.(bind(paseo));
+  server.handle(admitting(server, setAllEnabledRpc, WRITE_PERMISSION), async ({ enabled, jobs }, context) => {
+    void caller(context);
     return { changed: await resumer.setAllEnabled(enabled, jobs) };
   });
-  server.handle(rescheduleRpc, async ({ agentId, id, dueAt, newDueAt }, { paseo }) => {
-    void attachShared?.(bind(paseo));
+  server.handle(admitting(server, rescheduleRpc, WRITE_PERMISSION), async ({ agentId, id, dueAt, newDueAt }, context) => {
+    void caller(context);
     return resumer.reschedule(agentId, { id, dueAt }, newDueAt);
   });
-  server.handle(setNoteRpc, async ({ agentId, id, note }, { paseo }) => {
-    void attachShared?.(bind(paseo));
+  server.handle(admitting(server, setNoteRpc, WRITE_PERMISSION), async ({ agentId, id, note }, context) => {
+    void caller(context);
     return resumer.setNote(agentId, { id }, note);
   });
-  server.handle(resumeNowRpc, async ({ agentId, id, dueAt }, { paseo }) => {
-    const host = bind(paseo);
-    void attachShared?.(host);
-    return resumer.resumeNow(host, agentId, { id, dueAt });
+  server.handle(admitting(server, resumeNowRpc, WRITE_PERMISSION), async ({ agentId, id, dueAt }, context) => {
+    return resumer.resumeNow(caller(context), agentId, { id, dueAt });
   });
   const timer = setInterval(() => void resumer.tick().catch(report), TICK_MS);
 
