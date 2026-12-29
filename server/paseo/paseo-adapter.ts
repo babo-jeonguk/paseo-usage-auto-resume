@@ -1,12 +1,25 @@
-import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { throwIfConnectionClosed } from "./connection";
 import type { Paseo } from "./paseo";
 
 export type RawPaseo = Pick<PluginHandlerContext["paseo"], "agents" | "config" | "providers" | "workspaces">;
 
+// COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 attach bind(server.paseo) at entry and remove this.
+export function attachBackgroundPaseo(
+  server: PluginServerContext & { readonly paseo?: RawPaseo },
+  bind: (raw: RawPaseo) => Paseo,
+  attach: (host: Paseo) => Promise<void>,
+): typeof attach | undefined {
+  if (server.paseo) {
+    void attach(bind(server.paseo));
+    return undefined;
+  }
+  return attach;
+}
+
 const TAIL_TIMELINE_ITEMS = 20;
 
-/** Paseo gives a plugin its API only inside a hook or a request, so each hook or request needs a `Paseo` of its own. */
+/** Bind operations to the supplied connection; workspace read warnings are shared for one plugin lifetime. */
 export function createPaseoBinder(): (raw: RawPaseo) => Paseo {
   const unreadableWorkspaces = new Set<string>();
   return (raw) => ({

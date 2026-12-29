@@ -1,7 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createChangeFeed, createChangeSubscriptions } from "./server/changes";
 import { createHistoryStore } from "./server/reservations/history";
-import { createPaseoBinder } from "./server/paseo/paseo-adapter";
+import { attachBackgroundPaseo, createPaseoBinder } from "./server/paseo/paseo-adapter";
 import { discoverGateway, discoverProviders } from "./server/accounts/providers";
 import { createResumer } from "./server/resumer";
 import { createJobStore } from "./server/reservations/store";
@@ -42,6 +42,8 @@ export default function contribute(server: PluginServerContext) {
   });
   const report = (error: unknown) => console.error("[usage-auto-resume] hook failed", String(error));
   void resumer.recover();
+  // COMPAT(serverPaseo): added in v0.23.0; at that floor attach bind(server.paseo) here and delete attachShared sites.
+  const attachShared = attachBackgroundPaseo(server, bind, resumer.attach);
 
   // Turning background resumption on must start a scan: stops of background agents were skipped while it was off, and
   // they could otherwise stay without a reservation until the next plugin start.
@@ -63,72 +65,73 @@ export default function contribute(server: PluginServerContext) {
     promptSettings.subscribe(() => void resumer.reconcileOverload().catch(report)),
     server.addHook("agent.turn.before", async (event, { paseo }) => {
       const host = bind(paseo);
-      void resumer.attach(host);
+      void attachShared?.(host);
       void resumer.onTurnStarted(event.agent, host).catch(report);
     }),
     server.addHook("agent.turn.after", async (event, { paseo }) => {
       const host = bind(paseo);
-      void resumer.attach(host);
+      void attachShared?.(host);
       void resumer.onTurnEnded(event, host).catch(report);
     }),
     server.addHook("agent.archive.after", async (event, { paseo }) => {
-      void resumer.attach(bind(paseo));
+      void attachShared?.(bind(paseo));
       void resumer.forget(event.agent.id).catch(report);
     }),
-    server.addHook("agent.permission.before", async (_event, { paseo }) => void resumer.attach(bind(paseo))),
-    server.addHook("agent.create.after", async (_event, { paseo }) => void resumer.attach(bind(paseo))),
+    // COMPAT(serverPaseo): added in v0.23.0; remove these two attachment-only hooks once floor >= v0.23.0.
+    ...(attachShared ? [
+      server.addHook("agent.permission.before", async (_event, { paseo }) => void attachShared(bind(paseo))),
+      server.addHook("agent.create.after", async (_event, { paseo }) => void attachShared(bind(paseo))),
+    ] : []),
     server.addHook("agent.close.after", async (event, { paseo }) => {
       resumer.sessionClosed(event.agent.id);
-      void resumer.attach(bind(paseo));
+      void attachShared?.(bind(paseo));
     }),
   ];
   server.handle(changesSubscription, (_input, { paseo, push, signal }) => {
-    void resumer.attach(bind(paseo));
+    void attachShared?.(bind(paseo));
     changeSubscriptions.listen((revision) => {
       void push({ revision }).catch((error) => console.error("[usage-auto-resume] could not push a change", String(error)));
     }, signal);
   });
-  // Opening the screen must also call `resumer.attach`: after a restart the plugin has no Paseo API and sends no due
-  // reservation until a hook or a request brings one, and this request may be the first.
   server.handle(listScheduledRpc, async (_input, { paseo }) => {
     const host = bind(paseo);
-    void resumer.attach(host);
+    void attachShared?.(host);
     return { jobs: await resumer.listScheduled(host) };
   });
   server.handle(listHistoryRpc, async (_input, { paseo }) => {
     const host = bind(paseo);
-    void resumer.attach(host);
+    void attachShared?.(host);
     return { entries: await resumer.listHistory(host) };
   });
   server.handle(listProvidersRpc, async (_input, { paseo }) => {
     const host = bind(paseo);
-    void resumer.attach(host);
+    void attachShared?.(host);
     return { providers: await discoverProviders(host) };
   });
   server.handle(discoverGatewayRpc, async (provider, { paseo }) => {
     const host = bind(paseo);
-    void resumer.attach(host);
+    void attachShared?.(host);
     return discoverGateway(host, provider);
   });
   server.handle(setEnabledRpc, async ({ agentId, id, dueAt, enabled }, { paseo }) => {
-    void resumer.attach(bind(paseo));
+    void attachShared?.(bind(paseo));
     return { changed: await resumer.setEnabled(agentId, { id, dueAt }, enabled) };
   });
   server.handle(setAllEnabledRpc, async ({ enabled, jobs }, { paseo }) => {
-    void resumer.attach(bind(paseo));
+    void attachShared?.(bind(paseo));
     return { changed: await resumer.setAllEnabled(enabled, jobs) };
   });
   server.handle(rescheduleRpc, async ({ agentId, id, dueAt, newDueAt }, { paseo }) => {
-    void resumer.attach(bind(paseo));
+    void attachShared?.(bind(paseo));
     return resumer.reschedule(agentId, { id, dueAt }, newDueAt);
   });
   server.handle(setNoteRpc, async ({ agentId, id, note }, { paseo }) => {
-    void resumer.attach(bind(paseo));
+    void attachShared?.(bind(paseo));
     return resumer.setNote(agentId, { id }, note);
   });
   server.handle(resumeNowRpc, async ({ agentId, id, dueAt }, { paseo }) => {
     const host = bind(paseo);
-    void resumer.attach(host);
+    void attachShared?.(host);
     return resumer.resumeNow(host, agentId, { id, dueAt });
   });
   const timer = setInterval(() => void resumer.tick().catch(report), TICK_MS);
