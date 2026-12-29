@@ -62,6 +62,7 @@ export interface Stop {
   cli?: ResumeJob["cli"];
   identity?: string;
   gateway?: boolean;
+  noticeSlot?: true;
   gatewayUrl?: string;
   model?: string;
   launch?: ResumeJob["launch"];

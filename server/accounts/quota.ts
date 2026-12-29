@@ -12,6 +12,7 @@ export interface SubscriptionCheck {
   windows?: QuotaWindow[];
   gateway?: string | null;
   cliChanged?: { to: UsageSource | null };
+  noticeSlot?: true;
 }
 
 export const onGateway = (check: SubscriptionCheck): boolean => check.gateway !== undefined;
