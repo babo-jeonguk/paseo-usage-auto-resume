@@ -70,12 +70,27 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
   const pluginInfo = async () => { const j = JSON.parse(await paseo('plugin', 'ls', PLUGIN, '--json')); return Array.isArray(j) ? j.find((p) => p.id === PLUGIN) ?? j[0] : j; };
   const pluginDir = async () => { const i = await pluginInfo(); return i.path ?? i.directory ?? i.dir; };
   const pluginRevision = async () => { const i = await pluginInfo(); return i.installation?.currentRevision ?? i.commit ?? i.revision ?? ''; };
-  const patchInstalled = async () => {
-    const dir = await pluginDir();
-    const entry = join(dir, 'index.server.ts');
-    await writeFile(entry, patchEntry(await readFile(entry, 'utf8'), files));
+  const reloadEntry = async () => {
     await resources.client.reloadPlugin(PLUGIN);
     await waitFor(async () => (await rpc('auto-resume.list').catch(() => null))?.jobs, 'plugin answering after reload', 90000);
+  };
+  const patchInstalled = async () => {
+    const file = join(await pluginDir(), 'index.server.ts');
+    await writeFile(file, patchEntry(await readFile(file, 'utf8'), files));
+    await reloadEntry();
+  };
+  const withAccountFixtures = async (accounts, run) => {
+    const file = join(await pluginDir(), 'index.server.ts');
+    const original = await readFile(file, 'utf8');
+    const installed = patchEntry(original, files, accounts);
+    try {
+      await writeFile(file, installed);
+      await reloadEntry();
+      return await run();
+    } finally {
+      await writeFile(file, original);
+      await reloadEntry();
+    }
   };
   const discovered = (wanted, what, timeout) => waitFor(async () => {
     const ids = (await rpc('auto-resume.providers').catch(() => ({ providers: [] }))).providers.map((p) => p.id);
@@ -172,7 +187,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
 
   return {
     resources, paseo, defaultMark, jobsFile, historyFile, get workspace() { return workspace; }, rpc, readJobs, readHistory, writeJobs, replaceFile: replace, jobOf, editJob, setUsage, setModel, allRequests,
-    writeSettings, setResumeBackground, newContinues, pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors: logErrors, openWorkspace, mkAgent, taskOf, timelineRows, timelineText,
+    writeSettings, setResumeBackground, newContinues, pluginDir, pluginRevision, patchInstalled, withAccountFixtures, discovered, pluginLogLines, pluginErrors: logErrors, openWorkspace, mkAgent, taskOf, timelineRows, timelineText,
     readAgent, agentStatus, agentCount, outcomeCount, probeFor, afterContinue, judgeContinue, hit,
   };
 }

@@ -1,53 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { waitFor } from './waits.mjs';
-
-function once(source, from, to) {
-  assert.equal(source.split(from).length, 2, 'fixture seam changed');
-  return source.replace(from, () => to);
-}
-
-async function withNativeFixtures(s, seats, control, run) {
-  const file = join(await s.pluginDir(), 'server', 'accounts', 'codex-usage.ts');
-  const original = await readFile(file, 'utf8');
-  const inputs = JSON.stringify(seats);
-  let patched = once(original, 'const codex = deps.codex ?? codexSnapshot;', [
-    'const fixtures = ' + inputs + ';',
-    'const codex: NonNullable<CodexDeps["codex"]> = async (binary, args, options) => {',
-    '  const real = await codexSnapshot(binary, args, options);',
-    '  const seat = fixtures.find(s => s.dir === real.home && s.dir === options.env.CODEX_HOME);',
-    '  if (!seat || record(record(real.config).config).model_provider !== seat.route) throw new Error("unexpected simulation home");',
-    '  return { home: real.home, account: { account: { type: "chatgpt", email: seat.email } },',
-    '    config: { config: { model_provider: "openai" } }, authStatus: { authMethod: "chatgpt" } };',
-    '};',
-  ].join('\n'));
-  patched = once(patched, 'const { json } = nativeHttp(deps.fetch ?? fetch);', [
-    'const { json } = nativeHttp(async (url, init) => {',
-    '  if (String(url) !== "https://chatgpt.com/backend-api/wham/usage") throw new Error("unexpected simulation URL");',
-    '  const headers = new Headers(init?.headers);',
-    '  const seat = fixtures.find(s => headers.get("ChatGPT-Account-Id") === s.id && headers.get("Authorization") === "Bearer " + s.access);',
-    '  if (!seat) throw new Error("unexpected simulation account");',
-    '  const state = JSON.parse(await readFile(' + JSON.stringify(control) + ', "utf8"))[seat.id];',
-    '  return new Response(JSON.stringify({ account_id: seat.id, rate_limit: { primary_window: {',
-    '    used_percent: state.used, reset_at: state.reset } } }), { status: 200 });',
-    '});',
-  ].join('\n'));
-  const reload = async () => {
-    await s.resources.client.reloadPlugin('usage-auto-resume');
-    await waitFor(async () => (await s.rpc('auto-resume.list').catch(() => null))?.jobs,
-      'plugin ready after fixture reload', 90000);
-  };
-  try {
-    await writeFile(file, patched);
-    await reload();
-    return await run();
-  } finally {
-    await writeFile(file, original);
-    await reload();
-  }
-}
 
 export async function accountInstances(s, seats, root) {
   const control = join(root, 'account-windows.json');
@@ -55,10 +9,12 @@ export async function accountInstances(s, seats, root) {
   const ends = [new Date(now + 40 * 60000).toISOString(), new Date(now + 90 * 60000).toISOString()];
   const used = [100, 100];
   async function publish() {
-    await s.replaceFile(control, JSON.stringify(Object.fromEntries(seats.map(({ id }, i) => [id, { used: used[i], reset: ends[i] }]))));
+    await s.replaceFile(control, JSON.stringify(Object.fromEntries(seats.map(({ workspace }, i) =>
+      [workspace, { used: used[i], reset: ends[i] }]))));
   }
   await publish();
-  return withNativeFixtures(s, seats, control, async () => {
+  assert.equal(new Set(seats.flatMap(({ id, workspace }) => [id, workspace])).size, seats.length * 2);
+  return s.withAccountFixtures({ seats, control }, async () => {
     const shown = (await s.rpc('auto-resume.providers')).providers;
     const jobs = [], agents = [];
     for (const [i, seat] of seats.entries()) {
@@ -75,7 +31,7 @@ export async function accountInstances(s, seats, root) {
         }, 'new account reservation ' + seat.id, 180000, 500);
         assert.equal(job.provider, seat.id);
         assert.equal(job.model, 'gpt-fake');
-        const identity = createHash('sha256').update(JSON.stringify(['codex', seat.id, 'gpt-fake'])).digest('hex');
+        const identity = createHash('sha256').update(JSON.stringify(['codex', seat.workspace, 'gpt-fake'])).digest('hex');
         assert.equal(job.identity, identity);
         jobs.push(job);
       } finally {
