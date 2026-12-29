@@ -48,19 +48,30 @@ function rawEnvironment(config: DaemonConfig, provider: string): Record<string, 
   return env;
 }
 
+export interface ProviderLaunch {
+  env: NodeJS.ProcessEnv;
+  command?: string[];
+  account?: {
+    source: "cli_login" | "api_key" | "oauth_token";
+    configuredDir?: string;
+    configuredUrl?: string;
+  };
+  emailDir: string | null;
+}
+
 /**
  * This must match how Paseo's daemon resolves `extends`: the environments of the chain are merged, while the nearest
  * command replaces the others.
  */
-export function providerLaunch(config: DaemonConfig, provider: string): { env: Record<string, string>; command?: string[] } {
+export function providerLaunch(config: DaemonConfig, provider: string, _daemon: Readonly<NodeJS.ProcessEnv> = process.env): ProviderLaunch {
   const env = Object.fromEntries(
     Object.entries(rawEnvironment(config, provider)).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
   );
   for (const item of lineage(config, provider)) {
     if (!item) throw new Error("Cyclic provider inheritance");
-    if (item.entry?.command) return { env, command: item.entry.command };
+    if (item.entry?.command) return { env, command: item.entry.command, emailDir: null };
   }
-  return { env };
+  return { env, emailDir: null };
 }
 
 export function accountDirectoryOverride(

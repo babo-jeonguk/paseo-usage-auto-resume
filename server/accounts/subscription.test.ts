@@ -920,3 +920,41 @@ test("a Codex configuration that leaves its own service in any way is no native 
   }
   assert.equal(fetches, 3);
 });
+
+const instancePaseo = (
+  cli: "claude" | "codex", settings: Record<string, unknown>, env: Record<string, string> = {},
+  status: Record<string, boolean> | null = { oauthToken: true, apiKey: true }, provider = "work",
+) => scriptedPaseo({
+  configuration: [{ config: { providers: { [provider]: { extends: cli, env, instanceSettings: settings } } } }],
+  providers: [{ entries: [{ provider, ...(status ? { instanceSettings: { values: settings, secretStatus: status } } : {}) }] }],
+});
+
+test("both native login probes and their quota requests use the selected folder", async t => {
+  const root = await mkdtemp(join(tmpdir(), "uar-two-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const cli of ["claude", "codex"] as const) {
+    for (const name of ["one", "two"]) {
+      const dir = join(root, cli + name), email = name + "@example.invalid";
+      await mkdir(dir);
+      await writeFile(join(dir, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: { account_id: name, access_token: name } }));
+      const asked: string[] = [];
+      const read = createSubscriptionReader({
+        run: async (_bin, _args, { env }) => { asked.push(String(env.CLAUDE_CONFIG_DIR));
+          return JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "max", orgId: name, email }); },
+        readClaudeCredentials: async env => { asked.push(String(env.CLAUDE_CONFIG_DIR)); return { accessToken: name, expiresAt: at.getTime() + 60_000 }; },
+        codex: async (_bin, _args, { env }) => { asked.push(String(env.CODEX_HOME));
+          return { account: { account: { type: "chatgpt", email } }, authStatus: { authMethod: "chatgpt" }, config: { config: {} } }; },
+        fetch: async (url, init) => {
+          asked.push(new Headers(init?.headers).get("authorization") ?? "no bearer");
+          if (String(url).endsWith("/profile")) return response({ account: { uuid: name, email }, organization: { uuid: name } });
+          return response(cli === "claude" ? { five_hour: { utilization: name === "one" ? 100 : 10, resets_at: until } }
+            : { account_id: name, rate_limit: { primary_window: { used_percent: name === "one" ? 100 : 10, reset_at: until } } });
+        },
+      });
+      const field = cli === "claude" ? "configDir" : "codexHome";
+      const result = await read({ paseo: instancePaseo(cli, { [field]: { mode: "custom", path: dir } }), source: cli, agent: agent("work"), at });
+      assert.equal(result.status, name === "one" ? "limited" : "ready");
+      assert.deepEqual(asked, cli === "claude" ? [dir, dir, "Bearer " + name, "Bearer " + name] : [dir, "Bearer " + name]);
+    }
+  }
+});

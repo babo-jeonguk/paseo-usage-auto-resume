@@ -21,7 +21,17 @@ export interface Paseo {
   isBackground(agent: Pick<PaseoAgent, "background" | "workspaceId">): Promise<boolean>;
   configuration(): Promise<{ readonly config: DaemonConfig }>;
   scanCandidates(): Promise<{ readonly entries: ReadonlyArray<{ readonly agent: PaseoAgent }> }>;
-  providers(): Promise<{ readonly entries: ReadonlyArray<{ provider: string; label?: string | null; enabled?: boolean }> }>;
+  providers(): Promise<{
+    readonly entries: ReadonlyArray<{
+      provider: string;
+      label?: string | null;
+      enabled?: boolean;
+      instanceSettings?: {
+        values?: Readonly<Record<string, unknown>>;
+        secretStatus?: Readonly<Record<string, boolean>>;
+      };
+    }>;
+  }>;
   labels(): Promise<Map<string, string>>;
   /**
    * Paseo's `send` must be called before the first `await`, so that nothing can change between the caller's last check

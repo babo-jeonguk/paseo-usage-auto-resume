@@ -167,3 +167,32 @@ test("gateway discovery skips a stale provider selection, a command with argumen
   }
   assert.deepEqual(launched, []);
 });
+
+test("settings name the selected CLI login, not the login stored beside a secret or a refused launch", async t => {
+  const h = await homes(t);
+  for (const cli of ["claude", "codex"] as const) {
+    const field = cli === "claude" ? "configDir" : "codexHome";
+    const dir = cli === "claude" ? await h.claude("c", { oauthAccount: { emailAddress: "work@example.invalid" } })
+      : await h.codex("x", { id_token: jwt({ email: "work@example.invalid" }) });
+    const login = { [field]: { mode: "custom", path: dir }, credentialSource: "cli_login" };
+    for (const [settings, expected] of [
+      [login, "work@example.invalid"], [{ ...login, credentialSource: "api_key" }, null],
+      [{ ...login, baseUrl: "https://a.example/v1" }, null], [{ ...login, credentialSource: "oauth_token" }, null],
+      [{ [field]: { mode: "broken" } }, null],
+    ] as const) {
+      const [entry] = await discover([{ provider: "work", label: "Work" }], { work: { extends: cli, instanceSettings: settings } });
+      assert.equal(entry?.account, expected);
+      assert.equal(entry?.label, "Work");
+    }
+    for (const source of ["api_key", "cli_login"]) {
+      const paseo = scriptedPaseo({
+        configuration: [{ config: { providers: { work: { extends: cli, instanceSettings: { ...login, credentialSource: source, baseUrl: " https://a.example/v1 " } } } } }],
+        providers: [{ entries: [{ provider: "work" }] }],
+      });
+      let probes = 0;
+      assert.deepEqual(await discoverGateway(paseo, { id: "work", cli }, async () => { probes++; return {}; }),
+        { url: cli === "claude" ? "https://a.example/v1" : null });
+      assert.equal(probes, 0);
+    }
+  }
+});

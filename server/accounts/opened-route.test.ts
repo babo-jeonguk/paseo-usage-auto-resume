@@ -98,3 +98,16 @@ test("an opening without a route, one that names no CLI yet and one that fails a
   assert.ok(claude.route instanceof Error, "a settings file of Claude's");
   assert.deepEqual(claude.asked, []);
 });
+
+test("opening uses account settings first, then session env; a forced Codex API provider never reads TOML", async () => {
+  const added = (cli: "codex" | "claude", settings: Record<string, unknown>, own: Env = {}): Opening => ({
+    ...opening(cli, {}, own), config: { providers: { work: { extends: cli, instanceSettings: settings } } },
+  });
+  assert.equal((await told(added("claude", { baseUrl: A }))).route, AT_A);
+  assert.equal((await told(added("claude", { baseUrl: A }, { ANTHROPIC_BASE_URL: B }))).route, AT_B);
+  assert.deepEqual(await told(added("codex", { baseUrl: A }), TRUSTING, CUSTOM),
+    { route: AT_A + ":" + FROM_ENVIRONMENT, asked: ["settings"] });
+  assert.deepEqual(await told(added("codex", { credentialSource: "api_key" }), TRUSTING, CUSTOM),
+    { route: "unread", asked: ["settings"] });
+  assert.ok((await told(added("claude", { configDir: { mode: "typo" } }))).route instanceof Error);
+});
