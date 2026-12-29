@@ -22,6 +22,10 @@ export const SelectionSchema = z.union([selectionValue, z.literal(UNCLASSIFIED_S
   .optional().catch(UNREAD_SELECTION);
 export const StopSelectionSchema = z.union([selectionValue, z.literal(UNSEEN_SELECTION)])
   .optional().catch(UNREAD_SELECTION);
+export function isAddedSelection(_selection: string | undefined): boolean { throw new Error("not implemented"); }
+export function isSelectionDigest(_selection: string | undefined): _selection is string { throw new Error("not implemented"); }
+export function isUnavailableSelection(_selection: string | undefined): boolean { throw new Error("not implemented"); }
+export function selectedAtOpening(_selection: string | undefined): string | undefined { throw new Error("not implemented"); }
 const addedSwitch = (key: string) => (addedCloudSwitches as readonly string[]).includes(key);
 // Claude's cloud switches are not secret, and their exact value matters: `0` turns one off.
 const SAFE_ENV = [

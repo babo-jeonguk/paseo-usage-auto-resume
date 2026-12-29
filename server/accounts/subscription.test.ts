@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { PaseoAgent } from "../paseo/paseo-types";
 import { stalledBody } from "./test-responses";
@@ -1124,31 +1125,108 @@ test("the API-key selector and base URL take precedence; gateway trust belongs t
   assert.equal(probes, 0);
 });
 
-test("an old bound slot can be rechecked, but a legacy endpoint or a blank is not a slot", async t => {
-  const dir = await claudeHome(t);
-  const read = createSubscriptionReader({
-    run: async () => { throw Error("no process"); }, fetch: async () => { throw Error("no network"); },
+const savedIdentity = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+
+test("older gateway and typed-slot bindings use their historical identity inputs, not the current reader's answer", async t => {
+  const dir = resolve(await claudeHome(t));
+  let probes = 0;
+  const forbidden = async (): Promise<never> => { probes++; throw Error("unexpected native transport"); };
+  const read = createSubscriptionReader({ run: forbidden, fetch: forbidden, readClaudeCredentials: forbidden });
+  const routeAtGateway = savedIdentity("usage-auto-resume/token", "ANTHROPIC_BASE_URL", "https://gateway.example");
+  const gatewayIdentity = savedIdentity("trusted-gateway", "claude", "https://gateway.example", "gpt-6-astra", null);
+  const legacyLaunch = (url: string) => ({
+    env: {}, authEnv: {}, cli: "claude" as const,
+    ...(url ? { route: routeAtGateway } : {}),
   });
-  const oldSession = (req: AccountRequest): AccountRequest => ({
-    ...req, session: { tokens: undefined, launch: req.session?.launch &&
-      { env: {}, authEnv: {}, cli: "claude", ...(req.session.launch.route ? { route: req.session.launch.route } : {}) } },
-  });
-  for (const [source, url] of [["oauth_token", ""], ["oauth_token", GATEWAY], ["api_key", GATEWAY]]) {
-    const p = instancePaseo("claude", { credentialSource: source, configDir: { mode: "custom", path: dir }, baseUrl: url });
+  const deliver = (identity: string | undefined) =>
+    ({ for: "delivery" as const, identity, holds: () => true });
+
+  // A released ordinary Claude gateway still accepts the exact endpoint identity saved by that version.
+  const ordinary: AccountRequest = {
+    paseo: api({ work: { extends: "claude", env: {
+      CLAUDE_CONFIG_DIR: dir, ANTHROPIC_BASE_URL: GATEWAY, ANTHROPIC_AUTH_TOKEN: "fixture",
+      CLAUDE_CODE_USE_BEDROCK: "0", CLAUDE_CODE_USE_VERTEX: "0", CLAUDE_CODE_USE_FOUNDRY: "0",
+    } } }),
+    agent: agent("work"), source: "claude", at, trustedGateways: trust("work", "claude", GATEWAY),
+    session: route(legacyLaunch(GATEWAY)),
+  };
+  const existing = await read({ ...ordinary, gatewayContext: deliver(gatewayIdentity) });
+  assert.deepEqual(existing, { auth: "subscription", status: "ready", identity: gatewayIdentity, gateway: gatewayIdentity });
+  assert.deepEqual(await read({ ...ordinary, mode: "identity", gatewayContext: deliver(gatewayIdentity) }),
+    { ...existing, status: "unknown" });
+
+  // A native typed slot and its gateway wrapper are not released yet. Pin both digest inputs from now on.
+  for (const url of ["", GATEWAY]) {
+    const settings = { credentialSource: "oauth_token", configDir: { mode: "custom", path: dir }, baseUrl: url };
+    const p = instancePaseo("claude", settings);
+    const urlDigest = url ? routeAtGateway : null;
+    const slot = savedIdentity("paseo/claude/oauth-slot/v1", "work", "gpt-6-astra",
+      dir, dir, null, dir, dir, urlDigest, urlDigest);
+    const expected = url ? savedIdentity("paseo-oauth-gateway", slot, gatewayIdentity) : slot;
+    const expectedSelection = savedIdentity("paseo/selected-account/v1", "work", "claude", "claude",
+      "oauth_token", dir, urlDigest, null, dir, null, dir, dir, urlDigest, "stored-token");
     const req = await instanceRequest(p, "claude", { trustedGateways: trust("work", "claude", GATEWAY) });
-    const good = await read(req);
-    assert.ok(good.identity);
-    const reread = (identity?: string) => read({ ...oldSession(req),
-      gatewayContext: { for: "delivery", identity, holds: () => true } });
-    assert.deepEqual(await reread(), { auth: "unknown", status: "unknown" });
-    const bound = await reread(good.identity);
-    if (source === "oauth_token") assert.deepEqual([bound.identity, bound.status], [good.identity, "ready"]);
-    else assert.deepEqual(bound, { auth: "unknown", status: "unknown" });
+    assert.equal(req.session?.launch?.selection, expectedSelection);
+    const fresh = await read(req);
+    assert.equal(fresh.identity, expected);
+    assert.equal(fresh.status, "ready");
+    assert.equal(fresh.gateway, url ? expected : undefined);
+
+    // Supply the historical binding *before* calling the reader. There is no selection in this legacy row.
+    const old: AccountRequest = { ...req, session: route(legacyLaunch(url)) };
+    assert.deepEqual(await read({ ...old, gatewayContext: deliver(undefined) }),
+      { auth: "unknown", status: "unknown" });
+    const bound = await read({ ...old, gatewayContext: deliver(expected) });
+    assert.deepEqual([bound.identity, bound.status, bound.recheckSelection], [expected, "ready", expectedSelection]);
+    const identity = await read({ ...old, mode: "identity", gatewayContext: deliver(expected) });
+    assert.deepEqual([identity.identity, identity.auth, identity.status], [expected, "subscription", "unknown"]);
+
+    // The endpoint-only hash is not the typed slot and cannot prove it.
+    // Returning the actual different identity lets delivery cancel, not authorize the old row.
+    const endpoint = await read({ ...old, gatewayContext: deliver(gatewayIdentity) });
+    assert.notEqual(endpoint.identity, gatewayIdentity);
+    assert.equal(endpoint.status, "unknown");
   }
+
+  // Using a typed API key behind a trusted route does not make an older endpoint-only hash account evidence.
+  const key = instancePaseo("claude", { credentialSource: "api_key", configDir: { mode: "custom", path: dir }, baseUrl: GATEWAY });
+  const keyReq: AccountRequest = { ...ordinary, paseo: key };
+  assert.deepEqual(await read({ ...keyReq, gatewayContext: deliver(gatewayIdentity) }),
+    { auth: "unknown", status: "unknown" });
+  assert.deepEqual(await read({ ...keyReq, gatewayContext: deliver(undefined) }),
+    { auth: "unknown", status: "unknown" });
+  assert.equal(probes, 0);
 });
 
-test("older native login rows lacking an opening digest remain verifiable", async t => {
-  const dir = await claudeHome(t);
+test("the earlier Codex gateway provider-name and endpoint binding still verify", async () => {
+  const endpoint = "https://gateway.example", name = "custom";
+  const urlHash = savedIdentity("usage-auto-resume/token", "ANTHROPIC_BASE_URL", endpoint);
+  const nameHash = savedIdentity("usage-auto-resume/token", "CODEX_PROVIDER", name);
+  const expected = savedIdentity("trusted-gateway", "codex", endpoint, "gpt-6-astra", name);
+  let nativeReads = 0, http = 0;
+  const snapshot = codexGateway(endpoint);
+  const read = createSubscriptionReader({
+    codex: async () => { nativeReads++; return snapshot(); },
+    fetch: async () => { http++; throw Error("this gateway has no pooled usage key"); },
+  });
+  const req: AccountRequest = {
+    paseo: api({ work: { extends: "codex", env: { OPENAI_BASE_URL: "", CODEX_ACCESS_TOKEN: "" } } }),
+    agent: agent("work"), source: "codex", at,
+    trustedGateways: trust("work", "codex", endpoint),
+    session: route({ env: {}, authEnv: {}, cli: "codex", route: urlHash + ":" + nameHash }),
+    gatewayContext: { for: "delivery", identity: expected, holds: () => true },
+  };
+  assert.deepEqual(await read({ ...req, mode: "identity" }), {
+    auth: "subscription", status: "unknown", identity: expected, gateway: expected,
+  });
+  assert.deepEqual(await read(req), {
+    auth: "subscription", status: "ready", identity: expected, gateway: expected,
+  });
+  assert.deepEqual([nativeReads, http], [2, 0]);
+});
+
+test("older native login rows verify independently supplied released account identities", async t => {
+  const dir = resolve(await claudeHome(t));
   await writeFile(join(dir, "auth.json"), JSON.stringify({ auth_mode: "chatgpt",
     tokens: { account_id: "legacy-seat", access_token: "fixture" } }));
   const email = "legacy@example.invalid";
@@ -1166,14 +1244,43 @@ test("older native login rows lacking an opening digest remain verifiable", asyn
   for (const cli of ["claude", "codex"] as const) {
     const field = cli === "claude" ? "configDir" : "codexHome";
     const p = instancePaseo(cli, { credentialSource: "cli_login", [field]: { mode: "custom", path: dir } });
+    const expected = cli === "claude"
+      ? savedIdentity("claude", "legacy-account", "legacy-org", "gpt-6-astra")
+      : savedIdentity("codex", "legacy-seat", "gpt-6-astra");
+    const expectedSelection = cli === "claude"
+      ? savedIdentity("paseo/selected-account/v1", "work", "claude", "claude", "cli_login",
+          dir, null, null, dir, null, dir, dir, null, "native")
+      : savedIdentity("paseo/selected-account/v1", "work", "codex", "codex", "cli_login",
+          dir, null, null, dir, dir, false);
+    const observed = await instanceRequest(p, cli);
+    assert.equal(observed.session?.launch?.selection, expectedSelection);
     const req: AccountRequest = { paseo: p, source: cli, at, agent: agent("work"),
       session: route({ env: {}, authEnv: {}, cli }) };
-    const blank = await read({ ...req,
-      gatewayContext: { for: "delivery", identity: undefined, holds: () => true } });
-    assert.equal(blank.status, "limited");
-    assert.ok(blank.identity);
-    assert.equal(blank.stopSelection, undefined);
-    assert.deepEqual(await read({ ...req,
-      gatewayContext: { for: "delivery", identity: blank.identity, holds: () => true } }), blank);
+    const deliver = (identity: string | undefined) =>
+      ({ for: "delivery" as const, identity, holds: () => true });
+    const blank = await read({ ...req, gatewayContext: deliver(undefined) });
+    assert.deepEqual([blank.auth, blank.status, blank.identity, blank.stopSelection],
+      ["subscription", "limited", expected, undefined]);
+    const bound = await read({ ...req, gatewayContext: deliver(expected) });
+    assert.deepEqual(bound, blank);
+    assert.deepEqual(await read({ ...req, mode: "identity", gatewayContext: deliver(expected) }),
+      { auth: "subscription", status: "unknown", identity: expected });
   }
+});
+
+test("an added account's explicit Codex token rotation cannot replace its visible selection even on the same seat", async t => {
+  const dir = await claudeHome(t);
+  const { read, envs } = accessTokenReader(() => ({}));
+  const settings = { credentialSource: "cli_login", codexHome: { mode: "custom", path: dir } };
+  const original = instancePaseo("codex", settings, { CODEX_ACCESS_TOKEN: ACCESS_TOKEN });
+  const changed = instancePaseo("codex", settings, { CODEX_ACCESS_TOKEN: "at-fixture-rotated-token" });
+  const first = await instanceRequest(original, "codex");
+  const expected = savedIdentity("codex", "workspace-a", "user-a", "gpt-6-astra");
+  assert.equal((await read(first)).identity, expected);
+  const got = await read({ ...first, paseo: changed });
+  assert.deepEqual([got.auth, got.identity, got.selectionChanged], ["unknown", undefined, true]);
+  assert.equal(envs.length, 1, "the replacement token must not verify the old opening");
+  const fresh = await instanceRequest(changed, "codex");
+  assert.equal((await read(fresh)).identity, expected, "the seat did not change; the selection did");
+  assert.notEqual(first.session?.launch?.selection, fresh.session?.launch?.selection);
 });

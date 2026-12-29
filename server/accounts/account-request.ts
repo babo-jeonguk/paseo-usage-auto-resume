@@ -8,7 +8,7 @@ import type { AssessedRoute, SessionRoute } from "../session/session-freshness";
 export type CheckMode = "identity" | "usage";
 type GatewayPurpose =
   | { for: "planning"; observed: boolean }
-  | { for: "delivery"; identity: string | undefined; stopSelection?: string };
+  | { for: "delivery"; identity: string | undefined; stopSelection?: string; checkedSelection?: string };
 export type GatewayContext = GatewayPurpose & { holds: () => boolean };
 
 export interface AccountRequest {

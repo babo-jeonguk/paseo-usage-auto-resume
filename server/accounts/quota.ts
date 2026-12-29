@@ -15,6 +15,8 @@ export interface SubscriptionCheck {
   noticeSlot?: true;
   selectionChanged?: true;
   stopSelection?: string;
+  /** A successful added-account usage check must compare this selection again before a claim. */
+  recheckSelection?: string;
 }
 
 export const onGateway = (check: SubscriptionCheck): boolean => check.gateway !== undefined;
