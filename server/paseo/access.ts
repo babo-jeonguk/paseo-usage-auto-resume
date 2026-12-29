@@ -55,44 +55,41 @@ export function callerPaseo(
   if (!service) return bind(context.paseo);
   const connection = bind(context.paseo, () => new AccountDenied());
   const permissions = context.account?.permissions ?? [];
+  const write = permissions.includes(WRITE_PERMISSION);
   const manages = permissions.includes(MANAGE_PERMISSION);
 
-  const currentAllows = async (permission: string): Promise<void> => {
+  const currentPermissions = async (): Promise<readonly string[]> => {
     // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 remove the missing-`access` branch.
     const access = context.paseo.access;
     if (!access) throw new AccountDenied();
-    let status;
     try {
-      status = await access.status();
+      const status = await access.status();
+      return status.currentAccount.permissions;
     } catch (error) {
       if (accessDenied(error)) throw new AccountDenied();
       throw error;
     }
-    if (!status.currentAccount.permissions.includes(permission)) throw new AccountDenied();
   };
 
-  const inReach = async (agentId: string, read: AgentRead): Promise<void> => {
-    if (read.kind === "found") {
-      if (read.agent.id !== agentId) throw new AccountDenied();
-      return;
+  const reach = async (agentId: string, need: "read" | "write"): Promise<{ read: AgentRead; at: number }> => {
+    if (need === "write" && !write) throw new AccountDenied();
+    const agentRead = connection.agent(agentId);
+    const permissionsRead = need === "write" || manages ? currentPermissions() : null;
+    // An answer that does not decide this read may still fail, so it must not go unhandled.
+    void permissionsRead?.catch(() => undefined);
+    const read = await agentRead;
+    if (read.kind === "found" && read.agent.id !== agentId) throw new AccountDenied();
+    const current = read.kind === "found" && need === "read" ? [] : await (permissionsRead ?? []);
+    if (need === "write" && !current.includes(WRITE_PERMISSION)) throw new AccountDenied();
+    if (read.kind === "found" || (manages && current.includes(MANAGE_PERMISSION))) {
+      return { read, at: elapsed() };
     }
-    if (!manages) {
-      if (read.kind === "unreadable") throw read.cause;
-      throw new AccountDenied();
-    }
-    await currentAllows(MANAGE_PERMISSION);
+    if (read.kind === "unreadable") throw read.cause;
+    throw new AccountDenied();
   };
 
   const confirm = async (agentId: string, need: "read" | "write"): Promise<() => boolean> => {
-    if (need === "write" && !permissions.includes(WRITE_PERMISSION)) throw new AccountDenied();
-    let read: AgentRead;
-    if (need === "write") {
-      [read] = await Promise.all([connection.agent(agentId), currentAllows(WRITE_PERMISSION)]);
-    } else {
-      read = await connection.agent(agentId);
-    }
-    await inReach(agentId, read);
-    const at = elapsed();
+    const { at } = await reach(agentId, need);
     return () => elapsed() - at <= ACCESS_CONFIRMED_MS;
   };
 
@@ -100,9 +97,7 @@ export function callerPaseo(
     const kept = new Map<string, { value: T; at: number }>();
     const readOne = async (id: string): Promise<{ read: AgentRead; at: number } | null> => {
       try {
-        const read = await connection.agent(id);
-        await inReach(id, read);
-        return { read, at: elapsed() };
+        return await reach(id, "read");
       } catch (error) {
         if (error instanceof AccountDenied) return null;
         throw error;
@@ -134,7 +129,7 @@ export function callerPaseo(
     ...connection,
     configuration: () => service.configuration(),
     account: {
-      write: permissions.includes(WRITE_PERMISSION),
+      write,
       confirm,
       readable,
     },

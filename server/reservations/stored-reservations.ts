@@ -105,7 +105,8 @@ export function createStoredReservations(deps: {
     account: Account | undefined,
     decide: (current: ResumeJob | null, row: StoredRow | null) => Decision<T>,
   ): Promise<T> {
-    // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 remove the branch without an account.
+    // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 remove the branch without an account and require
+    // `account` in the four changes.
     if (!account) return transact(agentId, decide);
     for (;;) {
       const counts = await account.confirm(agentId, "write");

@@ -317,6 +317,7 @@ export function createResumer(options: {
   async function resumeNow(paseo: CallerPaseo, agentId: string, pin: Required<Pin>): Promise<ResumeNowResult> {
     await ready();
     let job: ResumeJob | null, counts: (() => boolean) | undefined;
+    // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 require `paseo.account` and remove `counts &&`.
     do {
       counts = await paseo.account?.confirm(agentId, "write");
       job = (await rows.list()).find((entry) => entry.agentId === agentId) ?? null;

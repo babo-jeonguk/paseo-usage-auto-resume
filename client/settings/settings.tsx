@@ -38,6 +38,7 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
   const jobs = useQuery({
     queryKey: jobsQueryKey(host.id),
     queryFn: () => readOrDenied(async () => (await listScheduled({})).jobs),
+    refetchInterval: 120_000,
   });
   const pending = new Map<string, number>();
   for (const job of granted(jobs.data) ?? []) {
