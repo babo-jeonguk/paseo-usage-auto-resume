@@ -27,7 +27,6 @@ import { bodyLineHeight, chipText, fontSizes, smallText } from "../common/text-s
 import { listEdits } from "./reservation-edits";
 import { useScheduleChanges } from "./use-changes";
 import { SpokenText } from "./spoken-text";
-import { agentOpener } from "./open-agent";
 
 type Theme = PluginScreenProps["theme"];
 
@@ -484,7 +483,7 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
   const move = useMutation(edits.move);
   const toggleAll = useMutation(edits.bulk);
 
-  const openAgent = agentOpener(navigation);
+  const openAgent = navigation ? (agentId: string) => navigation.openAgent({ agentId }) : undefined;
   const jobs = query.data ?? [];
   const summary = summaryLabels(jobs);
   const bulk = bulkAction(jobs);

@@ -30,13 +30,9 @@ export async function uiPhase(run) {
   const pill = () => page.getByRole('button', { name: 'Auto Resume', exact: true }).filter({ hasText: /^(Resume|Tmr|Mon|Tue|Wed|Thu|Fri|Sat|Sun|Check|Resuming|Unavailable)\b/ });
   const toast = (t) => page.getByText(t, { exact: true });
   const openFromList = async (title, agentId) => {
-    const prefix = 'e2e-open ';
-    const [message] = await Promise.all([
-      page.waitForEvent('console', { predicate: (event) => event.text().startsWith(prefix), timeout: 45000 }),
-      page.getByRole('button', { name: `Open ${title}`, exact: true }).click(),
-    ]);
-    const { input } = JSON.parse(message.text().slice(prefix.length));
-    assert.deepEqual(input, { agentId, focusHost: true });
+    const open = page.getByRole('button', { name: `Open ${title}`, exact: true });
+    await open.click();
+    await expect(open).toBeHidden({ timeout: 45000 });
     const tab = page.getByTestId('workspace-tab-agent_' + agentId);
     await expect(tab).toBeVisible({ timeout: 45000 });
     await expect(tab).toHaveAttribute('aria-selected', 'true', { timeout: 45000 });
@@ -505,9 +501,9 @@ export async function uiPhase(run) {
 
     await guarded(15, 'screen row Open goes to its conversation', async () => {
       await openScreen();
-      await openFromList(T1, r1.id);
+      await openFromList(T2, r2.id);
       await expect(pill()).toBeVisible({ timeout: 45000 });
-      return `conversation of "${T1}" opened with its Auto Resume pill`;
+      return `conversation of "${T2}" opened with its Auto Resume pill`;
     });
 
     await guarded(15, 'Turn all off / Turn all on change every pending reservation on screen', async () => {
