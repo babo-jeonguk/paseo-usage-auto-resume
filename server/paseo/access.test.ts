@@ -16,6 +16,7 @@ function caller(permissions: readonly string[], answers: RawAnswers = {}, now: r
   const paseo = callerPaseo(createPaseoBinder(), { paseo: raw, account: { permissions } }, service, () => clock.at);
   return { paseo, account: paseo.account!, asked, clock };
 }
+const settled = () => new Promise((resolve) => setImmediate(resolve));
 const denied = (run: Promise<unknown>) => assert.rejects(run, (error) => error instanceof AccountDenied);
 const titles = (account: Account, ids: string[]) =>
   account.readable(ids, async (read) => read.kind === "found" ? read.agent.title : read.kind).then((map) => [...map].sort());
@@ -24,8 +25,10 @@ test("a permission is declared only on a host that gives the plugin its own conn
   const contract = { name: "auto-resume.list" };
   const own = rawPaseo({});
   assert.deepEqual(admitting({ paseo: own }, contract, "workspace.read"), { name: "auto-resume.list", permissions: ["workspace.read"] });
+  assert.equal(ownConnection({ paseo: own }), own);
+  // COMPAT(serverPaseo): added in v0.23.0, remove these two assertions once floor >= v0.23.0.
   assert.deepEqual(admitting({}, contract, "workspace.read"), contract);
-  assert.deepEqual([ownConnection({ paseo: own }), ownConnection({})], [own, undefined]);
+  assert.equal(ownConnection({}), undefined);
 });
 
 // COMPAT(serverPaseo): added in v0.23.0, remove this case once floor >= v0.23.0.
@@ -42,51 +45,100 @@ test("the plugin reads the configuration an account may not read, and the accoun
   assert.deepEqual(asked, ["agent a1"]);
 });
 
-test("a conversation is confirmed only when Paseo gives this account that very conversation", async () => {
-  const refused = () => { throw refusal(); }, unknown = () => null, namedByPrefix = () => found("a1-longer");
-  for (const agent of [refused, unknown, namedByPrefix]) {
-    for (const need of ["read", "write"] as const) await denied(caller(WRITER, { agent }).account.confirm("a1", need));
-  }
-  const busy = new Error("busy"), lost = new Error("Daemon client closed");
-  for (const failure of [busy, lost]) {
-    await assert.rejects(caller(WRITER, { agent: () => { throw failure; } }).account.confirm("a1", "read"), (error) => error === failure);
-  }
-  await caller(READER).account.confirm("a1", "read");
-});
+const busy = new Error("busy");
+const outcome = (run: Promise<unknown>) => run.then(
+  () => "admitted", (error: unknown) => error instanceof AccountDenied ? "refused" : error === busy ? "failed" : `unexpected ${String(error)}`);
+const ACCOUNTS = {
+  "a reader": [READER, READER], "a writer": [WRITER, WRITER], "a manager": [OWNER, OWNER],
+  "a manager who lost managing": [OWNER, WRITER], "a manager who lost writing": [OWNER, ["workspace.read", "daemon.manage"]],
+  "a manager who lost both": [OWNER, READER],
+} as const;
+const A = "admitted", D = "refused", F = "failed";
+// For each account above, in order: what reading gives, then what changing gives.
+const REACH: Record<string, { agent: (id: unknown) => unknown; read: string[]; write: string[] }> = {
+  "the very conversation": { agent: found, read: [A, A, A, A, A, A], write: [D, A, A, A, D, D] },
+  "another whose ID begins the same": { agent: () => found("a1-longer"), read: [D, D, D, D, D, D], write: [D, D, D, D, D, D] },
+  "a refusal": { agent: () => { throw refusal(); }, read: [D, D, D, D, D, D], write: [D, D, D, D, D, D] },
+  "no conversation": { agent: () => null, read: [D, D, A, D, A, D], write: [D, D, A, D, D, D] },
+  "a failure": { agent: () => { throw busy; }, read: [F, F, A, F, A, F], write: [D, F, A, F, D, D] },
+};
 
-test("a change needs write access both in this session and in the account now", async () => {
-  assert.deepEqual([caller(READER).account.write, caller(WRITER).account.write], [false, true]);
-  await caller(WRITER).account.confirm("a1", "write");
-  await denied(caller(READER, {}, WRITER).account.confirm("a1", "write"));
-  await denied(caller(WRITER, {}, READER).account.confirm("a1", "write"));
-  await caller(WRITER, {}, READER).account.confirm("a1", "read");
-});
-
-test("who manages the host still reaches a conversation that is gone or unreadable, but not a refused one", async () => {
-  for (const agent of [() => null, () => { throw new Error("busy"); }]) {
-    await caller(OWNER, { agent }).account.confirm("a1", "write");
-  }
-  await denied(caller(OWNER, { agent: () => { throw refusal(); } }).account.confirm("a1", "read"));
-  await denied(caller(OWNER, { agent: () => found("a1-longer") }).account.confirm("a1", "read"));
-});
-
-test("who no longer manages the host reaches no conversation that is gone or unreadable", async () => {
-  for (const agent of [() => null, () => { throw new Error("busy"); }]) {
-    const { account } = caller(OWNER, { agent }, WRITER);
-    await denied(account.confirm("a1", "read"));
-    await denied(account.confirm("a1", "write"));
-    assert.deepEqual(await titles(account, ["a1"]), []);
+test("reach follows what Paseo answers for the conversation and what the account may do now", async () => {
+  for (const [answer, { agent, read, write }] of Object.entries(REACH)) {
+    for (const [index, [who, [session, now]]] of Object.entries(ACCOUNTS).entries()) {
+      const { account } = caller(session, { agent }, now), label = `${who}, ${answer}`;
+      assert.equal(await outcome(account.confirm("a1", "read")), read[index], `${label}, reading`);
+      assert.equal(await outcome(account.confirm("a1", "write")), write[index], `${label}, changing`);
+      const listed = await outcome(titles(account, ["a1"]).then((rows) => { if (rows.length === 0) throw new AccountDenied(); }));
+      assert.equal(listed, read[index], `${label}, listing`);
+    }
   }
 });
 
-test("a confirmation counts for one second", async () => {
-  const { account, clock } = caller(WRITER);
-  clock.at = 5;
-  const counts = await account.confirm("a1", "write");
-  clock.at = 1_005;
-  assert.equal(counts(), true);
-  clock.at += 1;
-  assert.equal(counts(), false);
+test("a connection that ended is a failure for everybody", async () => {
+  const lost = new Error("Daemon client closed");
+  for (const permissions of [WRITER, OWNER]) {
+    const { account } = caller(permissions, { agent: () => { throw lost; } });
+    for (const run of [account.confirm("a1", "read"), account.confirm("a1", "write"), titles(account, ["a1"])]) {
+      await assert.rejects(run, (error) => error === lost);
+    }
+  }
+});
+
+test("a session without write access changes nothing, whatever the account may do elsewhere", async () => {
+  const { account, asked } = caller(READER, {}, WRITER);
+  assert.deepEqual([account.write, caller(WRITER).account.write], [false, true]);
+  await denied(account.confirm("a1", "write"));
+  assert.deepEqual(asked, []);
+});
+
+test("current permissions that Paseo refuses or fails to give count only where they decide", { timeout: 5000 }, async () => {
+  for (const [access, needed] of [[() => { throw refusal(); }, D], [() => { throw busy; }, F]] as const) {
+    assert.equal(await outcome(caller(WRITER, { access }).account.confirm("a1", "write")), needed);
+    const gone = caller(OWNER, { access, agent: () => null }).account;
+    assert.equal(await outcome(gone.confirm("a1", "read")), needed);
+    assert.equal(await outcome(caller(OWNER, { access }).account.confirm("a1", "read")), A);
+    assert.equal(await outcome(caller(OWNER, { access, agent: () => found("a1-longer") }).account.confirm("a1", "write")), D);
+  }
+  assert.equal(await outcome(caller(OWNER, { access: () => new Promise(() => {}) }).account.confirm("a1", "read")), A);
+});
+
+test("one answer about the account decides a change, not two that never held together", async () => {
+  const answers = [WRITER, ["workspace.read", "daemon.manage"]];
+  const { account } = caller(OWNER, { agent: () => null, access: () => ({ currentAccount: { permissions: answers.shift() ?? [] } }) });
+  await denied(account.confirm("a1", "write"));
+});
+
+test("a confirmation counts for one second from the last answer it needed", async () => {
+  for (const order of [["agent", "access"], ["access", "agent"]] as const) {
+    const answer: Record<string, () => void> = {};
+    const gate = (name: string) => new Promise<void>((resolve) => { answer[name] = resolve; });
+    const waits = { agent: gate("agent"), access: gate("access") };
+    const { account, asked, clock } = caller(WRITER, {
+      agent: async (id) => { await waits.agent; return found(id); },
+      access: async () => { await waits.access; return { currentAccount: { permissions: WRITER } }; },
+    });
+    const confirmed = account.confirm("a1", "write");
+    await settled();
+    assert.deepEqual([...asked].sort(), ["access", "agent a1"], "neither question waits for the other");
+    for (const [index, name] of order.entries()) { clock.at = 400 * (index + 1); answer[name]!(); await settled(); }
+    const counts = await confirmed;
+    clock.at = 1_800;
+    assert.equal(counts(), true, order.join());
+    clock.at = 1_801;
+    assert.equal(counts(), false, order.join());
+  }
+});
+
+test("a row kept for who manages the host is judged again once it is old", async () => {
+  for (const end of ["refused", "no longer managing"] as const) {
+    let ended = false;
+    const { account, clock } = caller(OWNER, {
+      agent: () => { if (ended && end === "refused") throw refusal(); return null; },
+      access: () => ({ currentAccount: { permissions: ended && end === "no longer managing" ? WRITER : OWNER } }),
+    });
+    assert.deepEqual([...await account.readable(["a1"], async () => { clock.at += 1_001; ended = true; return "row"; })], [], end);
+  }
 });
 
 test("only conversations the account may read are returned", async () => {
@@ -99,19 +151,12 @@ test("only conversations the account may read are returned", async () => {
   assert.deepEqual(await titles(caller(OWNER, { agent }).account, ids), [["a", "title of a"], ["b", "title of b"], ["gone", "missing"]]);
 });
 
-test("a read that fails is not taken as a refusal", async () => {
-  const busy = new Error("busy");
-  const agent = (id: unknown) => { if (id === "b") throw busy; return found(id); };
-  await assert.rejects(titles(caller(READER, { agent }).account, ["a", "b"]), (error) => error === busy);
-  assert.deepEqual(await titles(caller(OWNER, { agent }).account, ["a", "b"]), [["a", "title of a"], ["b", "unreadable"]]);
-});
-
 test("an answer too old by the time the last one arrives is asked for again", async () => {
   let hidden = false;
   const { account, clock } = caller(READER, {
     agent: async (id) => {
       if (id === "slow") {
-        await new Promise((resolve) => setImmediate(resolve));
+        await settled();
         clock.at += 1_001;
         hidden = true;
       } else if (hidden) throw refusal();

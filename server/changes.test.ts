@@ -70,8 +70,11 @@ test("an account is told nothing of a change it may not read, not even that ther
     asked.push(agentId);
     if (agentId === "hidden") throw new AccountDenied();
   }));
-  for (const agentId of ["hidden", "open", "hidden", "open"]) { feed.notify(agentId); await settled(); }
-  assert.deepEqual([asked, one.seen], [["hidden", "open", "hidden", "open"], [0, 1, 2]]);
+  for (const [agentId, seen] of [["hidden", [0]], ["open", [0, 1]], ["hidden", [0, 1]], ["open", [0, 1, 2]]] as const) {
+    feed.notify(agentId);
+    await settled();
+    assert.deepEqual([asked.at(-1), one.seen], [agentId, seen]);
+  }
   assert.equal(await one.ended(), undefined);
 });
 
