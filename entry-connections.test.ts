@@ -7,7 +7,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { RawPaseo } from "./server/paseo/paseo-adapter";
 import { rawPaseo } from "./server/paseo/test-paseo";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, providerSettings } from "./shared/settings";
-import { listScheduledRpc, type ScheduledJob } from "./shared/rpc";
+import { changesSubscription, discoverGatewayRpc, listHistoryRpc, listProvidersRpc, listScheduledRpc, rescheduleRpc, resumeNowRpc, setAllEnabledRpc, setEnabledRpc, setNoteRpc, type ScheduledJob } from "./shared/rpc";
 
 let contribute: typeof import("./index.server").default;
 let home: string;
@@ -15,6 +15,20 @@ const previousHome = process.env.PASEO_HOME;
 const row = { id: "connection-row", agentId: "a1", provider: "codex", resetAt: null,
   dueAt: "2099-01-01T00:00:00.000Z", baseline: null, stoppedAt: "2026-01-01T00:00:00.000Z",
   attempts: 0, retries: 0, state: "pending", enabled: true, background: false };
+
+const absent = { agentId: "absent", id: "absent", dueAt: row.dueAt };
+const REQUESTS: Record<string, object> = {
+  [changesSubscription.name]: {},
+  [listScheduledRpc.name]: {},
+  [listHistoryRpc.name]: {},
+  [listProvidersRpc.name]: {},
+  [discoverGatewayRpc.name]: { id: "codex", cli: "codex" },
+  [setEnabledRpc.name]: { ...absent, enabled: true },
+  [setAllEnabledRpc.name]: { enabled: true, jobs: [absent] },
+  [rescheduleRpc.name]: { ...absent, newDueAt: row.dueAt },
+  [setNoteRpc.name]: { ...absent, note: "" },
+  [resumeNowRpc.name]: absent,
+};
 
 before(async () => {
   home = await mkdtemp(join(tmpdir(), "uar-connections-"));
@@ -30,81 +44,96 @@ after(async () => {
   if (home) await rm(home, { recursive: true, force: true });
 });
 
-type List = (input: object, context: { paseo: RawPaseo }) => Promise<{ jobs: ScheduledJob[] }>;
-type Close = (event: { agent: { id: string } }, context: { paseo: RawPaseo }) => Promise<void>;
+type Request = (input: object, context: { paseo: RawPaseo; push: () => Promise<void>; signal: AbortSignal }) => unknown;
 const ready = <T,>(values: T) => ({ status: "ready" as const, revision: "1", values });
 
-function entry(t: TestContext, modern: boolean) {
+function observed() {
+  const seen: string[] = [];
+  let wake: (() => void) | undefined;
+  return {
+    add: (who: string) => { seen.push(who); wake?.(); },
+    next: async () => {
+      if (!seen.length) await new Promise<void>((resolve) => { wake = resolve; });
+      return seen.shift();
+    },
+  };
+}
+
+// COMPAT(serverPaseo): added in v0.23.0, remove `ownConnection` once floor >= v0.23.0 and keep its true branches.
+function entry(t: TestContext, { ownConnection }: { ownConnection: boolean }) {
   let values = { ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: false };
   let changed!: (current: ReturnType<typeof ready<typeof values>>) => void;
-  let list!: List, closeHook!: Close;
-  let callerOpen = true;
-  const scans: string[] = [];
-  let wake: (() => void) | undefined;
-  const scanned = (who: string) => { scans.push(who); wake?.(); };
-  const nextScan = async () => {
-    if (!scans.length) await new Promise<void>((resolve) => { wake = resolve; });
-    wake = undefined;
-    return scans.shift();
-  };
+  let requestEnded = false;
+  const requests = new Map<string, Request>();
+  const scans = observed(), backgroundReads = observed();
+  const agent = (id: string, title: string, background: boolean) => ({ id, provider: "claude", title, status: "idle", background,
+    workspaceId: null, archivedAt: null, lastUserMessageAt: null, activeTurn: null, pendingPermissions: [],
+    attentionReason: null, labels: {}, updatedAt: new Date().toISOString() });
   const connection = (name: string) => rawPaseo({
     config: () => ({ config: { providers: {} } }),
-    list: () => { scanned(name); return { entries: [] }; },
-    providers: () => ({ entries: [] }),
-    agent: (id) => ({ agent: { id, provider: "codex", title: name, status: "idle", background: false,
-      workspaceId: null, archivedAt: null, lastUserMessageAt: null, activeTurn: null, pendingPermissions: [],
-      attentionReason: null, labels: {}, updatedAt: row.stoppedAt }, project: null }),
+    list: () => { scans.add(name); return { entries: [{ agent: agent("background", "Background", true) }] }; },
+    providers: () => ({ entries: [{ provider: "codex" }] }),
+    agent: (id) => ({ agent: agent(String(id), name, false), project: null }),
+    // A scan reads a background agent's timeline only while background agents are resumed.
+    tail: () => { backgroundReads.add(name); return { entries: [], error: null }; },
   }, () => {
-    if (name === "caller" && !callerOpen) {
-      scanned("expired caller");
+    if (name === "caller" && requestEnded) {
+      backgroundReads.add("ended caller");
       throw new Error("Caller-scoped context.paseo cannot be used after its handler returned");
     }
   });
-  const shared = connection(modern ? "plugin" : "shared");
-  const caller = modern ? connection("caller") : shared;
+  const own = connection(ownConnection ? "plugin" : "shared");
+  const caller = ownConnection ? connection("caller") : own;
   const server = {
-    ...(modern ? { paseo: shared } : {}),
+    ...(ownConnection ? { paseo: own } : {}),
     registerSettings: (schema: unknown) => schema === providerSettings ? {
       read: async () => ready(values),
       subscribe: (listener: typeof changed) => { changed = listener; return () => {}; },
     } : { read: async () => ready(DEFAULT_RESUME_SETTINGS), subscribe: () => () => {} },
-    handle: (contract: unknown, handler: List) => { if (contract === listScheduledRpc) list = handler; },
-    addHook: (name: string, handler: Close) => {
-      if (name === "agent.close.after") closeHook = handler;
-      return () => {};
-    },
+    handle: (contract: { name: string }, handler: Request) => { requests.set(contract.name, handler); },
+    addHook: () => () => {},
   };
   t.after(contribute(server as unknown as PluginServerContext));
   return {
-    nextScan,
-    closeAnotherAgent: () => closeHook({ agent: { id: "another" } }, { paseo: shared }),
-    openList: async () => {
-      try { return (await list({}, { paseo: caller })).jobs.find((job) => job.id === row.id)?.title; }
-      finally { if (modern) callerOpen = false; }
+    requestNames: () => [...requests.keys()],
+    scannedOver: scans.next,
+    backgroundReadOver: backgroundReads.next,
+    request: async (name: string) => {
+      const released = new AbortController();
+      try { return await requests.get(name)!(REQUESTS[name]!, { paseo: caller, push: async () => {}, signal: released.signal }); }
+      finally { released.abort(); requestEnded = true; }
     },
     includeBackground: () => { values = { ...values, resumeBackground: true }; changed(ready(values)); },
   };
 }
 
 test("startup reads the plugin's scan candidates before a hook or request", { timeout: 5000 }, async (t) => {
-  const host = entry(t, true);
-  assert.equal(await host.nextScan(), "plugin");
+  assert.equal(await entry(t, { ownConnection: true }).scannedOver(), "plugin");
 });
 
-test("the caller sees its own title; after the request the rescan uses the plugin connection", { timeout: 5000 }, async (t) => {
-  const host = entry(t, true);
-  await host.closeAnotherAgent();
-  assert.equal(await host.nextScan(), "plugin");
-  assert.equal(await host.openList(), "caller");
-  host.includeBackground();
-  assert.equal(await host.nextScan(), "plugin");
+test("a request reads over the connection it came with", { timeout: 5000 }, async (t) => {
+  const { jobs } = await entry(t, { ownConnection: true }).request(listScheduledRpc.name) as { jobs: ScheduledJob[] };
+  assert.equal(jobs.find((job) => job.id === row.id)?.title, "caller");
 });
 
-// COMPAT(serverPaseo): added in v0.23.0; remove this shared-connection case once floor >= v0.23.0.
-test("on a host without a startup connection, opening the list lets the missed-stop scan run", { timeout: 5000 }, async (t) => {
-  const host = entry(t, false);
-  assert.equal(await host.openList(), "shared");
-  assert.equal(await host.nextScan(), "shared");
-  host.includeBackground();
-  assert.equal(await host.nextScan(), "shared");
+test("every request the plugin answers is checked for the connection it leaves behind", (t) => {
+  assert.deepEqual(entry(t, { ownConnection: true }).requestNames().sort(), Object.keys(REQUESTS).sort());
 });
+
+for (const name of Object.keys(REQUESTS)) {
+  test(`after ${name} ends, background work still uses the plugin's connection`, { timeout: 5000 }, async (t) => {
+    const host = entry(t, { ownConnection: true });
+    await host.request(name);
+    host.includeBackground();
+    assert.equal(await host.backgroundReadOver(), "plugin");
+  });
+
+  // COMPAT(serverPaseo): added in v0.23.0, remove this case once floor >= v0.23.0.
+  test(`on a host that gives the plugin no connection, ${name} supplies the one background work uses`, { timeout: 5000 }, async (t) => {
+    const host = entry(t, { ownConnection: false });
+    await host.request(name);
+    assert.equal(await host.scannedOver(), "shared");
+    host.includeBackground();
+    assert.equal(await host.backgroundReadOver(), "shared");
+  });
+}

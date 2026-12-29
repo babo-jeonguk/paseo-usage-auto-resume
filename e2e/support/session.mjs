@@ -88,13 +88,15 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
   const openWorkspace = async (title) => { workspace = (await resources.client.createWorkspace({ source: { kind: 'directory', path: work }, title })).workspace; };
   const mkAgent = async (title, provider = 'claude', options = {}) => resources.client.createAgent({ provider, cwd: work, workspaceId: workspace.id, title,
     ...(provider === 'opencode' ? { model: openCodeModel } : {}), ...options });
-  const timelineText = async (id) => {
-    try {
-      const t = await resources.client.fetchAgentTimeline(id, { direction: 'tail', limit: 30 });
-      const items = t.entries ?? t.items ?? t.timeline ?? [];
-      return items.map((e) => { const i = e.item ?? e; return `${i.type}:${String(i.text ?? i.message ?? i.content ?? '').slice(0, 400)}`; });
-    } catch (e) { return ['timeline unreadable: ' + e.message]; }
+  const timelineRows = async (id) => {
+    const t = await resources.client.fetchAgentTimeline(id, { direction: 'tail', limit: 30 });
+    if (t.error) throw new Error(t.error);
+    const items = t.entries ?? t.items ?? t.timeline ?? [];
+    return items.map((e) => { const i = e.item ?? e; return `${i.type}:${String(i.text ?? i.message ?? i.content ?? '').slice(0, 400)}`; });
   };
+  const timelineText = (id) => timelineRows(id).catch((e) => ['timeline unreadable: ' + e.message]);
+  // The agent's ID tells its conversation from another one with the same task.
+  const taskOf = (agent) => `Work on the task of ${agent.id}.`;
   // A request names no agent, so those of every agent are listed.
   const agentEvents = async (id) => {
     const plugin = (await pluginLogLines()).flatMap((line) => {
@@ -150,7 +152,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
     const turnsBefore = await outcomeCount(a.id);
     const rowsBefore = new Set((await readJobs()).map((job) => job.id));
     try {
-      await resources.client.sendAgentMessage(a.id, 'Work on the task.');
+      await resources.client.sendAgentMessage(a.id, taskOf(a));
       await waitFor(async () => (await outcomeCount(a.id)) > turnsBefore, `turn end for ${a.title}`, timeout, 500);
       const job = await waitFor(async () => {
         const j = await jobOf(a.id);
@@ -165,7 +167,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
 
   return {
     resources, paseo, defaultMark, jobsFile, historyFile, get workspace() { return workspace; }, rpc, readJobs, readHistory, writeJobs, jobOf, editJob, setUsage, setModel, allRequests,
-    writeSettings, setResumeBackground, newContinues, pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors: logErrors, openWorkspace, mkAgent, timelineText,
+    writeSettings, setResumeBackground, newContinues, pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors: logErrors, openWorkspace, mkAgent, taskOf, timelineRows, timelineText,
     agentStatus, agentCount, outcomeCount, probeFor, afterContinue, judgeContinue, hit,
   };
 }

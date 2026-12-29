@@ -145,11 +145,8 @@ export function scenarios(s) {
       }
       // Reading a conversation need not load the agent. Keep the manual conversation unopened for Resume now.
       assert.equal(await agentStatus(ticked.agent.id), 'closed', `${ticked.agent.title} status before its conversation was opened`);
-      const page = await resources.client.fetchAgentTimeline(ticked.agent.id, { direction: 'tail', limit: 30 });
-      assert.ok(!page.error, `${ticked.agent.title}: ${page.error}`);
-      const entries = page.entries ?? page.items ?? page.timeline ?? [];
-      assert.ok(entries.some((entry) => typeof (entry.item ?? entry).type === 'string'),
-        `${ticked.agent.title}: the opened conversation returned no timeline items`);
+      const saved = await s.timelineRows(ticked.agent.id);
+      assert.ok(saved.includes(`user_message:${s.taskOf(ticked.agent)}`), `${ticked.agent.title} kept its conversation: ${JSON.stringify(saved)}`);
       const status = await agentStatus(ticked.agent.id);
       const [major, minor] = host.version.replace(/^v/, '').split('.').map(Number);
       if (major === 0 && minor < 23) assert.equal(status, 'idle', `${ticked.agent.title} did not load`);
