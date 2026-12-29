@@ -93,7 +93,7 @@ export const isLater = (message: string | null | undefined, baseline: string | n
 export const laterTime = (prompt: string | null | undefined, time: string): string =>
   prompt != null && isLater(prompt, time) ? prompt : time;
 
-export type TurnEvent = "started" | "finished" | "failed" | "stopped" | "limit" | "overload" | "notification-only";
+export type TurnEvent = "started" | "finished" | "failed" | "stopped" | "limit" | "overload" | "unconfirmed-completion";
 
 export interface TurnAction {
   cancel?: Cancellation;

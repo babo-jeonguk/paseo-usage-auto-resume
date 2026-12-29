@@ -1,13 +1,9 @@
 import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
 import type { AgentTimelineEntry, AgentTimelineItem } from "../paseo/paseo-types";
 
-export function isNotificationOnlyTurn(timeline: readonly AgentTimelineEntry[], turnId: string | null): boolean {
-  if (!turnId?.trim()) return false;
-  const providerRows = timeline.filter(({ item }) => item.type !== "plugin");
-  const start = providerRows.findIndex((entry) => entry.turnId === turnId);
-  return start > 0 && providerRows.slice(start).every(({ turnId: rowTurnId, item }) =>
-    rowTurnId === turnId && item.type === "tool_call" && item.name === "task_notification" &&
-    item.metadata?.synthetic === true && item.metadata?.source === "claude_task_notification");
+function isTaskNotification(item: AgentTimelineItem): boolean {
+  return item.type === "tool_call" && item.name === "task_notification" &&
+    item.metadata?.synthetic === true && item.metadata?.source === "claude_task_notification";
 }
 
 export interface TurnEvidence {
@@ -23,6 +19,7 @@ export interface TurnEvidence {
 
 export interface LiveTurnView extends TurnEvidence {
   readonly stale: boolean;
+  readonly ordinaryEnd: "finished" | "failed" | "stopped" | "unconfirmed-completion";
 }
 
 const nonblank = (value: string | null | undefined): value is string => !!value && value.trim() !== "";
@@ -58,16 +55,18 @@ export function liveTurnView(
   const hookTurnId = nonblank(turnId) ? turnId : null;
   const rowTurn = (entry: AgentTimelineEntry): string | null => nonblank(entry.turnId) ? entry.turnId : null;
   const identified = providerRows.some((entry) => rowTurn(entry) !== null);
+  const ordinaryEnd = outcome.kind === "completed" ? "finished" : outcome.kind === "failed" ? "failed" : "stopped";
   if (!identified) {
     return {
       ...latestPromptEvidence(outcome, providerRows.map(({ item }) => item)),
       stale: false,
+      ordinaryEnd,
     };
   }
   if (hookTurnId === null) {
     const stale = providerRows.some(({ item, turnId: rowId }) =>
       item.type === "user_message" && nonblank(rowId));
-    return { outcome, identified: true, stale, notices: [], closing: "" };
+    return { outcome, identified: true, stale, notices: [], closing: "", ordinaryEnd };
   }
   const anchor = providerRows.findIndex((entry) => rowTurn(entry) === hookTurnId);
   let stale = false;
@@ -90,12 +89,16 @@ export function liveTurnView(
     .map(({ item }) => item);
   const suffixStart = providerRows.findLastIndex((entry) => rowTurn(entry) !== hookTurnId) + 1;
   const closing = closingAssistantText(providerRows.slice(suffixStart).map(({ item }) => item));
+  const unconfirmed = ordinaryEnd === "finished" && (anchor === -1 ||
+    (anchor > 0 && providerRows.slice(anchor).every((entry) =>
+      rowTurn(entry) === hookTurnId && isTaskNotification(entry.item))));
   return {
     outcome,
     identified: true,
     stale,
     notices: noticesOf(items),
     closing,
+    ordinaryEnd: unconfirmed ? "unconfirmed-completion" : ordinaryEnd,
   };
 }
 
