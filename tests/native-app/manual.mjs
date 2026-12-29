@@ -22,7 +22,7 @@ const resources = runResources(host);
 const lines = createInterface({ input: process.stdin, output: process.stdout });
 
 await resources.use(async () => {
-  await startFixture({ resources, sandbox, args, paseoVersion: host.version });
+  await startFixture({ resources, sandbox, args });
   const fixture = nativeFixture({ resources, host, sandbox, args, report: {}, daemonLog: sandbox.files.daemonLog });
   await fixture.install();
   await fixture.patch(() => resources.client.reloadPlugin(PLUGIN));

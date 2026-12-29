@@ -10,7 +10,7 @@ Check **Auto Resume** and **Recent activity** on the host running the agent. Sea
 | No overload retry | Check Labs, billing and the [final error](behavior.md#labs-retry-after-a-provider-overload). Restart recovery only discovers limits. |
 | Reservation disappeared | Look up its outcome in **Recent activity**. For older results check the log. After an [identity change](behavior.md#session-changes-and-claims), continue manually under the intended account. A new stop can create another reservation. |
 | Saved reservations stalled after restart | Open **Auto Resume** to reconnect the daemon API. Keep the daemon host awake. |
-| Codex send failed after upgrading from Paseo 0.16 to 0.17 | Update Codex CLI to at least 0.121.0 so Paseo can reopen the session. |
+| Codex send failed in a conversation started on Paseo 0.16 | Update Codex CLI to at least 0.121.0 so Paseo can reopen the session. |
 
 ## Waiting for verification
 

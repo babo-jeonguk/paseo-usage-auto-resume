@@ -26,7 +26,7 @@ for await (const line of createInterface({ input: process.stdin })) { ready = li
 process.exit(ready && await readFile('value', 'utf8') === 'before' ? 7 : 2);
 `;
 // Two versions keep the lanes few.
-const VERSIONS = ['0.16.0', '0.22.4'];
+const VERSIONS = ['0.18.2', '0.22.4'];
 const PASEO_VERSIONS = `export * from './every-paseo-version.mjs';
 export const paseoPackages = new Map(${JSON.stringify(VERSIONS.map((version) => [version, version]))});`;
 // The weekly plan has no lane for some hosts these tests run on, so the fixture says where its lanes run.

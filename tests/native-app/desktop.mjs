@@ -116,7 +116,7 @@ async function use({ sandbox, report }, work) {
   await resources.use(async () => {
     const [{ port }] = await once(resources.helper('blackhole-proxy.mjs', ['0', appProxyLog]), 'message');
     proxy = `http://127.0.0.1:${port}`;
-    await startFixture({ resources, sandbox, args, paseoVersion: host.version });
+    await startFixture({ resources, sandbox, args });
     await work();
   }, { deadlineMs: 30 * 60_000 });
 }

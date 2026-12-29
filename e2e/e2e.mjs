@@ -90,7 +90,7 @@ await resources.use(async () => {
 try {
   const { modelUrl, proxyUrl } = await startLocalServices(resources, sandbox.files);
   const providers = await providerConfig({ root, suites, binaries: { claude: args.claude, codex: args.codex, antigravity: args.agy, opencode: args.opencode },
-    paseoVersion: host.version, modelUrl, proxyUrl, openCodeModel: args.model, claudeExtra: args.overload ? { CLAUDE_CODE_MAX_RETRIES: '0' } : {} });
+    modelUrl, proxyUrl, openCodeModel: args.model, claudeExtra: args.overload ? { CLAUDE_CODE_MAX_RETRIES: '0' } : {} });
   if (UI && providers.claude) providers['claude-manual'] = { extends: 'claude', label: 'Claude Manual', env: { ANTHROPIC_BASE_URL: '' } };
   await writeDaemonHome(home, { providers, webUi: UI, recoveryMark: RECOVERY_MARK });
   await resources.start();
@@ -326,7 +326,7 @@ try {
   }
   if (args['upgrade-cli'] && limited.length) {
     const upgraded = await step('upgrade', 'plugin', 'saved reservations survive restarting the daemon on the newer Paseo',
-      () => scenario.upgrade(host, home, limited, args['upgrade-cli'], args.agy));
+      () => scenario.upgrade(host, limited, args['upgrade-cli']));
     // Items 6 and 7 must not run after a failed upgrade: they would test whatever daemon is left and prove nothing
     // about the upgrade.
     if (!upgraded) {

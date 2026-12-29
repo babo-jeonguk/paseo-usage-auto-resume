@@ -119,7 +119,7 @@ Apply these checks in order. Stop at the first blocking outcome. A wait keeps th
 
 ### Final checks and delivery
 
-1. Check for a [recorded prompt](#new-messages) after the stop. Cancel if found. If the timeline is unavailable, use the agent's message time. This lookup waits until usage permits delivery because reading a closed timeline can reopen the session even if a later check cancels: always on Paseo 0.16–0.18, and on later versions when Paseo has no saved history for the agent, as after an upgrade. If a closed agent’s session changes during the lookup, run all delivery checks again, once, before continuing.
+1. Check for a [recorded prompt](#new-messages) after the stop. Cancel if found. If the timeline is unavailable, use the agent's message time. This lookup waits until usage permits delivery because reading a closed timeline can reopen the session even if a later check cancels: always on Paseo 0.18.x, and on later versions when Paseo has no saved history for the agent, as after an upgrade. If a closed agent’s session changes during the lookup, run all delivery checks again, once, before continuing.
 2. Read the live agent again, then provider settings. Reapply the provider switch and the checks from subagent through reservation switch. Recheck Labs for overloads and [trust and route](accounts.md#delivery) for gateways.
 3. [Claim the reservation](#session-changes-and-claims) before sending. A continue reopens a closed session. Record a failed reopen as a failed send. If another turn starts in the gap, steer into it where supported.
 
@@ -136,7 +136,7 @@ Apply the same cancellation rules and send the same prompt. Only these decisions
 
 ### Session changes and claims
 
-A known selected model is saved even when authentication is unavailable. A different model, a change from a previously verified Codex/Claude account identity, or a different OpenCode Go credential or key cancels the reservation, including after a restart. If usage is available but a previously verified account cannot be confirmed, the reservation waits for verification. If account identity could not initially be verified, it is bound on the first successful check, except to a trusted gateway, which only the stop itself can bind. An Antigravity model saved with a thinking suffix by Paseo 0.16 (`gemini-4-carbon-high`) is the same model when Paseo 0.17's runtime reports both the model and that thinking option (`gemini-4-carbon` with `high`), for the suffixes `xhigh`, `high`, `medium`, `low` and `minimal` that Paseo converts. Another thinking value or model still cancels.
+A known selected model is saved even when authentication is unavailable. A different model, a change from a previously verified Codex/Claude account identity, or a different OpenCode Go credential or key cancels the reservation, including after a restart. If usage is available but a previously verified account cannot be confirmed, the reservation waits for verification. If account identity could not initially be verified, it is bound on the first successful check, except to a trusted gateway, which only the stop itself can bind. A reservation saved on Paseo 0.16 can hold an Antigravity model with a thinking suffix (`gemini-4-carbon-high`). It is the same model when the runtime reports both the model and that thinking option (`gemini-4-carbon` with `high`), for the suffixes `xhigh`, `high`, `medium`, `low` and `minimal` that Paseo converts. Another thinking value or model still cancels.
 
 A refresh invalidates a check in progress. If a stop's CLI reading comes back after that refresh, it can still reveal a conflict in the same session. The old check cannot use that result to schedule or send a continue. A create, resume, import or forget ends the comparison, so a late result from before it cannot block the new session.
 
@@ -224,7 +224,7 @@ Instructions survive edits, postponement and replanning. They accompany one cont
 
 ### Activity and refresh
 
-Opening a conversation from a reservation or **Recent activity** selects only the destination host in the sidebar and clears project and label filters when the client supports host focus. Older clients keep their usual navigation behavior. Clients without navigation show no open button.
+Opening a conversation from a reservation or **Recent activity** selects only the destination host in the sidebar and clears project and label filters. Clients without navigation show no open button.
 
 The reservation list, conversation controls and plugin settings follow Paseo’s interface text size. The extra instructions and continue prompt editors follow the content size. Clients that supply no font sizes keep the original sizes.
 
@@ -268,7 +268,7 @@ A restart starts dropping the continues it finds still being sent at once, witho
 
 The startup scan searches up to 200 idle, error or closed agents active in the preceding 12 hours for missed limit stops, skipping Paseo subagents (without reading their workspaces or timelines) and including other background agents only while **Resume background agents** is on. Existing persisted reservations can wait longer, including for weekly resets.
 
-Codex, Antigravity and OpenCode recovery checks error notices. Claude and Antigravity also check notices in their latest 20 timeline items, judged like a turn that ended normally (Paseo 0.17 ends an Antigravity limit turn that way, with the notice as the last answer), and an agent whose timeline cannot be read for its own reason is logged and skipped.
+Codex, Antigravity and OpenCode recovery checks error notices. Claude and Antigravity also check notices in their latest 20 timeline items, judged like a turn that ended normally (Paseo can end an Antigravity limit turn that way, with the notice as the last answer), and an agent whose timeline cannot be read for its own reason is logged and skipped.
 
 A missed stop is scheduled unless the agent already has a reservation that is being sent, or pending for the stop's provider, or the stop is settled. A stop is settled when its reservation was skipped while turned off, or gave up at a [retry bound](#scheduling-a-limit) or after the last [overload retry](#retry-stages). A stop whose reservation ended in any other way can be scheduled again. After a sent continue of the same provider it counts as one more automatic continue, and a reservation of a provider the agent has left is replaced as for a turn's stop.
 

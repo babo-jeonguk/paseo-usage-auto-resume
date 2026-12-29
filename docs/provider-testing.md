@@ -14,7 +14,7 @@ pins/<install>/  --> install.mjs --> account check (npm run test:native)
 
 ```sh
 node tests/providers/install.mjs --id codex-npm-current --root /tmp/provider-cli
-node tests/simulation/run.mjs --paseo 0.16.0 --provider codex --cli-path <cliPath from the output>
+node tests/simulation/run.mjs --paseo 0.18.2 --provider codex --cli-path <cliPath from the output>
 ```
 
 The [catalog](../tests/providers/catalog.mjs) lists the installs. `--root` must be new, empty or left by an earlier run, because it is deleted first. The CLI gets a home inside it and your own installation is not used. An install fails if a digest differs, the executable reports another version, or the platform has no pin. Pins cover x64 Linux and Windows. The four simulation installs also cover arm64 and x64 macOS.
