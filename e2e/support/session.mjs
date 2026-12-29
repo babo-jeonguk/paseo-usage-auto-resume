@@ -105,6 +105,11 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
     const requests = allRequests().filter((r) => r.counted).map((r) => ({ at: r.t, text: `${r.api} API received a request ${[r.last, ...r.turns].some((turn) => turn.includes(defaultMark)) ? 'with' : 'without'} a continue, mode ${r.mode}` }));
     return [...plugin.slice(-12), ...requests.slice(-8)].sort((a, b) => a.at.localeCompare(b.at)).map(({ at, text }) => `${at} ${text}`);
   };
+  const readAgent = async (id) => {
+    const { agent, error } = await resources.client.fetchAgent(id);
+    if (error || !agent) throw new Error(`fetchAgent(${id}): ${error || 'no agent returned'}`);
+    return agent;
+  };
   const agentStatus = async (id) => { try { const r = await resources.client.fetchAgent(id); return r?.agent?.status ?? r?.status ?? JSON.stringify(r).slice(0, 80); } catch (e) { return 'err ' + e.message; } };
   const agentCount = async () => { try { const r = await resources.client.fetchAgents(); return (r.entries ?? r.agents ?? []).length; } catch { return -1; } };
   const outcomeCount = async (agentId) => (await pluginLogLines()).filter((l) => l.includes('e2e-outcome') && l.includes(agentId)).length;
@@ -168,6 +173,6 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
   return {
     resources, paseo, defaultMark, jobsFile, historyFile, get workspace() { return workspace; }, rpc, readJobs, readHistory, writeJobs, jobOf, editJob, setUsage, setModel, allRequests,
     writeSettings, setResumeBackground, newContinues, pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors: logErrors, openWorkspace, mkAgent, taskOf, timelineRows, timelineText,
-    agentStatus, agentCount, outcomeCount, probeFor, afterContinue, judgeContinue, hit,
+    readAgent, agentStatus, agentCount, outcomeCount, probeFor, afterContinue, judgeContinue, hit,
   };
 }

@@ -15,8 +15,11 @@ const withCmd = (bin) => bin ? { command: [bin] } : {};
 const agyCmd = (bin) => bin ? { command: [bin, 'acp', '--disable-telemetry'] } : {};
 
 // Each CLI gets an empty config home under `root` and the fake API and refusing proxy as its only endpoints.
-export async function providerConfig({ root, suites, binaries, modelUrl, proxyUrl, openCodeModel = OPENCODE_MODEL, claudeExtra = {} }) {
-  const proxyEnv = { HTTPS_PROXY: proxyUrl, HTTP_PROXY: proxyUrl, NO_PROXY: '127.0.0.1,localhost', https_proxy: proxyUrl, http_proxy: proxyUrl, no_proxy: '127.0.0.1,localhost' };
+export async function providerConfig({ root, suites, binaries, modelUrl, proxyUrl, openCodeModel = OPENCODE_MODEL, claudeExtra = {}, platform = process.platform }) {
+  const upper = { HTTPS_PROXY: proxyUrl, HTTP_PROXY: proxyUrl, NO_PROXY: '127.0.0.1,localhost' };
+  const proxyEnv = platform === 'win32' ? upper : {
+    ...upper, ...Object.fromEntries(Object.entries(upper).map(([k, v]) => [k.toLowerCase(), v])),
+  };
   const claudeEnv = (dir) => ({ CLAUDE_CODE_OAUTH_TOKEN: 'e2e-fixture-only', ANTHROPIC_BASE_URL: modelUrl, CLAUDE_CONFIG_DIR: join(root, dir),
     ...claudeExtra, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', ...SELF_UPDATE_OFF.claude, ...proxyEnv });
   const providers = {};
