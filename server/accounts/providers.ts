@@ -6,7 +6,7 @@ import { cliFor, providerLaunch } from "./provider-config";
 import { cliHome } from "./cli-launch";
 import type { DiscoveredProvider } from "../../shared/rpc";
 import { GATEWAY_URL_MAX_CHARS, normalizeGatewayUrl, type TrustedGatewayCli, type UsageSource } from "../../shared/settings";
-import { claudeBaseUrl } from "./claude-route";
+import { claudeBaseUrl, readClaudeRoute } from "./claude-route";
 import { readCodexConfig } from "./codex-app-server";
 import { throwIfConnectionClosed } from "../paseo/connection";
 import { codexBaseUrl, type CodexConfigReader } from "./codex-route";
@@ -61,9 +61,10 @@ async function codexEmail(codexHome: string): Promise<string | null> {
 async function providerEmail(config: DaemonConfig, provider: string, source: UsageSource): Promise<string | null> {
   if (source !== "codex" && source !== "claude") return null;
   const { env, account, emailDir } = providerLaunch(config, provider);
-  if (account && (account.source !== "cli_login" || (source === "codex"
-    ? env.OPENAI_BASE_URL || env.CODEX_ACCESS_TOKEN
-    : env.CLAUDE_CODE_OAUTH_TOKEN || env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || await claudeBaseUrl(env)))) return null;
+  if (account && source === "claude") {
+    const selected = await readClaudeRoute(env, undefined, account.source);
+    if (selected.credential !== "native" || selected.url) return null;
+  } else if (account && (account.source !== "cli_login" || env.OPENAI_BASE_URL || env.CODEX_ACCESS_TOKEN)) return null;
   const home = account ? cliHome(env) : homedir();
   if (source === "claude") return claudeEmail(emailDir, home);
   return codexEmail(emailDir ?? join(home, ".codex"));
@@ -104,7 +105,7 @@ export async function discoverGateway(
     if (cli === "codex" && launch.account?.source === "api_key") return { url: null };
     const { env } = launch;
     const configured = cli === "codex" ? await codexBaseUrl(launch.command, env, readCodex)
-      : await claudeBaseUrl(env);
+      : await claudeBaseUrl(env, undefined, launch.account?.source);
     // An address with a query or fragment, even an empty one, is not a base URL. This must be checked before
     // `normalizeGatewayUrl`, which drops an empty query or fragment.
     const url = configured && !/[?#]/.test(configured) ? normalizeGatewayUrl(configured) : null;

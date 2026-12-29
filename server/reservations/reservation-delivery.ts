@@ -31,6 +31,7 @@ interface ReservationDelivery {
 function routeCancellation(job: ResumeJob, check: SubscriptionCheck, trust: ProviderTrust): Cancellation | null {
   if (check.cliChanged) return CLI_CHANGED;
   if (check.auth === "api" || trust.removedAtRead(job)) return API_ROUTE;
+  if (check.selectionChanged) return ACCOUNT_CHANGED;
   const route = check.gateway ?? check.identity;
   return job.identity && route && job.identity !== route ? ACCOUNT_CHANGED : null;
 }
@@ -176,9 +177,8 @@ export function createReservationDelivery(deps: {
     const earlySessionValid = () => observation.beforeEarlyResult(job.provider, () => paseo.agent(job.agentId));
     const session = await observation.settledRoute(job.provider, job, source);
     if (!observation.current()) return stale();
-    const check = await readSubscription({
-      paseo, agent, source, at, ...forGatewayCheck(first, session, { for: "delivery", identity: job.identity }),
-    });
+    const purpose = { for: "delivery" as const, identity: job.identity, stopSelection: job.stopSelection };
+    const check = await readSubscription({ paseo, agent, source, at, ...forGatewayCheck(first, session, purpose) });
     if (!observation.current()) return stale();
     const withdraw = async (title: string | null): Promise<AutoResult> => {
       if (!job.gatewayUrl || !(await readSettingsOrUnreadable())) return stale();
@@ -236,8 +236,9 @@ export function createReservationDelivery(deps: {
     if (latestLabs) return latestLabs;
     // A gateway's trust and route can change without any session event, so both must be checked again with the settings
     // just read. The continue could otherwise go through a gateway that is no longer trusted.
-    if (onGateway(check)) {
-      const latest = await readSubscription({ paseo, agent: rechecked, source, at, session, mode: "identity", trustedGateways: latestRead.settings.trustedGateways });
+    if (onGateway(check) || job.stopSelection !== undefined) {
+      const latest = await readSubscription({ paseo, agent: rechecked, source, at, mode: "identity",
+        ...forGatewayCheck(latestRead, session, purpose) });
       if (!observation.current()) return stale();
       // The settings must be read once more after this second `readSubscription`, which takes seconds: the provider may
       // have been turned off or the trust changed meanwhile.
@@ -252,7 +253,7 @@ export function createReservationDelivery(deps: {
         if (!confirmed.unchanged()) return withdraw(latestTitle);
         return cancelChecked({ ...outcome, title: latestTitle }, confirmed.unchanged);
       }
-      if (latest.identity !== job.identity) return manual ? { result: "unverified", waiting: "auth" } : { result: "postponed" };
+      if (!latest.identity || latest.identity !== (job.identity ?? check.identity)) return manual ? { result: "unverified", waiting: "auth" } : { result: "postponed" };
     }
     const sameSession = observation.against(latestAgent);
     const authorized = () => sameSession() && session.holds() && latestRead.checkIsCurrent(check);

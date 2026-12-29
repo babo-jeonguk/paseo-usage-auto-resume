@@ -1,15 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { usesClaudeCloud } from "../session/claude-cloud";
+import { PLACEHOLDER } from "../session/session-launch";
 import { cliHome } from "./cli-launch";
 import { string } from "./native-check";
+import type { ProviderLaunch } from "./provider-config";
 import { record } from "./usage-read";
-
-const CLOUD_SWITCHES = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
-
-const claudeCloudSwitchedOn = (env: Record<string, unknown>): boolean => CLOUD_SWITCHES.some((key) => {
-  const value = String(env[key] ?? "").toLowerCase();
-  return value !== "" && value !== "0" && value !== "false";
-});
 
 const MANAGED_SETTINGS: Partial<Record<NodeJS.Platform, string>> = {
   linux: "/etc/claude-code/managed-settings.json",
@@ -28,7 +24,45 @@ async function settingsEnv(path: string): Promise<Record<string, unknown>> {
   try { return record(record(JSON.parse(new TextDecoder(encoding).decode(bytes))).env); } catch { return {}; }
 }
 
-export async function readClaudeRoute(env: NodeJS.ProcessEnv, cwd?: string) {
+type Source = NonNullable<ProviderLaunch["account"]>["source"];
+type AuthField = "ANTHROPIC_AUTH_TOKEN" | "ANTHROPIC_API_KEY" | "CLAUDE_CODE_OAUTH_TOKEN";
+type Field = "absent" | "empty" | "unavailable" | "environment" | "file" | "empty-file";
+
+function field(name: AuthField, env: NodeJS.ProcessEnv, file: Record<string, unknown>): Field {
+  if (Object.hasOwn(file, name)) return string(file[name]) ? "file" : "empty-file";
+  if (!Object.hasOwn(env, name)) return "absent";
+  return env[name] === PLACEHOLDER ? "unavailable" : env[name] ? "environment" : "empty";
+}
+
+type Credential = "native" | "cloud" | "stored-token" | "stored-key" | "visible-token" |
+  "visible-key" | "bearer" | "file-key" | "file-bearer" | "unverified";
+const positive = (f: Field) => f === "environment" || f === "file" || f === "unavailable";
+
+function credential(source: Source, cloud: boolean, env: NodeJS.ProcessEnv, file: Record<string, unknown>): Credential {
+  if (cloud) return "cloud";
+  const bearer = field("ANTHROPIC_AUTH_TOKEN", env, file);
+  const key = field("ANTHROPIC_API_KEY", env, file);
+  const token = field("CLAUDE_CODE_OAUTH_TOKEN", env, file);
+  // A file can replace an injected credential. Its secret is not an input to a native token check.
+  const selected = source === "oauth_token" ? token : source === "api_key" ? key : undefined;
+  if (selected === "file" || selected === "empty-file") return "unverified";
+  if (source === "api_key") {
+    if (positive(bearer) || positive(token)) return "unverified";
+    return key === "absent" ? "stored-key" : key === "environment" ? "visible-key" : "unverified";
+  }
+  if (positive(bearer)) return bearer === "file" ? "file-bearer" : "bearer";
+  if (positive(key)) return key === "file" ? "file-key" : "visible-key";
+  if (source === "oauth_token") {
+    return token === "absent" ? "stored-token" : token === "environment" ? "visible-token" : "unverified";
+  }
+  if (token === "file" || token === "unavailable") return "unverified";
+  return token === "environment" ? "visible-token" : "native";
+}
+
+export const storedSource = (credential: Credential) =>
+  credential === "stored-key" ? "api_key" as const : credential === "stored-token" ? "oauth_token" as const : undefined;
+
+export async function readClaudeRoute(env: NodeJS.ProcessEnv, cwd?: string, source?: Source) {
   const managed = MANAGED_SETTINGS[process.platform];
   const layers = await Promise.all([
     join(env.CLAUDE_CONFIG_DIR || join(cliHome(env), ".claude"), "settings.json"),
@@ -37,16 +71,15 @@ export async function readClaudeRoute(env: NodeJS.ProcessEnv, cwd?: string) {
   ].map(settingsEnv));
   const fileEnv: Record<string, unknown> = Object.assign({}, ...layers);
   const effective: Record<string, unknown> = { ...env, ...fileEnv };
-  const cloud = claudeCloudSwitchedOn(effective);
+  const cloud = usesClaudeCloud(effective, source !== undefined);
   return {
     url: cloud ? undefined : string(effective.ANTHROPIC_BASE_URL),
-    cloud,
-    otherCloud: ["CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"]
-      .some(key => !["", "false", "0"].includes(String(effective[key] ?? "").toLowerCase())),
-    fileAuth: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].some(key => Object.hasOwn(fileEnv, key)),
+    credential: source === undefined ? undefined : credential(source, cloud, env, fileEnv),
   };
 }
 
-export async function claudeBaseUrl(env: NodeJS.ProcessEnv, cwd?: string): Promise<string | undefined> {
-  return (await readClaudeRoute(env, cwd)).url;
+export type ClaudeRoute = Awaited<ReturnType<typeof readClaudeRoute>>;
+
+export async function claudeBaseUrl(env: NodeJS.ProcessEnv, cwd?: string, source?: Source): Promise<string | undefined> {
+  return (await readClaudeRoute(env, cwd, source)).url;
 }

@@ -5380,7 +5380,8 @@ for (const phase of ["usage", "prompt"] as const) {
     }
     assert.equal(replace, undefined);
     assert.deepEqual(sent, []);
-    assert.deepEqual(await store.list(), before);
+    const reopened = { launch: { env: {}, authEnv: {}, selection: "unclassified-opening" } };
+    assert.deepEqual(await store.list(), phase === "usage" ? before.map((row) => ({ ...row, ...reopened })) : before);
     assert.deepEqual(await recorded(), []);
   });
 }

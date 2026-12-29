@@ -182,7 +182,7 @@ test("nothing runs between the last permission and the send: what takes it away 
 
 const LAUNCH = {
   env: { CODEX_HOME: ENV.CODEX_HOME }, authEnv: { CODEX_ACCESS_TOKEN: true },
-  fingerprints: { CODEX_ACCESS_TOKEN: fingerprint("CODEX_ACCESS_TOKEN", ENV.CODEX_ACCESS_TOKEN) }, route: codexRoute(CODEX).opening, cli: "codex",
+  fingerprints: { CODEX_ACCESS_TOKEN: fingerprint("CODEX_ACCESS_TOKEN", ENV.CODEX_ACCESS_TOKEN) }, route: codexRoute(CODEX).opening, cli: "codex", selection: "ordinary",
 };
 const TOKENS = { CODEX_ACCESS_TOKEN: ENV.CODEX_ACCESS_TOKEN };
 
@@ -207,7 +207,8 @@ test("an account is asked for as its agent, its session and the settings are, an
       const later = { work: { cli: "codex" as const, urls: [URL, "https://other.example"] } };
       during(w, [USAGE, 1], () => { w.now.settings = { ...TRUSTING, trustedGateways: later }; });
       await w.resumer.resumeNow(paseo, "a1", { id: row.id, dueAt: row.dueAt });
-      return [{ ...common, title: "read 1", gatewayContext: { for: "delivery", identity: bound } }, { ...common, title: "read 2", mode: "identity", trustedGateways: later }];
+      const gatewayContext = { for: "delivery", identity: bound };
+      return [{ ...common, title: "read 1", gatewayContext }, { ...common, title: "read 2", mode: "identity", trustedGateways: later, gatewayContext }];
     }],
   ];
   for (const [name, opened, proved, usage, run] of cases) {

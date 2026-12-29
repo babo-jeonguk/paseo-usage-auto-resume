@@ -392,6 +392,31 @@ test("an unseen typed-token stop stays unbound after a reopen, repeat and restar
   }
 });
 
+test("a stop whose own account is unknown takes no login that a later stop verifies", async t => {
+  for (const [cli, source, pin] of [["claude", "cli_login", "unread-instance"], ["codex", "cli_login", "unread-instance"],
+    ["claude", "oauth_token", "unseen-instance"]] as const) {
+    const f = await fixture(t, cli, source);
+    if (pin === "unread-instance") {
+      f.state.failConfiguration = true;
+      await f.open();
+      f.state.failConfiguration = false;
+    }
+    await f.stop();
+    const first = await f.row();
+    assert.deepEqual([first.identity, first.stopSelection], [undefined, pin]);
+    f.state.source = "cli_login";
+    await f.open();
+    await f.stop(2);
+    const again = await f.row();
+    assert.equal(again.id, first.id);
+    assert.equal(again.dueAt, "2026-12-28T12:02:00.000Z");
+    assert.ok(f.checked.some(c => c.at === "planning" && c.identity === nativeIdentity(cli, "A")), "the second stop verified a login");
+    assert.deepEqual([again.identity, again.stopSelection], [undefined, pin]);
+    assert.deepEqual(await f.manual(), { result: "unverified", waiting: "auth" });
+    assert.deepEqual(f.sent, []);
+  }
+});
+
 test("the login recovery exception does not bind an unobserved trusted gateway", async t => {
   for (const cli of ["claude", "codex"] as const) for (const origin of ["startup", "live"] as const) {
     const f = await fixture(t, cli, "cli_login");

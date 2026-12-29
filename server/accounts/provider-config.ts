@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { DaemonConfig, Paseo } from "../paseo/paseo";
 import { paseoHome } from "../paseo/paseo-home";
+import { cloudSwitches } from "../session/claude-cloud";
 import { USAGE_SOURCES, type UsageSource } from "../../shared/settings";
 
 type ProviderEntry = {
@@ -63,9 +64,7 @@ const codexSettings = z.object({
 });
 const claudeAmbient = [
   "CLAUDE_SECURESTORAGE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
-  "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
-  "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE",
-  "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+  "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", ...cloudSwitches,
 ];
 const codexAmbient = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
 
@@ -94,6 +93,11 @@ export interface ProviderLaunch {
   emailDir: string | null;
 }
 
+export function hasAccountSettings(config: DaemonConfig, provider: string, cli: UsageSource | null | undefined): boolean {
+  const entry = config.providers[provider] as ProviderEntry | undefined;
+  return (cli === "claude" || cli === "codex") && entry?.instanceSettings !== undefined;
+}
+
 /** Paseo v0.23.0 provider instance hooks and applyInstanceRuntime: only the leaf contributes settings and removals. */
 export function providerLaunch(config: DaemonConfig, provider: string, daemon: Readonly<NodeJS.ProcessEnv> = process.env): ProviderLaunch {
   let raw: Record<string, unknown> = {}, command: string[] | undefined;
@@ -107,18 +111,18 @@ export function providerLaunch(config: DaemonConfig, provider: string, daemon: R
   const key = cli === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
   const env: NodeJS.ProcessEnv = { ...daemon, ...strings(raw) };
   const cmd = command ? { command } : {};
-  if (leaf?.instanceSettings === undefined || (cli !== "claude" && cli !== "codex")) {
+  if (!hasAccountSettings(config, provider, cli)) {
     const old = raw[key] ?? daemon[key];
     return { env, ...cmd, emailDir: typeof old === "string" && old ? old : null };
   }
   if (!/^[a-z][a-z0-9-]*$/.test(provider)) return invalid();
-  const parsed = (cli === "claude" ? claudeSettings : codexSettings).safeParse(leaf.instanceSettings);
+  const parsed = (cli === "claude" ? claudeSettings : codexSettings).safeParse(leaf?.instanceSettings);
   if (!parsed.success) return invalid();
   const s = parsed.data;
   const chosen = "configDir" in s ? s.configDir : "codexHome" in s ? s.codexHome : undefined;
   const path = configuredPath(chosen, provider, daemon);
   if (Object.values(raw).some(value => typeof value !== "string")) return invalid();
-  const own = strings(leaf.env ?? {});
+  const own = strings(leaf?.env ?? {});
   if (path !== undefined && (own[key] === "" || (cli === "claude" && own.CLAUDE_SECURESTORAGE_CONFIG_DIR === ""))) return invalid();
   if (path !== undefined || s.credentialSource !== "cli_login") {
     for (const name of cli === "claude" ? claudeAmbient : codexAmbient) delete env[name];
