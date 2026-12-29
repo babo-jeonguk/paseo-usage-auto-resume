@@ -65,6 +65,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
     return saved.values;
   };
 
+  // After a restart this list poll connects older hosts; on hosts with a plugin connection it is ordinary app traffic.
   const newContinues = continueEvidence({ requests: allRequests, apis: API, defaultMark, waitFor, sleep, handOver: () => rpc('auto-resume.list') });
   const pluginInfo = async () => { const j = JSON.parse(await paseo('plugin', 'ls', PLUGIN, '--json')); return Array.isArray(j) ? j.find((p) => p.id === PLUGIN) ?? j[0] : j; };
   const pluginDir = async () => { const i = await pluginInfo(); return i.path ?? i.directory ?? i.dir; };
@@ -87,13 +88,15 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
   const openWorkspace = async (title) => { workspace = (await resources.client.createWorkspace({ source: { kind: 'directory', path: work }, title })).workspace; };
   const mkAgent = async (title, provider = 'claude', options = {}) => resources.client.createAgent({ provider, cwd: work, workspaceId: workspace.id, title,
     ...(provider === 'opencode' ? { model: openCodeModel } : {}), ...options });
-  const timelineText = async (id) => {
-    try {
-      const t = await resources.client.fetchAgentTimeline(id, { direction: 'tail', limit: 30 });
-      const items = t.entries ?? t.items ?? t.timeline ?? [];
-      return items.map((e) => { const i = e.item ?? e; return `${i.type}:${String(i.text ?? i.message ?? i.content ?? '').slice(0, 400)}`; });
-    } catch (e) { return ['timeline unreadable: ' + e.message]; }
+  const timelineRows = async (id) => {
+    const t = await resources.client.fetchAgentTimeline(id, { direction: 'tail', limit: 30 });
+    if (t.error) throw new Error(t.error);
+    const items = t.entries ?? t.items ?? t.timeline ?? [];
+    return items.map((e) => { const i = e.item ?? e; return `${i.type}:${String(i.text ?? i.message ?? i.content ?? '').slice(0, 400)}`; });
   };
+  const timelineText = (id) => timelineRows(id).catch((e) => ['timeline unreadable: ' + e.message]);
+  // The agent's ID tells its conversation from another one with the same task.
+  const taskOf = (agent) => `Work on the task of ${agent.id}.`;
   // A request names no agent, so those of every agent are listed.
   const agentEvents = async (id) => {
     const plugin = (await pluginLogLines()).flatMap((line) => {
@@ -101,6 +104,11 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
     }).filter(({ at, text }) => at && text.includes(id));
     const requests = allRequests().filter((r) => r.counted).map((r) => ({ at: r.t, text: `${r.api} API received a request ${[r.last, ...r.turns].some((turn) => turn.includes(defaultMark)) ? 'with' : 'without'} a continue, mode ${r.mode}` }));
     return [...plugin.slice(-12), ...requests.slice(-8)].sort((a, b) => a.at.localeCompare(b.at)).map(({ at, text }) => `${at} ${text}`);
+  };
+  const readAgent = async (id) => {
+    const { agent, error } = await resources.client.fetchAgent(id);
+    if (error || !agent) throw new Error(`fetchAgent(${id}): ${error || 'no agent returned'}`);
+    return agent;
   };
   const agentStatus = async (id) => { try { const r = await resources.client.fetchAgent(id); return r?.agent?.status ?? r?.status ?? JSON.stringify(r).slice(0, 80); } catch (e) { return 'err ' + e.message; } };
   const agentCount = async () => { try { const r = await resources.client.fetchAgents(); return (r.entries ?? r.agents ?? []).length; } catch { return -1; } };
@@ -149,7 +157,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
     const turnsBefore = await outcomeCount(a.id);
     const rowsBefore = new Set((await readJobs()).map((job) => job.id));
     try {
-      await resources.client.sendAgentMessage(a.id, 'Work on the task.');
+      await resources.client.sendAgentMessage(a.id, taskOf(a));
       await waitFor(async () => (await outcomeCount(a.id)) > turnsBefore, `turn end for ${a.title}`, timeout, 500);
       const job = await waitFor(async () => {
         const j = await jobOf(a.id);
@@ -164,7 +172,7 @@ export function pluginSession({ resources, paseo, sandbox: { home, work, files }
 
   return {
     resources, paseo, defaultMark, jobsFile, historyFile, get workspace() { return workspace; }, rpc, readJobs, readHistory, writeJobs, jobOf, editJob, setUsage, setModel, allRequests,
-    writeSettings, setResumeBackground, newContinues, pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors: logErrors, openWorkspace, mkAgent, timelineText,
-    agentStatus, agentCount, outcomeCount, probeFor, afterContinue, judgeContinue, hit,
+    writeSettings, setResumeBackground, newContinues, pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors: logErrors, openWorkspace, mkAgent, taskOf, timelineRows, timelineText,
+    readAgent, agentStatus, agentCount, outcomeCount, probeFor, afterContinue, judgeContinue, hit,
   };
 }

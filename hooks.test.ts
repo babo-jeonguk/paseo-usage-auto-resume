@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "./index.server";
 
+// COMPAT(serverPaseo): at floor >= v0.23.0 supply server.paseo and drop the two attachment-only hooks from this expectation.
 test("server entry registers all lifecycle hooks through addHook and removes them on cleanup", () => {
   const hooks: string[] = [];
   const stopped: string[] = [];

@@ -52,7 +52,7 @@ const note = (item, suite, name, ev) => { results.push({ item, suite, ok: null, 
 const resources = runResources(host);
 const session = pluginSession({ resources, paseo, sandbox, defaultMark: DEFAULT_MARK, openCodeModel: args.model });
 const { rpc, jobsFile, historyFile, readJobs, readHistory, writeJobs, jobOf, editJob, setUsage, setModel, allRequests, writeSettings, setResumeBackground, newContinues,
-  pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors, mkAgent, timelineText, agentStatus, agentCount, probeFor, hit } = session;
+  pluginDir, pluginRevision, patchInstalled, discovered, pluginLogLines, pluginErrors, mkAgent, timelineText, readAgent, agentStatus, agentCount, probeFor, hit } = session;
 const scenario = scenarios(session);
 // A release that predates a provider cannot discover it, so item 1 expects only the suites that release supports; item
 // 2 checks the version under test.
@@ -67,9 +67,6 @@ const checkProviderOff = (S, provider, title) => step(9, S, 'turning the provide
 const checkStartupScan = (S, provider, title) => step(11, S, 'startup scan: agent stopped at a limit while the plugin was disabled gets a reservation after enabling', () => scenario.startupScan(S, provider, title));
 const checkClosedAgent = (S, provider, title) => step(16, S, 'a reservation whose agent a daemon restart closed is continued at its due time, and by Resume now', () => scenario.closedAgent(S, provider, title));
 
-// The daemon stores one JSON record per agent; a restart reads these fields.
-const agentRecordFile = (id) => join(home, 'agents', sandbox.work.replace(/^\//, '').replace(/\//g, '-'), id + '.json');
-const agentRecord = async (id) => JSON.parse(await readFile(agentRecordFile(id), 'utf8'));
 const writeDaemonConfig = async (patch) => {
   const file = join(home, 'config.json');
   const current = JSON.parse(await readFile(file, 'utf8'));
@@ -363,7 +360,7 @@ try {
     await step(17, 'claude-bg', '17a background agents are skipped while the switch is off, and a pending one is swept when it is turned off', async () => {
       await setResumeBackground(false);
       bgA = await mkBg('Background off');
-      assert.equal((await agentRecord(bgA.id)).background, true, 'stored agent record background');
+      assert.equal((await readAgent(bgA.id)).background, true, 'the agent is not background');
       assert.equal(await listed(bgA.id), false, 'the background agent is in the default agent list');
       await stopAtLimit(bgA, 'claude', { mode: 'limit', resetInSec: 5400 });
       assert.equal(await jobOf(bgA.id), undefined, 'reservation made while the switch was off');
@@ -408,7 +405,7 @@ try {
     await step(17, 'claude-bg', '17c with the switch on, the startup scan finds a NEW background agent stopped while the plugin was off', async () => {
       await setResumeBackground(true);
       bgC = await mkBg('Background missed while disabled');
-      assert.equal((await agentRecord(bgC.id)).background, true, 'the second agent is not background');
+      assert.equal((await readAgent(bgC.id)).background, true, 'the second agent is not background');
       await resources.client.disablePlugin(PLUGIN);
       try {
         await stopAtLimit(bgC, 'claude', { mode: 'limit', resetInSec: 4 * 3600 });
@@ -423,6 +420,7 @@ try {
     });
     try {
       const jobs = (await rpc('auto-resume.list')).jobs;
+      const agent = bgC ? await readAgent(bgC.id) : null;
       note(17, 'claude-bg', '17d background agent: plugin list RPC and agent list visibility', JSON.stringify({
         agentId: bgC?.id ?? null,
         reservationInPluginList: !!jobs.find((j) => j.agentId === bgC?.id),
@@ -431,9 +429,8 @@ try {
         shownByDefaultAgentList: bgC ? await listed(bgC.id) : null,
         shownWithIncludeBackground: bgC ? await listed(bgC.id, { includeBackground: true }) : null,
         shownWithFilterIncludeBackground: bgC ? await listed(bgC.id, { filter: { includeBackground: true } }) : null,
-        storedBackground: bgC ? (await agentRecord(bgC.id)).background ?? null : null,
-        fetchAgentStatus: bgC ? await agentStatus(bgC.id) : null,
-        fetchAgentBackground: bgC ? (await resources.client.fetchAgent(bgC.id))?.agent?.background ?? null : null,
+        fetchAgentStatus: agent?.status ?? null,
+        fetchAgentBackground: agent?.background ?? null,
       }));
     } catch (e) {
       note(17, 'claude-bg', '17d background agent: plugin list RPC and agent list visibility', 'unreadable: ' + (e?.message ?? e));
@@ -441,6 +438,10 @@ try {
     await setResumeBackground(false);
   }
 
+  const restartObservation = async (id) => {
+    const { status, lastError } = await readAgent(id);
+    return { status, lastError: lastError ?? null };
+  };
   const restartCase = async (name, provider, { recovery, crash, due }) => {
     const a = await mkAgent(name, provider);
     const R = await hit(a, API[provider], limitWith(provider, 4 * 3600));
@@ -454,7 +455,7 @@ try {
     await sleep(8000);
     const kept = await jobOf(a.id);
     assert.ok(kept && kept.id === rId, 'the reservation was lost while the plugin was off: ' + JSON.stringify(kept));
-    const before = await agentRecord(a.id);
+    const agentBefore = await restartObservation(a.id);
     await writeDaemonConfig({ resumeOnStartup: recovery, resumePrompt: RECOVERY_MARK });
     // The daemon reads the setting when it captures running agents at a graceful stop, so the
     // running daemon has to learn about the edit before it stops.
@@ -465,8 +466,8 @@ try {
     if (due) await editJob(a.id, { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) });
     const fresh = newContinues(provider), rec0 = recoveryPrompts(provider);
     await resources.start();
-    // A connected app polls the plugin's list RPC, which hands the restarted plugin the Paseo API its tick needs; keep
-    // polling while recovery and the tick settle.
+    // On older hosts a list poll supplies the connection the restarted plugin's tick needs; keep polling while recovery
+    // and the tick settle.
     for (const until = Date.now() + 150000; Date.now() < until;) {
       await rpc('auto-resume.list').catch(() => {});
       await sleep(3000);
@@ -477,9 +478,8 @@ try {
       pluginContinues: fresh.count(),
       reservationLeft: await jobOf(a.id).then((j) => j ? `${j.id} due ${j.dueAt}` : null),
       history: (await readHistory()).filter((h) => h.agentId === a.id).map((h) => `${h.outcome}${h.reason ? '/' + h.reason : ''}`),
-      recordBefore: { lastStatus: before.lastStatus, resumeOnStartup: before.resumeOnStartup, lastError: before.lastError ?? null },
-      recordAfter: await agentRecord(a.id).then((r) => ({ lastStatus: r.lastStatus, resumeOnStartup: r.resumeOnStartup, lastError: r.lastError ?? null })).catch(() => null),
-      agentStatusAfter: await agentStatus(a.id),
+      agentBefore,
+      agentAfter: await restartObservation(a.id).catch((e) => `unreadable: ${e.message}`),
     };
     out.detail = JSON.stringify(out);
     return out;

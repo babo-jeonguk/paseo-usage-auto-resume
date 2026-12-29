@@ -52,7 +52,8 @@ test('a run directory is emptied only when an earlier run made it', async (t) =>
 
 test('a sandbox takes its folders from the run and nothing else from the caller', () => {
   const host = { SystemRoot: 'C:\\Windows', PATHEXT: '.EXE', HOME: '/real/home', USERPROFILE: 'C:\\real', TEMP: 'C:\\real\\temp',
-    ANTHROPIC_API_KEY: 'canary', CODEX_HOME: '/real/codex', GITHUB_TOKEN: 'canary' };
+    ANTHROPIC_API_KEY: 'canary', CODEX_HOME: '/real/codex', GITHUB_TOKEN: 'canary',
+    HTTPS_PROXY: 'canary', https_proxy: 'canary', Http_Proxy: 'canary', NO_PROXY: 'canary', no_proxy: 'canary' };
   for (const platform of ['linux', 'win32']) {
     const text = JSON.stringify(sandboxEnv({ root: join('run', 'root'), platform, host }));
     assert.doesNotMatch(text, /canary|real/, platform);
@@ -120,6 +121,19 @@ test('the daemon gives each CLI what keeps a pinned install from replacing itsel
   for (const name of ['claude', 'claude-sub']) assert.equal(providers[name].env.DISABLE_AUTOUPDATER, '1', name);
   assert.equal(providers.antigravity.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
   assert.equal(providers.opencode.env.OPENCODE_DISABLE_AUTOUPDATE, '1');
+});
+
+test('each CLI gets the refusing proxy and the loopback exemption, in one spelling on Windows', async (t) => {
+  const proxyUrl = 'http://127.0.0.1:2', loopback = '127.0.0.1,localhost';
+  const upper = { HTTPS_PROXY: proxyUrl, HTTP_PROXY: proxyUrl, NO_PROXY: loopback };
+  const both = { ...upper, https_proxy: proxyUrl, http_proxy: proxyUrl, no_proxy: loopback };
+  for (const [platform, expected] of Object.entries({ linux: both, darwin: both, win32: upper })) {
+    const providers = await providerConfig({ root: await folder(t), suites: Object.keys(PROVIDERS), binaries: {}, modelUrl: 'http://127.0.0.1:1', proxyUrl, platform });
+    assert.deepEqual(Object.keys(providers).sort(), [...Object.keys(PROVIDERS), 'claude-sub'].sort());
+    for (const [name, { env }] of Object.entries(providers)) {
+      assert.deepEqual(Object.fromEntries(Object.entries(env).filter(([key]) => /_proxy$/i.test(key))), expected, `${platform} ${name}`);
+    }
+  }
 });
 
 test('a helper takes a free port and gives it up with the run', async () => {

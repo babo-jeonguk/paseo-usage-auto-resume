@@ -40,8 +40,8 @@ Only bringing loopback up needs root. The inner `unshare` gives your own user ba
 |---|---|---|
 | `installed` | The unchanged commit loads, answers and finds the provider | all |
 | `limit-reserved` | A limit the CLI itself reports becomes a reservation for the stated reset plus two minutes, or for a retry in 15 minutes when OpenCode states none | all |
-| `upgraded` | The newer Paseo keeps both reservations | upgrade |
-| `tick-continues-once` | The real 30-second tick sends one continue to the same agent and leaves a reservation that is not due alone | all |
+| `upgraded` | The newer Paseo lists both saved reservations and still has the task sent in the tick conversation while the manual conversation stays closed | upgrade |
+| `tick-continues-once` | After a list request returns, the real 30-second tick sends one continue to the same agent and leaves a reservation that is not due alone | all |
 | `resume-now` | Resume now sends nothing while the account is used up or unverified, then sends once. Antigravity has no usage check to block it | all |
 | `provider-off`, `missed-while-off`, `closed-by-restart` | Items 9, 11 and 16 of the [end-to-end run](../../e2e/README.md#checked-items) | full |
 | `background` | A background agent is continued once with its switch on (Claude) | full |

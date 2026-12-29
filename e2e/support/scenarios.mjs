@@ -60,6 +60,7 @@ export function scenarios(s) {
 
   const tick = async (S, agent, job) => {
     const n0 = await agentCount(), fresh = newContinues(S);
+    assert.equal((await rpc('auto-resume.list')).jobs.find((j) => j.agentId === agent.id)?.id, job.id);
     await editJob(agent.id, pastDue());
     await fresh.one();
     const after = await s.afterContinue(agent.id, job.id, settleMs(S));
@@ -104,7 +105,7 @@ export function scenarios(s) {
       await setModel(API[S], { mode: 'text' });
       await resources.client.enablePlugin(PLUGIN);
     }
-    // A connected app polls the plugin's list RPC, which hands the plugin the Paseo API the scan needs.
+    // A list poll supplies the shared connection on older hosts. Hosts with their own connection scan without it.
     const job = await waitFor(async () => { await rpc('auto-resume.list').catch(() => {}); const j = await jobOf(h.id); return j?.state === 'pending' ? j : null; }, 'scan reservation', 240000, 3000);
     return `no job while disabled; after enable the scan created one: due ${job.dueAt} (resetAt ${job.resetAt})`;
   };
@@ -142,15 +143,17 @@ export function scenarios(s) {
       for (const { agent, job } of [manual, ticked]) {
         assert.equal(listed.find((j) => j.agentId === agent.id)?.id, job.id, `${agent.title} kept its reservation`);
       }
-      // Opening a conversation, as the app does, loads the agent on the newer Paseo, which may report its model differently
-      // from the one the reservation saved. The other agent must stay closed, as it is when its user presses Resume now on
-      // the Auto Resume screen without opening the conversation first.
+      // Reading a conversation need not load the agent. Keep the manual conversation unopened for Resume now.
       assert.equal(await agentStatus(ticked.agent.id), 'closed', `${ticked.agent.title} status before its conversation was opened`);
-      await resources.client.fetchAgentTimeline(ticked.agent.id, { direction: 'tail', limit: 30 });
-      assert.equal(await agentStatus(ticked.agent.id), 'idle', `${ticked.agent.title} status after its conversation was opened`);
+      const saved = await s.timelineRows(ticked.agent.id);
+      assert.ok(saved.includes(`user_message:${s.taskOf(ticked.agent)}`), `${ticked.agent.title} kept its conversation: ${JSON.stringify(saved)}`);
+      const status = await agentStatus(ticked.agent.id);
+      const [major, minor] = host.version.replace(/^v/, '').split('.').map(Number);
+      if (major === 0 && minor < 23) assert.equal(status, 'idle', `${ticked.agent.title} did not load`);
+      else assert.ok(['closed', 'idle'].includes(status), `${ticked.agent.title} after timeline read: ${status}`);
       assert.equal(await agentStatus(manual.agent.id), 'closed', `${manual.agent.title} status before Resume now`);
       const info = (await resources.client.fetchAgent(ticked.agent.id))?.agent?.runtimeInfo;
-      runtime.push(`${ticked.job.model ?? 'none'} -> ${info?.model ?? 'none'}${info?.thinkingOptionId ? ' + ' + info.thinkingOptionId : ''}`);
+      runtime.push(`${status}: ${ticked.job.model ?? 'none'} -> ${info?.model ?? 'none'}${info?.thinkingOptionId ? ' + ' + info.thinkingOptionId : ''}`);
     }
     return `Paseo ${from} -> ${host.version}; ${limited.length * 2} reservations listed with the same IDs; tick conversations opened, saved -> runtime model: ${runtime.join(', ')}`;
   };
