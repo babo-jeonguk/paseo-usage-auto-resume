@@ -39,6 +39,7 @@ Only bringing loopback up needs root. The inner `unshare` gives your own user ba
 | Check | Shows | Suites |
 |---|---|---|
 | `installed` | The unchanged commit loads, answers and finds the provider | all |
+| `account-instances` | Two added Codex accounts use different folders. Native account and usage responses are fixture data; the real daemon, CLI home lookup, plugin binding, quota decisions and sends are exercised. Resume now reports each account’s own reset, and each automatic continue goes to its original conversation only after its account is ready. | Codex smoke/full on Paseo 0.23 and newer |
 | `limit-reserved` | A limit the CLI itself reports becomes a reservation for the stated reset plus two minutes, or for a retry in 15 minutes when OpenCode states none | all |
 | `upgraded` | The newer Paseo lists both saved reservations and still has the task sent in the tick conversation while the manual conversation stays closed | upgrade |
 | `tick-continues-once` | After a list request returns, the real 30-second tick sends one continue to the same agent and leaves a reservation that is not due alone | all |

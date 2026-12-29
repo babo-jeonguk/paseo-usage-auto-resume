@@ -18,6 +18,7 @@ The displayed time is the next check. Account verification concerns the active l
 
 - **CLI login.** Confirm the configured launcher and profile. On Windows, move a `.cmd` launcher whose path contains `%` or `"` to a path without those characters. On macOS, check the daemon user's access to the selected Keychain item or fallback file and the login's expiry.
 - **Claude setup token.** After a restart check that the same token is available to the daemon or provider. Replace a revoked or expired token with `claude setup-token`. Review [token binding](accounts.md#claude) before switching.
+- **Claude token entered in Paseo.** Check the selected account and token in Paseo, not the default CLI login. The plugin cannot verify that token. Cancel a pending resume before switching only the token value.
 - **Codex access token.** Check `codex login status` and workspace access. If the login works, check the [usage evidence Codex must return](accounts.md#codex).
 - **OpenCode.** Use the logged reason to check the [session and credential source](accounts.md#opencode). Verify the daemon can read the database containing this session. A remote server or different data directory can put it elsewhere.
 

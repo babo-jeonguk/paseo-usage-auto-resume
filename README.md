@@ -28,7 +28,7 @@ At the scheduled time, the plugin checks whether it can send the message. If the
 | Provider | Before sending |
 | --- | --- |
 | Codex | Checks remaining ChatGPT usage, including for workspace access tokens. |
-| Claude | Checks remaining claude.ai usage. If Claude confirms that a [setup token](docs/accounts.md#claude) cannot read the profile, the plugin follows the limit notice instead. Other verification failures delay the resume. |
+| Claude | Checks remaining claude.ai usage. If Claude confirms that a [setup token](docs/accounts.md#claude) cannot read the profile, the plugin follows the limit notice instead. It does the same for an [OAuth token stored in Paseo](docs/accounts.md#accounts-added-in-paseo), which it cannot read. Other verification failures delay the resume. |
 | Antigravity | Follows the limit notice without a quota check. |
 | OpenCode | Checks Go usage. For free models, uses the free-usage limit and reset information recorded by OpenCode. |
 
