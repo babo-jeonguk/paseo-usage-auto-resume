@@ -118,3 +118,15 @@ test("an opening whose provider kind was not read returns an explicit unclassifi
   const unknown = await readOpenedRoute(Promise.resolve(opening(undefined)), async () => TRUSTING);
   assert.deepEqual(unknown, { route: "unread", cli: undefined, selection: "unclassified-opening" });
 });
+
+test("arguments leave an added opening selection unread but an ordinary selection ordinary", async () => {
+  for (const cli of ["claude", "codex"] as const) {
+    for (const [entry, selection] of [[{ instanceSettings: {} }, "unread-instance"], [{}, "ordinary"]] as const) {
+      const reading: Opening = { ...opening(cli), config: { providers: {
+        work: { extends: cli, command: [cli, "--version"], ...entry },
+      } } };
+      const result = await readOpenedRoute(Promise.resolve(reading), async () => trusts({}));
+      assert.equal(result.selection, selection);
+    }
+  }
+});

@@ -231,3 +231,30 @@ test("an added Claude label describes the effective login, including settings in
     assert.deepEqual(await suggest(), { url }, name);
   }
 });
+
+test("an added account shows its folder email only for an executable-only command", async t => {
+  const h = await homes(t);
+  for (const cli of ["claude", "codex"] as const) {
+    const email = cli + "@example.invalid";
+    const dir = cli === "claude"
+      ? await h.claude(cli, { oauthAccount: { emailAddress: email } })
+      : await h.codex(cli, { id_token: jwt({ email }) });
+    const key = cli === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
+    const field = cli === "claude" ? "configDir" : "codexHome";
+    const settings = { [field]: { mode: "custom", path: dir }, credentialSource: "cli_login" };
+    const args = cli === "claude" ? [cli, "--settings", "other.json"] : [cli, "--profile", "other"];
+    for (const [command, addedEmail] of [
+      [[cli], email], [args, null], [undefined, email], [[], null],
+      [[cli, "--version"], null], [["my-" + cli], email],
+    ] as const) {
+      const rows = await discover([{ provider: "added" }, { provider: "ordinary" }], {
+        base: { extends: cli, env: { [key]: dir }, command },
+        added: { extends: "base", instanceSettings: settings },
+        ordinary: { extends: "base" },
+      });
+      assert.deepEqual(rows.map(({ id, label, account }) => [id, label, account]), [
+        ["added", "added", addedEmail], ["ordinary", "ordinary", email],
+      ], cli + ": " + JSON.stringify(command));
+    }
+  }
+});
