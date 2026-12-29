@@ -57,7 +57,7 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
   t.mock.method(console, "log", () => {});
   t.mock.method(console, "error", () => {});
   const trace: string[] = [];
-  const asked: Array<{ mode?: "identity" | "usage"; trustedGateways?: TrustedGateways }> = [];
+  const asked: Array<{ mode: "identity" | "usage"; trustedGateways?: TrustedGateways }> = [];
   const sent: string[] = [];
   const store = createJobStore(join(dir, "jobs.json"), () => { trace.push("jobs"); });
   const history = createHistoryStore({ path: join(dir, "history.json"), now: () => AT, onChange: () => { trace.push("history"); } });
@@ -83,7 +83,7 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
   const delivery = createReservationDelivery({
     rows: queued, sessions, trust,
     readResumeSettings: async () => { trace.push("resume"); return take(script.resume === undefined ? labs() : script.resume); },
-    readSubscription: async ({ mode, trustedGateways }) => {
+    readSubscription: async ({ mode = "usage", trustedGateways }) => {
       trace.push("usage");
       asked.push({ mode, trustedGateways });
       return take(script.usage ?? check());
@@ -351,7 +351,7 @@ test("a trusted gateway's route is checked again just before the claim", async (
     const outcome = await w.attempt(mode);
     assert.deepEqual(outcome, mode === "auto" ? auto : manual, `${label} (${mode})`);
     assert.equal(w.sent.length, outcome.result === "sent" ? 1 : 0, label);
-    assert.deepEqual(w.asked, [{ mode: undefined, trustedGateways }, { mode: "identity", trustedGateways }], label);
+    assert.deepEqual(w.asked, [{ mode: "usage", trustedGateways }, { mode: "identity", trustedGateways }], label);
     if (outcome.result === "unverified") assert.deepEqual(plain(await w.row()), plain(row), "nothing is decided");
     if (outcome.result === "postponed") assert.deepEqual(plain(await w.row()),
       plain({ ...row, dueAt: "2026-10-06T03:15:00.000Z", waiting: "auth" }), "only the next check is stored");
@@ -369,7 +369,7 @@ test("an unavailable final identity postpones a staged overload without spending
     usage: () => ++calls === 1 ? gateway("route-a") : { auth: "unknown", status: "unknown" },
   });
   assert.deepEqual(await w.attempt("auto"), { result: "postponed" });
-  assert.deepEqual(w.asked.map(c => c.mode), [undefined, "identity"]);
+  assert.deepEqual(w.asked.map(c => c.mode), ["usage", "identity"]);
   assert.deepEqual(w.sent, []);
   assert.deepEqual(await w.results(), []);
   assert.deepEqual(plain(await w.row()), plain({
