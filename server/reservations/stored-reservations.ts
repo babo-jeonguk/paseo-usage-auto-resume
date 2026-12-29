@@ -105,21 +105,16 @@ export function createStoredReservations(deps: {
     account: Account | undefined,
     decide: (current: ResumeJob | null, row: StoredRow | null) => Decision<T>,
   ): Promise<T> {
+    // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 remove the branch without an account.
     if (!account) return transact(agentId, decide);
     for (;;) {
       const counts = await account.confirm(agentId, "write");
-      let result!: T;
-      let stale = false;
-      await transact(agentId, (current, row) => {
-        if (!counts()) {
-          stale = true;
-          return { kind: "leave", result };
-        }
+      const decided = await transact<{ value: T } | null>(agentId, (current, row) => {
+        if (!counts()) return { kind: "leave", result: null };
         const decision = decide(current, row);
-        result = decision.result;
-        return decision;
+        return { ...decision, result: { value: decision.result } };
       });
-      if (!stale) return result;
+      if (decided !== null) return decided.value;
     }
   }
 
@@ -307,12 +302,12 @@ export function createStoredReservations(deps: {
   }
 
   async function reschedule(agentId: string, pin: FullPin, dueAt: string, account?: Account): Promise<RescheduleResult> {
-    const at = now();
     const target = new Date(dueAt);
     return transactConfirmed<RescheduleResult>(agentId, account, (current) => {
       const state = pinned(current, pin);
       if (state !== "pending") return { kind: "leave", result: { changed: false, reason: state } };
       if (!current) return { kind: "leave", result: { changed: false, reason: "changed" } };
+      const at = now();
       const { earliest, earliestMinute, latest } = rescheduleWindow(current.resetAt, at.getTime());
       if (target.getTime() < earliest) {
         return { kind: "leave", result: { changed: false, reason: "too-early", earliest: new Date(earliestMinute).toISOString() } };

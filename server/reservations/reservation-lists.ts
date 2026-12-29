@@ -20,6 +20,7 @@ export function createReservationLists(deps: {
     ids: readonly string[],
     project: (read: AgentRead) => Promise<T>,
   ): Promise<Map<string, T>> {
+    // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 remove the branch without an account.
     if (paseo.account) return paseo.account.readable(ids, project);
     return new Map(await Promise.all(ids.map(async (id) => [id, await project(await paseo.agent(id))] as const)));
   }
@@ -31,6 +32,7 @@ export function createReservationLists(deps: {
     const backgroundIds = new Set(jobs.filter((job) => job.background === undefined).map((job) => job.agentId));
     const [details, labelOf] = await Promise.all([
       load(paseo, ids, async (read) => {
+        await labels;
         const loaded = shown(read);
         const background = loaded && backgroundIds.has(loaded.agent.id) ? await paseo.isBackground(loaded.agent) : false;
         return { loaded, background };
@@ -61,6 +63,7 @@ export function createReservationLists(deps: {
         waiting: job.waiting,
         note: job.note,
         background: job.background ?? detail.background,
+        // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 always include `editable`.
         ...(paseo.account ? { editable: paseo.account.write } : {}),
       }];
     });
@@ -73,6 +76,7 @@ export function createReservationLists(deps: {
     const ids = [...new Set(entries.map((entry) => entry.agentId))];
     const [details, labelOf] = await Promise.all([
       load(paseo, ids, async (read) => {
+        await labels;
         const loaded = shown(read);
         return { loaded, background: loaded ? await paseo.isBackground(loaded.agent) : false };
       }),

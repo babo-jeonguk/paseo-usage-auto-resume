@@ -89,9 +89,10 @@ export function installConversationControls(client: PluginClientContext, Content
   let retry: ReturnType<typeof setTimeout> | null = null;
   let attempt = 0;
 
-  function resubscribe() {
+  function resubscribe(refused = false) {
     if (stopped || retry) return;
-    const delay = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)]!;
+    const step = refused ? RETRY_DELAYS_MS.length - 1 : Math.min(attempt, RETRY_DELAYS_MS.length - 1);
+    const delay = RETRY_DELAYS_MS[step]!;
     attempt += 1;
     retry = setTimeout(() => { retry = null; listen(); }, delay);
     (retry as { unref?: () => void }).unref?.();
@@ -102,12 +103,12 @@ export function installConversationControls(client: PluginClientContext, Content
     const next = client.subscribe(changesSubscription, {}, () => void refresh(true), {
       // Paseo's daemon closes a subscription when its handler fails or the plugin stops, and does not open it again, so
       // it must be opened again here.
-      onClosed: () => { void refresh(true); resubscribe(); },
+      onClosed: ({ error }) => { void refresh(true); resubscribe(accessDenied(error)); },
     });
     subscription = next;
     next.ready.then(
       () => { attempt = 0; if (!stopped) void refresh(true); },
-      () => resubscribe(),
+      (error) => resubscribe(accessDenied(error)),
     );
   }
 

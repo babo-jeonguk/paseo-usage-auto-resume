@@ -24,6 +24,7 @@ function useProviders(hostId: string) {
   return useQuery({
     queryKey: ["usage-auto-resume", "providers", hostId],
     queryFn: () => readOrDenied(async () => (await listProviders({})).providers),
+    refetchInterval: 120_000,
   });
 }
 

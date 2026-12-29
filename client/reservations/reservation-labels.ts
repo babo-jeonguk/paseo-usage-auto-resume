@@ -18,6 +18,8 @@ export function providerLabel(row: { provider: string; providerLabel?: string })
 
 export const byDueAt = (jobs: ScheduledJob[]) => [...jobs].sort((left, right) => left.dueAt.localeCompare(right.dueAt));
 
+// COMPAT(serverPaseo): added in v0.23.0; remove once floor >= v0.23.0 and no app or daemon still runs a
+// plugin version without `editable` (they update separately).
 export function isChangeable(job: ScheduledJob): boolean {
   return job.editable !== false;
 }

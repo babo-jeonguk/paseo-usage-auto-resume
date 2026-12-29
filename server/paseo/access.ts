@@ -23,11 +23,13 @@ export interface Account {
 
 /** Without `account` the host does not tell accounts apart. */
 export interface CallerPaseo extends Paseo {
+  // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 make `account` required.
   readonly account?: Account;
 }
 
 export interface CallerContext {
   readonly paseo: RawPaseo;
+  // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 make `account` required.
   readonly account?: { readonly permissions?: readonly string[] };
 }
 
@@ -49,23 +51,14 @@ export function callerPaseo(
   service: Paseo | undefined,
   elapsed: () => number = () => performance.now(),
 ): CallerPaseo {
+  // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 remove the `!service` branch and require the service.
   if (!service) return bind(context.paseo);
   const connection = bind(context.paseo, () => new AccountDenied());
   const permissions = context.account?.permissions ?? [];
   const manages = permissions.includes(MANAGE_PERMISSION);
 
-  const inReach = (agentId: string, read: AgentRead): void => {
-    if (read.kind === "found") {
-      if (read.agent.id !== agentId) throw new AccountDenied();
-      return;
-    }
-    if (!manages) {
-      if (read.kind === "unreadable") throw read.cause;
-      throw new AccountDenied();
-    }
-  };
-
-  const currentWrite = async (): Promise<void> => {
+  const currentAllows = async (permission: string): Promise<void> => {
+    // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 remove the missing-`access` branch.
     const access = context.paseo.access;
     if (!access) throw new AccountDenied();
     let status;
@@ -75,54 +68,66 @@ export function callerPaseo(
       if (accessDenied(error)) throw new AccountDenied();
       throw error;
     }
-    if (!status.currentAccount.permissions.includes(WRITE_PERMISSION)) throw new AccountDenied();
+    if (!status.currentAccount.permissions.includes(permission)) throw new AccountDenied();
+  };
+
+  const inReach = async (agentId: string, read: AgentRead): Promise<void> => {
+    if (read.kind === "found") {
+      if (read.agent.id !== agentId) throw new AccountDenied();
+      return;
+    }
+    if (!manages) {
+      if (read.kind === "unreadable") throw read.cause;
+      throw new AccountDenied();
+    }
+    await currentAllows(MANAGE_PERMISSION);
   };
 
   const confirm = async (agentId: string, need: "read" | "write"): Promise<() => boolean> => {
     if (need === "write" && !permissions.includes(WRITE_PERMISSION)) throw new AccountDenied();
     let read: AgentRead;
     if (need === "write") {
-      [read] = await Promise.all([connection.agent(agentId), currentWrite()]);
+      [read] = await Promise.all([connection.agent(agentId), currentAllows(WRITE_PERMISSION)]);
     } else {
       read = await connection.agent(agentId);
     }
-    inReach(agentId, read);
+    await inReach(agentId, read);
     const at = elapsed();
     return () => elapsed() - at <= ACCESS_CONFIRMED_MS;
   };
 
   const readable = async <T>(agentIds: readonly string[], project: (read: AgentRead) => Promise<T>): Promise<Map<string, T>> => {
-    const ids = [...new Set(agentIds)];
     const kept = new Map<string, { value: T; at: number }>();
-    let pending = ids;
-    while (pending.length > 0) {
-      const results = await Promise.all(pending.map(async (id) => {
-        try {
-          const read = await connection.agent(id);
-          inReach(id, read);
-          const value = await project(read);
-          return { id, kept: true as const, value, at: elapsed() };
-        } catch (error) {
-          if (error instanceof AccountDenied) return { id, kept: false as const };
-          throw error;
-        }
-      }));
-      for (const result of results) {
-        if (result.kept) kept.set(result.id, { value: result.value, at: result.at });
-        else kept.delete(result.id);
+    const readOne = async (id: string): Promise<{ read: AgentRead; at: number } | null> => {
+      try {
+        const read = await connection.agent(id);
+        await inReach(id, read);
+        return { read, at: elapsed() };
+      } catch (error) {
+        if (error instanceof AccountDenied) return null;
+        throw error;
       }
+    };
+    await Promise.all([...new Set(agentIds)].map(async (id) => {
+      const judged = await readOne(id);
+      if (!judged) return;
+      try {
+        kept.set(id, { value: await project(judged.read), at: judged.at });
+      } catch (error) {
+        if (!(error instanceof AccountDenied)) throw error;
+      }
+    }));
+    for (;;) {
       const now = elapsed();
-      pending = ids.filter((id) => {
-        const entry = kept.get(id);
-        return entry !== undefined && now - entry.at > ACCESS_CONFIRMED_MS;
-      });
+      const stale = [...kept].filter(([, entry]) => now - entry.at > ACCESS_CONFIRMED_MS);
+      if (stale.length === 0) break;
+      await Promise.all(stale.map(async ([id, entry]) => {
+        const judged = await readOne(id);
+        if (judged) entry.at = judged.at;
+        else kept.delete(id);
+      }));
     }
-    const result = new Map<string, T>();
-    for (const id of ids) {
-      const entry = kept.get(id);
-      if (entry) result.set(id, entry.value);
-    }
-    return result;
+    return new Map([...kept].map(([id, { value }]) => [id, value]));
   };
 
   return {

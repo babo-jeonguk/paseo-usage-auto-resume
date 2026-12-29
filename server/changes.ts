@@ -46,6 +46,7 @@ export function createChangeSubscriptions(feed: ChangeFeed) {
           });
         };
         const changed = async (agentId: string) => {
+          // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 require `account` and remove this check.
           if (subscriber.account) {
             try {
               await subscriber.account.confirm(agentId, "read");

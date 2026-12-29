@@ -46,6 +46,7 @@ export default function contribute(server: PluginServerContext) {
   // COMPAT(serverPaseo): added in v0.23.0; at that floor attach bind(server.paseo) here and delete attachShared sites.
   const attachShared = attachBackgroundPaseo(server, bind, resumer.attach);
   const own = ownConnection(server);
+  // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 make `service` required.
   const service = own ? bind(own) : undefined;
   const caller = (context: CallerContext): CallerPaseo => {
     const host = callerPaseo(bind, context, service);
