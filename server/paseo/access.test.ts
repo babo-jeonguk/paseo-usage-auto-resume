@@ -18,7 +18,7 @@ function caller(permissions: readonly string[], answers: RawAnswers = {}, now: r
 }
 const denied = (run: Promise<unknown>) => assert.rejects(run, (error) => error instanceof AccountDenied);
 const titles = (account: Account, ids: string[]) =>
-  account.readable(ids, async (read) => read.kind === "found" ? read.agent.title : read.kind).then((map) => [...map]);
+  account.readable(ids, async (read) => read.kind === "found" ? read.agent.title : read.kind).then((map) => [...map].sort());
 
 test("a permission is declared only on a host that gives the plugin its own connection", () => {
   const contract = { name: "auto-resume.list" };
@@ -96,7 +96,7 @@ test("only conversations the account may read are returned", async () => {
   };
   const ids = ["a", "hidden", "gone", "prefix", "b"];
   assert.deepEqual(await titles(caller(READER, { agent }).account, ids), [["a", "title of a"], ["b", "title of b"]]);
-  assert.deepEqual(await titles(caller(OWNER, { agent }).account, ids), [["a", "title of a"], ["gone", "missing"], ["b", "title of b"]]);
+  assert.deepEqual(await titles(caller(OWNER, { agent }).account, ids), [["a", "title of a"], ["b", "title of b"], ["gone", "missing"]]);
 });
 
 test("a read that fails is not taken as a refusal", async () => {

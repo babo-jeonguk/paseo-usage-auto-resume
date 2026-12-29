@@ -163,7 +163,9 @@ test("an account sees only the conversations it may read, and whether it may cha
   const jobs = [job("open", { background: undefined }), job("hidden", { note: "private note" }), job("gone")];
   const entries = [entry("open"), entry("hidden", { title: "private title" }), entry("gone", { title: "Remembered" })];
   const lists = createReservationLists({ rows: { list: async () => jobs }, history: { list: async () => entries } });
+  let current: readonly string[] = [];
   const raw = rawPaseo({
+    access: () => ({ currentAccount: { permissions: current } }),
     providers: () => ({ entries: [] }),
     workspace: () => ({ background: true }),
     agent: (id) => {
@@ -176,6 +178,7 @@ test("an account sees only the conversations it may read, and whether it may cha
     [["workspace.read", "workspace.write"], ["open"], true],
     [["workspace.read", "workspace.write", "daemon.manage"], ["open", "gone"], true],
   ] as const) {
+    current = permissions;
     const paseo = callerPaseo(createPaseoBinder(), { paseo: raw, account: { permissions } }, scriptedPaseo({}));
     const scheduled = await lists.listScheduled(paseo), history = await lists.listHistory(paseo);
     assert.deepEqual(scheduled.map((row) => [row.agentId, row.editable]), ids.map((id) => [id, editable]), permissions.join());
