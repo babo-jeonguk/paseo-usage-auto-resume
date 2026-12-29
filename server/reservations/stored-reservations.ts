@@ -8,6 +8,7 @@ import {
   retirement, scanWaits, switched, turnOwns, verified,
   type ClaimTicket, type Pin, type PlannedStop, type Retire, type Stop, type TurnSeen,
 } from "./reservation";
+import type { Account } from "../paseo/access";
 import type { AtWrite } from "../session/session-freshness";
 import type { LaunchContext } from "../session/session-launch";
 import { reservationOf, type ResumeJob, type StoredRow } from "./reservation-row";
@@ -48,10 +49,10 @@ export interface StoredReservations {
   postpone(checked: ResumeJob, hold: Hold, current: AtWrite): Promise<"postponed" | "stale">;
   claim(checked: ResumeJob, mode: "auto" | "manual", facts: Remember, guard: AtWrite): Promise<Claim>;
   finish(ticket: ClaimTicket, end: SendEnd): Promise<void>;
-  setEnabled(agentId: string, pin: FullPin, enabled: boolean): Promise<boolean>;
-  setAllEnabled(enabled: boolean, jobs: readonly NamedPin[]): Promise<number>;
-  setNote(agentId: string, pin: Pick<Pin, "id">, note: string): Promise<SetNoteResult>;
-  reschedule(agentId: string, pin: FullPin, dueAt: string): Promise<RescheduleResult>;
+  setEnabled(agentId: string, pin: FullPin, enabled: boolean, account?: Account): Promise<boolean>;
+  setAllEnabled(enabled: boolean, jobs: readonly NamedPin[], account?: Account): Promise<number>;
+  setNote(agentId: string, pin: Pick<Pin, "id">, note: string, account?: Account): Promise<SetNoteResult>;
+  reschedule(agentId: string, pin: FullPin, dueAt: string, account?: Account): Promise<RescheduleResult>;
 }
 
 export function createStoredReservations(deps: {

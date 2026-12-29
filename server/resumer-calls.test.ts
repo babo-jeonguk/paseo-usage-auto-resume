@@ -4,6 +4,7 @@ import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings } from "../shared/settings";
 import type { ResumeJob } from "./reservations/reservation-row";
 import { routeFingerprint } from "./session/session-launch";
+import { AccountDenied } from "./paseo/access";
 import { ended, failed, NOW, PROMPTED, STOPPED, world, type Flow, type World } from "./test-flows";
 import { trustedGatewayIdentity } from "./accounts/trusted-gateway";
 
@@ -116,4 +117,46 @@ test("a send cut by a closed connection goes out once and keeps its claim, for R
     assert.deepEqual(w.trace, [...UP_TO_SEND(on), "rows"], `${on}: nor by the next tick`);
     assert.deepEqual([(await w.rows())[0]!.state, await w.results(), w.errors], ["sending", [], [WORKSPACE_BUSY]], `${on}: not reported as failed`);
   });
+});
+
+async function forAccount(t: Parameters<typeof world>[0], refuses?: (request: string) => boolean, given: Given = {}) {
+  const w = await world(t, { ...ON_GATEWAY, ...given, rows: [] });
+  await w.resumer.attach(w.host("attached "));
+  await w.save(ON_GATEWAY.rows);
+  const [row] = await w.rows();
+  w.clear();
+  w.errors.length = 0;
+  return { w, row: row!, run: () => w.resumer.resumeNow(w.caller("own ", refuses), "a1", { id: row!.id, dueAt: row!.dueAt }) };
+}
+const asked = (w: Flow) => w.trace.filter((step) => step.startsWith("own ")).map((step) => step.slice("own ".length).split(" ")[0]);
+
+test("Resume now of an account confirms it, asks about the conversation and sends as the account, and reads the configuration as the plugin", async (t) => {
+  const { w, run } = await forAccount(t);
+  assert.deepEqual(await run(), { result: "sent" });
+  const confirmed = w.trace.indexOf("own access");
+  assert.ok(confirmed >= 0 && confirmed < w.trace.indexOf("settings"), w.trace.join("\n"));
+  assert.deepEqual(new Set(asked(w)), new Set(["agent", "access", "workspace", "tail", "send"]));
+  assert.ok(w.trace.includes("plugin config"));
+  assert.equal((await w.rows())[0]!.state, "sent");
+});
+
+test("access refused at any point of a Resume now leaves the reservation pending, unsent and unrecorded", async (t) => {
+  const whole = await forAccount(t);
+  await whole.run();
+  const requests = asked(whole.w).length;
+  assert.ok(requests > 5);
+  for (let allowed = 0; allowed < requests; allowed++) {
+    let seen = 0, refused = "";
+    let delivered = 0;
+    const { w, row, run } = await forAccount(t, (request) => {
+      if (seen++ < allowed) return false;
+      refused ||= request;
+      return true;
+    }, { send: () => { delivered += 1; } });
+    await assert.rejects(run(), (error) => error instanceof AccountDenied, `refused from request ${allowed}: ${refused}`);
+    assert.deepEqual([await w.rows(), await w.results(), delivered], [[row], [], 0], refused);
+    assert.ok(!w.errors.some((line) => /could not continue|out of scope/.test(line)), w.errors.join("\n"));
+    await w.resumer.tick();
+    assert.equal(delivered, 1, `${refused}: the next tick still continues it`);
+  }
 });

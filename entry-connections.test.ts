@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
@@ -84,6 +84,7 @@ function entry(t: TestContext, { ownConnection }: { ownConnection: boolean }) {
     providers: () => ({ entries: [{ provider: "codex" }] }),
     agent: (id) => {
       if (hides() && id === row.agentId) throw refusal();
+      if (id === "unknown") return null;
       return { agent: agent(String(id), name, false), project: null };
     },
     // A scan reads a background agent's timeline only while background agents are resumed.
@@ -214,4 +215,31 @@ test("an account is shown only what it may read, and hears of no other change", 
   while (subscription.events.length < 2) await settled();
   assert.deepEqual(subscription.events, [{ revision: 0 }, { revision: 1 }]);
   subscription.release();
+});
+
+test("a change of a conversation the account may not read is refused like one that does not exist", async (t) => {
+  const host = entry(t, { ownConnection: true });
+  let hidden = false;
+  const as = { permissions: COLLABORATOR, hides: () => hidden };
+  const [shown] = await list(host, as);
+  const { agentId, id, dueAt } = shown!, pin = { agentId, id, dueAt };
+  const stored = () => readFile(join(home, "plugin-data", "usage-auto-resume", "jobs.json"), "utf8");
+  const before = await stored();
+  hidden = true;
+  for (const [name, input] of [
+    [setEnabledRpc.name, { ...pin, enabled: false }],
+    [rescheduleRpc.name, { ...pin, newDueAt: "2099-01-01T01:00:00.000Z" }],
+    [setNoteRpc.name, { agentId, id, note: "hidden" }],
+    [resumeNowRpc.name, pin],
+  ] as const) {
+    for (const input_ of [input, { ...input, agentId: "unknown" }]) {
+      await assert.rejects(host.request(name, { ...as, input: input_ }), { message: "USAGE_AUTO_RESUME_ACCESS_DENIED" }, name);
+    }
+  }
+  const all = { enabled: false, jobs: [pin, { ...pin, agentId: "unknown" }] };
+  assert.deepEqual(await host.request(setAllEnabledRpc.name, { ...as, input: all }), { changed: 0 });
+  assert.equal(await stored(), before);
+  hidden = false;
+  assert.deepEqual(await host.request(setAllEnabledRpc.name, { ...as, input: all }), { changed: 1 });
+  assert.deepEqual(await host.request(setEnabledRpc.name, { ...as, input: { ...pin, enabled: true } }), { changed: true });
 });

@@ -1,4 +1,5 @@
 import { forGatewayCheck, type SubscriptionReader } from "./accounts/account-request";
+import type { CallerPaseo } from "./paseo/access";
 import type { Paseo } from "./paseo/paseo";
 import { subscriptionModel, titleOf, type AgentTimelineEntry, type AgentTimelineItem, type PaseoAgent } from "./paseo/paseo-types";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
@@ -313,7 +314,7 @@ export function createResumer(options: {
     await forgotten;
   }
 
-  async function resumeNow(paseo: Paseo, agentId: string, pin: Required<Pin>): Promise<ResumeNowResult> {
+  async function resumeNow(paseo: CallerPaseo, agentId: string, pin: Required<Pin>): Promise<ResumeNowResult> {
     await ready();
     const job = (await rows.list()).find((entry) => entry.agentId === agentId) ?? null;
     const state = pinned(job, pin);
