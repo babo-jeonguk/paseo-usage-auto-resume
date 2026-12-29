@@ -330,3 +330,17 @@ test("nothing is read or shown for a subscription that answers after unload", as
   await setImmediate();
   assert.deepEqual([f.readCount(), f.added.length, f.subscriptions.length], [reads, added, 1]);
 });
+
+test("an account that loses access loses its pills, and gets them back with access", async () => {
+  const f = fixture();
+  try {
+    await setImmediate();
+    assert.equal(f.added.filter((pill) => !pill.removed).length, 2);
+    f.setRead(async () => { throw Object.assign(new Error("refused"), { code: "access_denied", requestId: "r", userMessage: "refused" }); });
+    notifyScheduleChanged(); await setImmediate();
+    assert.deepEqual(f.added.filter((pill) => !pill.removed), []);
+    f.setRead(async () => ({ jobs: [job("b")] }));
+    notifyScheduleChanged(); await setImmediate();
+    assert.deepEqual(f.added.filter((pill) => !pill.removed).map((pill) => pill.agentId), ["b"]);
+  } finally { f.stop(); }
+});
