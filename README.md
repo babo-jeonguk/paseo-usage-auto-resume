@@ -48,6 +48,8 @@ paseo plugin install github:babo-jeonguk/paseo-usage-auto-resume
 
 Open **Auto Resume** in the sidebar. An empty list is normal when nothing is scheduled. Keep using your agents as usual.
 
+If you share the host with others on Paseo 0.23 or later, they see the reservations of the conversations they can open. People who can send messages there can also change those reservations and resume early. Only people who manage the host can change the plugin’s settings. See [shared hosts](docs/behavior.md#shared-paseo-hosts).
+
 ## Manage resumes
 
 If you see **Waiting for account verification** or **Waiting for usage verification**, the time shown is the next check. The plugin waits for verification before sending.

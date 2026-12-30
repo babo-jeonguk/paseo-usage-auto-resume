@@ -28,22 +28,23 @@ const row = (agentId: string) => ({
   retries: 0,
 });
 
-test("a write announces a change and a no-op update does not", async () => {
-  let changes = 0;
-  const store = createJobStore(join(dir, "jobs.json"), () => { changes += 1; });
+test("a write announces its conversation and a no-op update does not", async () => {
+  const changes: string[] = [];
+  const store = createJobStore(join(dir, "jobs.json"), (agentId) => { changes.push(agentId); });
 
   await store.update("a1", () => null);
-  assert.equal(changes, 0);
+  assert.deepEqual(changes, []);
   await store.update("a1", () => undefined);
-  assert.equal(changes, 0);
+  assert.deepEqual(changes, []);
 
   await store.update("a1", () => row("a1"));
-  assert.equal(changes, 1);
+  assert.deepEqual(changes, ["a1"]);
   await store.update("a1", () => undefined);
-  assert.equal(changes, 1);
+  assert.deepEqual(changes, ["a1"]);
 
+  await store.update("a2", () => row("a2"));
   await store.update("a1", () => null);
-  assert.equal(changes, 2);
+  assert.deepEqual(changes, ["a1", "a2", "a1"]);
 });
 
 test("a row saved before reservations had ids keeps one derived id until a change stores it", async () => {

@@ -1,7 +1,9 @@
 import type { QueryClient, UseMutationOptions } from "@tanstack/react-query";
 import type { RescheduleResult, ResumeNowResult, ScheduledJob, SetNoteResult, Waiting } from "../../shared/rpc";
+import { accessDenied } from "../../shared/access";
 import type { EditEvent } from "./edit-session";
 import { clockLabel, shortDay } from "./local-time";
+import { granted, NO_ACCESS, type Denied } from "../common/access";
 import { historyQueryKey, jobsQueryKey } from "../common/query-keys";
 import { byDueAt } from "./reservation-labels";
 import { outcomeLabel } from "./reservation-history";
@@ -56,13 +58,24 @@ function assertRescheduled(job: ScheduledJob, result: RescheduleResult) {
 }
 
 function errorMessage(error: unknown): string {
+  if (accessDenied(error)) return NO_ACCESS;
   return error instanceof Error ? error.message : "Could not update the schedule.";
+}
+
+function updateJobs(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  change: (jobs: ScheduledJob[]) => ScheduledJob[],
+) {
+  queryClient.setQueryData<ScheduledJob[] | Denied>(queryKey, (answer) => {
+    const jobs = granted(answer);
+    return jobs === undefined ? answer : change(jobs);
+  });
 }
 
 function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: Undo | undefined) {
   if (!undo || undo.rows.length === 0) return;
-  queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) => {
-    if (!jobs) return jobs;
+  updateJobs(queryClient, queryKey, (jobs) => {
     let restored = false;
     const next = jobs.map((entry) => {
       const change = undo.rows.find((row) => row.before.agentId === entry.agentId && row.before.id === entry.id);
@@ -84,8 +97,7 @@ function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: 
 function applyEdit(queryClient: QueryClient, queryKey: readonly unknown[], edit: Edit, touched?: Touched[]) {
   const shown = edit.kind === "bulk" ? edit.jobs : [edit.job];
   const shownAt = new Map(shown.map((job) => [job.id, job.dueAt]));
-  queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) => {
-    if (!jobs) return jobs;
+  updateJobs(queryClient, queryKey, (jobs) => {
     const next = jobs.map((entry) => {
       if (shownAt.get(entry.id) !== entry.dueAt) return entry;
       const after: ScheduledJob = edit.kind === "move"
@@ -196,13 +208,14 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
       const { message, tone } = resumeNowToast(result, Date.now());
       toast.show(message, { variant: tone });
       if (result.result !== "sent") return;
-      queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) =>
-        jobs?.filter((entry) => entry.id !== shown.id));
+      updateJobs(queryClient, queryKey, (jobs) => jobs.filter((entry) => entry.id !== shown.id));
       close();
     },
     // The message must not say that nothing was sent: after a timeout, a lost connection or a server error the daemon
     // may still have sent the continue.
-    onError: () => toast.error(RESUME_NOW_UNFINISHED),
+    onError: (error) => toast.error(
+      accessDenied(error) ? `${NO_ACCESS} Refresh to see whether the continue was sent.` : RESUME_NOW_UNFINISHED,
+    ),
     onSettled: () => {
       notifyScheduleChanged();
       return Promise.all([
@@ -230,12 +243,16 @@ export function noteEdit(d: Common & NoteRpc & { agentId: string }): Mutation<No
     onSuccess: (result, { note, reservation, opened }) => {
       if (!result.changed) return dispatch({ type: "refused", opened, problem: noteRefusal(result.reason) });
       const saved = note.trim() || undefined;
-      queryClient.setQueryData<ScheduledJob[]>(queryKey, (jobs) =>
-        jobs?.map((entry) => (entry.id === reservation ? { ...entry, note: saved } : entry)));
+      updateJobs(queryClient, queryKey, (jobs) =>
+        jobs.map((entry) => (entry.id === reservation ? { ...entry, note: saved } : entry)));
       toast.show(saved ? "Extra instructions saved" : "Extra instructions removed", { variant: "success" });
       dispatch({ type: "saved", opened });
     },
-    onError: (_error, { opened }) => dispatch({ type: "failed", opened, problem: "Couldn’t save the extra instructions. Try again." }),
+    onError: (error, { opened }) => dispatch({
+      type: "failed",
+      opened,
+      problem: accessDenied(error) ? NO_ACCESS : "Couldn’t save the extra instructions. Try again.",
+    }),
     onSettled: () => {
       notifyScheduleChanged();
       return queryClient.invalidateQueries({ queryKey });

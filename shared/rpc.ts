@@ -30,6 +30,9 @@ export const ScheduledJobSchema = z.object({
   waiting: WaitingSchema.optional(),
   note: z.string().optional(),
   background: z.boolean(),
+  // COMPAT(serverPaseo): added in v0.23.0; remove once floor >= v0.23.0 and no app or daemon still runs a
+  // plugin version without the field (they update separately).
+  editable: z.boolean().optional(),
 });
 
 export type ScheduledJob = z.infer<typeof ScheduledJobSchema>;

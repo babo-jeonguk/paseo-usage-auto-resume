@@ -35,7 +35,7 @@ export function scriptedPaseo(script: PaseoScript, note: (call: string, agentId?
   };
 }
 
-export type RawAnswers = Partial<Record<"list" | "agent" | "tail" | "send" | "workspace" | "config" | "providers", (...args: unknown[]) => unknown>>;
+export type RawAnswers = Partial<Record<"list" | "agent" | "tail" | "send" | "workspace" | "config" | "providers" | "access", (...args: unknown[]) => unknown>>;
 
 export function rawPaseo(answers: RawAnswers, note: (request: string, args: unknown[]) => void = () => {}): RawPaseo {
   const ask = (kind: keyof RawAnswers, id: string | null) => async (...args: unknown[]): Promise<unknown> => {
@@ -47,5 +47,6 @@ export function rawPaseo(answers: RawAnswers, note: (request: string, args: unkn
     workspaces: { ref: (id: string) => ({ refresh: ask("workspace", id) }) },
     config: { get: ask("config", null) },
     providers: { snapshot: ask("providers", null) },
+    access: { status: ask("access", null) },
   } as unknown as RawPaseo;
 }

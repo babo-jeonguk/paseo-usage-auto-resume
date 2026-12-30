@@ -22,11 +22,11 @@ async function fixture(t: TestContext, contents?: string) {
   const file = createRowFile<Row>({
     path, noun: "job", field: "jobs",
     decode: (raw) => typeof (raw as Row | null)?.name === "string" ? { name: (raw as Row).name } : null,
-    onChange: () => { changes.push("changed"); },
   });
+  const edit: typeof file.edit = (change) => file.edit(change, () => { changes.push("changed"); });
   return {
-    file, path, dir, said, changes,
-    add: (name: string) => file.edit((rows) => ({ rows: [...rows, row(name)], result: rows.length })),
+    file: { list: file.list, edit }, path, dir, said, changes,
+    add: (name: string) => edit((rows) => ({ rows: [...rows, row(name)], result: rows.length })),
     names: async () => (await file.list()).map(({ name }) => name),
     beside: async () => (await readdir(join(dir, "data"))).sort(),
     block: () => {

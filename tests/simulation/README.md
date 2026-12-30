@@ -46,6 +46,7 @@ Only bringing loopback up needs root. The inner `unshare` gives your own user ba
 | `resume-now` | Resume now sends nothing while the account is used up or unverified, then sends once. Antigravity has no usage check to block it | all |
 | `provider-off`, `missed-while-off`, `closed-by-restart` | Items 9, 11 and 16 of the [end-to-end run](../../e2e/README.md#checked-items) | full |
 | `background` | A background agent is continued once with its switch on (Claude) | full |
+| `shared-access` | Invited accounts on the real daemon: a collaborator changes and resumes a reservation, a read-only account only sees it, and an account limited to another workspace neither sees nor changes it (Claude, Paseo 0.23 and later) | smoke, full |
 | `log-clean` | The plugin logged no error | all |
 | `released` | The daemon, what it started, the fake API and the proxy are gone. Leftover processes are found on Linux only | all |
 

@@ -4,6 +4,7 @@ import { forGatewayCheck, type SubscriptionReader } from "../accounts/account-re
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, CLI_CHANGED, laterTime, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { continuePrompt } from "./continue-prompt";
 import type { GatewayTrust, ProviderTrust } from "../accounts/gateway-trust";
+import { AccountDenied } from "../paseo/access";
 import type { AgentRead, Paseo } from "../paseo/paseo";
 import { titleOf, type AgentTimelineEntry, type PaseoAgent } from "../paseo/paseo-types";
 import { cliFor } from "../accounts/provider-config";
@@ -291,7 +292,14 @@ export function createReservationDelivery(deps: {
     }
     // When the connection closes during the send, `sendContinue` rejects and the claim must stay: the continue may
     // already have gone, so `recover` drops the reservation at the next start instead of sending it again.
-    const send = await paseo.sendContinue(job.agentId, continuePrompt({ custom, note, kind: job.kind }));
+    let send;
+    try {
+      send = await paseo.sendContinue(job.agentId, continuePrompt({ custom, note, kind: job.kind }));
+    } catch (error) {
+      // Only Paseo's refusal proves nothing was sent, so only then can the claim be given back.
+      if (error instanceof AccountDenied) await rows.finish(ticket, { kind: "restore" });
+      throw error;
+    }
     if (!send.sent) {
       await rows.finish(ticket, { kind: "failed", title: latestTitle, trigger, cause: send.cause });
       return { result: "send_failed" };

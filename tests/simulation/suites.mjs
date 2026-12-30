@@ -50,6 +50,7 @@ const checks = {
     assert.equal(job.background, true);
     return noted(await scenario.tick(provider, agent, job));
   },
+  'shared-access': ({ host, scenario, provider }) => scenario.sharedAccess(host, provider, 'Shared host'),
   async 'log-clean'({ session: s }) {
     const { lines, bad } = await s.pluginErrors();
     assert.deepEqual(bad, []);
@@ -69,11 +70,13 @@ export const runsAccountInstances = ({ suite, provider, paseo }) =>
   suite !== 'upgrade' && provider === 'codex' && typeof paseo === 'string' && compareStableVersions(paseo, '0.23.0') >= 0;
 
 export function suiteChecks(lane) {
-  const { suite, provider } = lane;
+  const { suite, provider, paseo } = lane;
+  const claude = provider === 'claude';
+  // Paseo 0.23 is the first with accounts, and what they may do does not depend on the provider.
+  const shared = claude && suite !== 'upgrade' && compareStableVersions(paseo, '0.23.0') >= 0;
   const steps = [...SUITES[suite]];
   if (runsAccountInstances(lane)) steps.splice(steps.indexOf('installed') + 1, 0, 'account-instances');
-  if (suite === 'full' && provider === 'claude') steps.push('background');
-  return [...steps, 'log-clean'].map(id => ({ id, run: checks[id] }));
+  return [...steps, ...(claude && suite === 'full' ? ['background'] : []), ...(shared ? ['shared-access'] : []), 'log-clean'].map((id) => ({ id, run: checks[id] }));
 }
 // `released` is judged after the run gave up its processes and ports.
 export const expectedChecks = (lane) => [...suiteChecks(lane).map(({ id }) => id), 'released'];
