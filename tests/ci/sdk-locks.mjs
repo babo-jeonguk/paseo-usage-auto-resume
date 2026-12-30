@@ -169,10 +169,14 @@ export const plannedLanes = async (profile) => lanes(await readPins(), await loc
 async function resolvePatch(npm, version) {
   const folder = await mkdtemp(join(tmpdir(), "usage-sdk-lock-"));
   try {
+    // `npm run` exports the user's allow-scripts setting; npm reads it as a flag and fails.
+    const env = { ...process.env };
+    delete env.npm_config_allow_scripts;
     const run = async (command, args, timeout) =>
       (
         await promisify(execFile)(command, args, {
           cwd: folder,
+          env,
           timeout,
           maxBuffer: OUTPUT_BYTES,
           windowsHide: true,
