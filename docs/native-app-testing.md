@@ -21,7 +21,7 @@ Every platform needs its own evidence. The [platforms and checks](../tests/nativ
 | The plugin's reservation, delivery and history | The usage reading, which comes from a file |
 | Restarting the app | The passing of time until a reservation is due |
 
-The unmodified plugin has to load and answer before the usage reading is replaced in the installed copy. Real account checks belong to the [native CLI tests](development.md#choosing-a-check).
+The unmodified plugin has to load and answer before the usage reading is replaced in the installed copy. Real account checks belong to the native CLI tests.
 
 A run uses a temporary home and never opens your Paseo profile or provider login.
 

@@ -25,7 +25,12 @@
     "docs/behavior.md",
     "docs/accounts.md",
     "docs/troubleshooting.md",
-    "docs/development.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "CODING_STANDARDS.md",
+    "docs/architecture/",
+    "docs/testing.md",
+    "docs/registry.md",
     "assets/"
   ],
   "scripts": {

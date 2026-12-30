@@ -1,6 +1,6 @@
 # Reservation behavior
 
-[Troubleshooting](troubleshooting.md) | [Account and route verification](accounts.md) | [Controls](#reservation-and-provider-controls) | [Recovery](#restarts-and-missed-stops) | [Data](#data-access-and-storage)
+[Account and route verification](accounts.md) | [Controls](#reservation-and-provider-controls) | [Recovery](#restarts-and-missed-stops) | [Data](#data-access-and-storage)
 
 Each daemon manages at most one reservation per agent it runs. On connected hosts, enable the plugin on the daemon that runs the agent.
 

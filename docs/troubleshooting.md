@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Check **Auto Resume** and **Recent activity** on the host running the agent. Search that daemon's log for `[usage-auto-resume]`. See the [English](../README.md) or [Korean](../README.ko.md) guide for setup.
+Check **Auto Resume** and **Recent activity** on the host running the agent. Search that daemon's log for `[usage-auto-resume]`.
 
 ## Missing or inactive reservation
 

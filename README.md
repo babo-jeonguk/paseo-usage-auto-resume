@@ -115,7 +115,7 @@ To also erase reservations, recent activity and route conflicts, delete `plugin-
 
 ## Help and contributions
 
-[Troubleshooting](docs/troubleshooting.md) · [Reservation rules and data access](docs/behavior.md) · [Development](docs/development.md) · [Issues](https://github.com/babo-jeonguk/paseo-usage-auto-resume/issues)
+[Troubleshooting](docs/troubleshooting.md) · [Reservation rules and data access](docs/behavior.md) · [Development](CONTRIBUTING.md) · [Architecture](docs/architecture/architecture.md) · [Issues](https://github.com/babo-jeonguk/paseo-usage-auto-resume/issues)
 
 ## Credits and license
 

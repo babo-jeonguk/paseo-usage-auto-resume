@@ -117,7 +117,7 @@ paseo plugin remove usage-auto-resume
 
 다음 문서는 영어로 제공됩니다.
 
-[문제 해결](docs/troubleshooting.md) · [예약 규칙과 데이터 접근](docs/behavior.md) · [개발 안내](docs/development.md) · [이슈](https://github.com/babo-jeonguk/paseo-usage-auto-resume/issues)
+[문제 해결](docs/troubleshooting.md) · [예약 규칙과 데이터 접근](docs/behavior.md) · [개발 안내](CONTRIBUTING.md) · [아키텍처](docs/architecture/architecture.md) · [이슈](https://github.com/babo-jeonguk/paseo-usage-auto-resume/issues)
 
 ## 출처와 라이선스
 
