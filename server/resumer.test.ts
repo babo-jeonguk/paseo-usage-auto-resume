@@ -6555,6 +6555,27 @@ test("a damaged note is dropped alone and the reservation is kept", async () => 
   );
 });
 
+test("a damaged waiting mark is dropped alone and the reservation stays off", async () => {
+  const job = {
+    agentId: "a1",
+    provider: "codex",
+    resetAt: null,
+    dueAt: CODEX_DUE,
+    baseline: null,
+    attempts: 0,
+    state: "pending",
+    enabled: false,
+  };
+  await writeFile(
+    join(dir, "jobs.json"),
+    JSON.stringify({ version: 1, jobs: [{ ...job, waitingForYou: "yes", underManual: 7 }] }),
+  );
+  assert.deepEqual(
+    (await store.list()).map((row) => [row.enabled, row.waitingForYou, row.underManual]),
+    [[false, undefined, undefined]],
+  );
+});
+
 test("an overload field this version cannot read degrades alone, and a damaged row costs only itself", async () => {
   const job = {
     agentId: "a1",
@@ -10561,3 +10582,314 @@ for (const conflicts of [1, 2]) {
     assert.equal(world.sent.length, 1);
   });
 }
+
+const MANUAL_CODEX: ProviderSettings = {
+  ...DEFAULT_PROVIDER_SETTINGS,
+  manualProviders: ["codex"],
+};
+
+const switches = async () =>
+  (await store.list()).map((job) => [job.agentId, job.enabled, !!job.waitingForYou]);
+
+/** A resumer started on the same files, as after a daemon restart. */
+async function restarted(
+  world: Pick<Awaited<ReturnType<typeof setup>>, "api" | "readSubscription">,
+  readSettings: () => Promise<ProviderSettings> = async () => MANUAL_CODEX,
+) {
+  const resumer = createResumer({
+    store: createJobStore(join(dir, "jobs.json")),
+    history,
+    now: () => clock,
+    readSettings,
+    readResumeSettings: async () => labs,
+    readSubscription: world.readSubscription,
+  });
+  await resumer.attach(world.api);
+  return resumer;
+}
+
+/** The first turn's stop, and the same stop reported again, which plans the reservation once more. */
+const limitStop = (agentId = "a1", message = CODEX_LIMIT) =>
+  turnEnded(agentId, "codex", failed(message));
+const LATER_LIMIT = "You've hit your usage limit. Upgrade to Pro or try again in 4 hours.";
+
+test("a Manual provider's resume waits past its time, over replanning and a restart, until Resume now", async () => {
+  const world = await setup(
+    { a1: { provider: "codex" } },
+    { readSettings: async () => MANUAL_CODEX },
+  );
+  const { api, sent } = world;
+  await world.resumer.onTurnEnded(limitStop(), api);
+  assert.deepEqual(await switches(), [["a1", false, true]]);
+  assert.equal((await world.resumer.listScheduled(api))[0]?.waitingForYou, true);
+
+  await world.resumer.onTurnEnded(limitStop("a1", LATER_LIMIT), api);
+  assert.equal((await store.list())[0]?.dueAt, "2026-10-06T07:02:00.000Z");
+  assert.deepEqual(await switches(), [["a1", false, true]]);
+
+  advance(24 * 60 * MINUTE);
+  await world.resumer.tick();
+  const resumer = await restarted(world);
+  await resumer.tick();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await recorded(), []);
+  assert.deepEqual(await switches(), [["a1", false, true]]);
+
+  const pin = await pinOf(store, "a1");
+  assert.equal(await resumer.setEnabled("a1", pin, true), false);
+  assert.equal(await resumer.setAllEnabled(true, [{ agentId: "a1", ...pin }]), 0);
+  assert.deepEqual(await resumer.reschedule("a1", pin, "2026-10-08T03:00:00.000Z"), {
+    changed: false,
+    reason: "changed",
+  });
+  advance(2 * 24 * 60 * MINUTE);
+  await resumer.tick();
+  assert.deepEqual(sent, []);
+
+  assert.deepEqual(await resumer.resumeNow(api, "a1", pin), { result: "sent" });
+  await resumer.tick();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(await recorded(), ["a1 continued (manual)"]);
+});
+
+test("a waiting resume turned on before its time continues once at that time, also once planned again", async () => {
+  const world = await setup(
+    { a1: { provider: "codex" }, a2: { provider: "codex" } },
+    { readSettings: async () => MANUAL_CODEX },
+  );
+  const { api, sent } = world;
+  await world.resumer.onTurnEnded(limitStop("a1"), api);
+  await world.resumer.onTurnEnded(limitStop("a2"), api);
+  assert.equal(await world.resumer.setEnabled("a1", await pinOf(store, "a1"), true), true);
+  assert.equal(
+    (await world.resumer.reschedule("a2", await pinOf(store, "a2"), "2026-10-06T06:00:00.000Z"))
+      .changed,
+    true,
+  );
+  await world.resumer.onTurnEnded(limitStop("a1", LATER_LIMIT), api);
+  const resumer = await restarted(world);
+  await resumer.reconcileProviders();
+  assert.deepEqual((await switches()).sort(), [
+    ["a1", true, false],
+    ["a2", true, false],
+  ]);
+
+  advance(5 * 60 * MINUTE);
+  await resumer.tick();
+  await resumer.tick();
+  assert.deepEqual(sent.map((message) => message.agentId).sort(), ["a1", "a2"]);
+});
+
+test("a Manual resume switched off is skipped at its time; turning all off leaves waiting ones waiting", async () => {
+  const { api, sent, resumer } = await setup(
+    { a1: { provider: "codex" }, a2: { provider: "codex" } },
+    { readSettings: async () => MANUAL_CODEX },
+  );
+  await resumer.onTurnEnded(limitStop("a1"), api);
+  await resumer.onTurnEnded(limitStop("a2"), api);
+  await resumer.setEnabled("a1", await pinOf(store, "a1"), true);
+  await resumer.setEnabled("a1", await pinOf(store, "a1"), false);
+  const waiting = { agentId: "a2", ...(await pinOf(store, "a2")) };
+  assert.equal(await resumer.setAllEnabled(false, [waiting]), 0);
+
+  advance(3 * 60 * MINUTE);
+  await resumer.tick();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await recorded(), ["a1 skipped"]);
+  assert.deepEqual(await switches(), [["a2", false, true]]);
+});
+
+test("a message cancels a waiting resume, and so does a due check of an archived agent", async () => {
+  const { api, sent, resumer, agents } = await setup(
+    { a1: { provider: "codex" }, a2: { provider: "codex" } },
+    { readSettings: async () => MANUAL_CODEX },
+  );
+  await resumer.onTurnEnded(limitStop("a1"), api);
+  await resumer.onTurnEnded(limitStop("a2"), api);
+  agents.set("a1", { provider: "codex", lastUserMessageAt: "2026-10-06T04:00:00.000Z" });
+  await resumer.onTurnStarted({ id: "a1", provider: "codex" }, api);
+  agents.set("a2", { provider: "codex", archivedAt: "2026-10-06T04:00:00.000Z" });
+  advance(3 * 60 * MINUTE);
+  await resumer.tick();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(await recorded(), ["a1 canceled/new_message", "a2 canceled/archived"]);
+});
+
+test("a late Resume now that a check holds leaves the resume waiting, and nothing sends it later", async () => {
+  let check: SubscriptionCheck = ready;
+  const { api, sent, resumer } = await setup(
+    { a1: { provider: "codex" } },
+    { readSettings: async () => MANUAL_CODEX, readSubscription: async () => check },
+  );
+  await resumer.onTurnEnded(limitStop(), api);
+  advance(3 * 60 * MINUTE);
+  const before = await store.list();
+  for (const [held, result] of [
+    [{ ...ready, status: "limited" }, "used_up"],
+    [unknownCheck(), "unverified"],
+  ] as Array<[SubscriptionCheck, string]>) {
+    check = held;
+    assert.equal(
+      (await resumer.resumeNow(api, "a1", await pinOf(store, "a1"))).result,
+      result,
+      result,
+    );
+    check = ready;
+    await resumer.tick();
+    assert.deepEqual(sent, [], result);
+    assert.deepEqual(await switches(), [["a1", false, true]], result);
+    assert.equal((await store.list())[0]?.dueAt, before[0]?.dueAt, result);
+  }
+});
+
+test("a change to Manual holds the enabled limit resumes once, and Automatic releases none", async () => {
+  let selection = DEFAULT_PROVIDER_SETTINGS;
+  const world = await setup(
+    { on: { provider: "codex" }, off: { provider: "codex" }, busy: { provider: "codex" } },
+    { readSettings: async () => selection, readResumeSettings: async () => labs },
+  );
+  const { api, sent, resumer } = world;
+  await resumer.onTurnEnded(limitStop("on"), api);
+  await resumer.onTurnEnded(limitStop("off"), api);
+  await resumer.onTurnEnded(turnEnded("busy", "codex", failed(CAPACITY)), api);
+  await resumer.setEnabled("off", await pinOf(store, "off"), false);
+  const sorted = async () => (await switches()).sort();
+
+  selection = MANUAL_CODEX;
+  await resumer.reconcileProviders();
+  const converted = [
+    ["busy", true, false],
+    ["off", false, false],
+    ["on", false, true],
+  ];
+  assert.deepEqual(await sorted(), converted);
+
+  await resumer.setEnabled("on", await pinOf(store, "on"), true);
+  selection = { ...MANUAL_CODEX, resumeBackground: true };
+  await resumer.reconcileProviders();
+  await (await restarted(world, async () => selection)).reconcileProviders();
+  assert.deepEqual((await sorted())[2], ["on", true, false]);
+
+  await resumer.setEnabled("on", await pinOf(store, "on"), false);
+  selection = DEFAULT_PROVIDER_SETTINGS;
+  await resumer.reconcileProviders();
+  assert.deepEqual((await sorted())[2], ["on", false, false]);
+  assert.deepEqual(sent, []);
+});
+
+test("Automatic leaves waiting resumes waiting, and a later change to Manual holds what was turned on", async () => {
+  let selection = MANUAL_CODEX;
+  const { api, resumer } = await setup(
+    { a1: { provider: "codex" }, a2: { provider: "codex" } },
+    { readSettings: async () => selection },
+  );
+  await resumer.onTurnEnded(limitStop("a1"), api);
+  await resumer.onTurnEnded(limitStop("a2"), api);
+  await resumer.setEnabled("a2", await pinOf(store, "a2"), true);
+  selection = DEFAULT_PROVIDER_SETTINGS;
+  await resumer.reconcileProviders();
+  assert.deepEqual((await switches()).sort(), [
+    ["a1", false, true],
+    ["a2", true, false],
+  ]);
+  selection = MANUAL_CODEX;
+  await resumer.reconcileProviders();
+  assert.deepEqual((await switches()).sort(), [
+    ["a1", false, true],
+    ["a2", false, true],
+  ]);
+});
+
+test("a change to Manual made while the plugin was off is applied before anything is sent", async () => {
+  const world = await setup({ a1: { provider: "codex" } });
+  await world.resumer.onTurnEnded(limitStop(), world.api);
+  advance(3 * 60 * MINUTE);
+  await restarted(world);
+  assert.deepEqual(world.sent, []);
+  assert.deepEqual(await switches(), [["a1", false, true]]);
+});
+
+test("a due check holds a resume that the change to Manual has not reached", async () => {
+  let selection = DEFAULT_PROVIDER_SETTINGS;
+  const { api, sent, resumer } = await setup(
+    { a1: { provider: "codex" } },
+    { readSettings: async () => selection },
+  );
+  await resumer.onTurnEnded(limitStop(), api);
+  selection = MANUAL_CODEX;
+  advance(3 * 60 * MINUTE);
+  await resumer.tick();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await switches(), [["a1", false, true]]);
+});
+
+test("a resume planned while the choice changes follows the new choice", async () => {
+  for (const [before, after, expected] of [
+    [DEFAULT_PROVIDER_SETTINGS, MANUAL_CODEX, [["a1", false, true]]],
+    [MANUAL_CODEX, DEFAULT_PROVIDER_SETTINGS, [["a1", true, false]]],
+  ] as const) {
+    await rm(join(dir, "jobs.json"), { force: true });
+    let selection: ProviderSettings = before;
+    const { api, resumer } = await setup(
+      { a1: { provider: "codex", workspaceId: "wks-1" } },
+      {
+        readSettings: async () => selection,
+        duringWorkspaceRead: async () => {
+          selection = after;
+        },
+      },
+    );
+    await resumer.onTurnEnded(limitStop(), api);
+    assert.deepEqual(await switches(), expected);
+  }
+});
+
+test("a stop after a Manual resume was sent waits again", async () => {
+  const { api, resumer } = await setup(
+    { a1: { provider: "codex" } },
+    { readSettings: async () => MANUAL_CODEX },
+  );
+  await resumer.onTurnEnded(limitStop(), api);
+  await resumer.resumeNow(api, "a1", await pinOf(store, "a1"));
+  await resumer.onTurnEnded(limitStop(), api);
+  const [job] = await store.list();
+  assert.equal(job?.attempts, 1);
+  assert.deepEqual(await switches(), [["a1", false, true]]);
+});
+
+test("under Manual an overload retry starts on, and keeps that switch as a limit resume", async () => {
+  const { api, sent, resumer } = await setup(
+    { a1: { provider: "codex" } },
+    { readSettings: async () => MANUAL_CODEX, readResumeSettings: async () => labs },
+  );
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CAPACITY)), api);
+  assert.deepEqual(await switches(), [["a1", true, false]]);
+  await resumer.onTurnEnded(limitStop(), api);
+  await resumer.reconcileProviders();
+  assert.equal((await store.list())[0]?.kind, undefined);
+  assert.deepEqual(await switches(), [["a1", true, false]]);
+  advance(3 * 60 * MINUTE);
+  await resumer.tick();
+  assert.equal(sent.length, 1);
+});
+
+test("turning a Manual provider off cancels its waiting resumes, and a startup scan under Manual waits", async () => {
+  let selection = MANUAL_CODEX;
+  const world = await setup(
+    {
+      a1: {
+        provider: "codex",
+        status: "error",
+        lastError: CODEX_LIMIT,
+        updatedAt: START.toISOString(),
+      },
+    },
+    { readSettings: async () => selection },
+  );
+  assert.deepEqual(await switches(), [["a1", false, true]]);
+  selection = { ...MANUAL_CODEX, disabledProviders: ["codex"] };
+  await world.resumer.reconcileProviders();
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(await recorded(), ["a1 canceled/provider_off"]);
+});

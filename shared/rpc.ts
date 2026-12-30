@@ -26,6 +26,7 @@ const ScheduledJobSchema = z.object({
   resetAt: z.string().nullable(),
   dueAt: z.string(),
   enabled: z.boolean(),
+  waitingForYou: z.boolean().optional(),
   sending: z.boolean(),
   waiting: WaitingSchema.optional(),
   note: z.string().optional(),

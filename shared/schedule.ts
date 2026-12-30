@@ -6,6 +6,14 @@ export const MAX_AHEAD_MS = 7 * 24 * 3_600_000 + 3_600_000;
 export const RETRY_DELAYS_MS = [15, 30, 60].map((minutes) => minutes * 60_000);
 export const MAX_ATTEMPTS = 24;
 
+/** A resume waiting for the user past its time can be sent by Resume now alone. */
+export function resumeNowOnly(
+  job: { waitingForYou?: boolean; dueAt: string },
+  now: number,
+): boolean {
+  return !!job.waitingForYou && Date.parse(job.dueAt) <= now;
+}
+
 export function wholeMinuteAtOrAfter(time: number): number {
   return Math.ceil(time / 60_000) * 60_000;
 }

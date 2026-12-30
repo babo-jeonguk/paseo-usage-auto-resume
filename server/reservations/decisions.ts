@@ -156,7 +156,7 @@ function runsModel(agent: PaseoAgent, model: string, source: UsageSource): boole
   );
 }
 
-export type Gate = Cancellation | "wait" | "skip" | null;
+export type Gate = Cancellation | "wait" | "hold" | "skip" | null;
 
 export function agentGate(
   job: ResumeJob,
@@ -183,6 +183,6 @@ export function agentGate(
   // `wait` must be checked before `skip`: `skip` deletes the reservation, and a reservation that is turned off during a
   // running turn is only decided once that turn ends.
   if (inTurn(agent)) return "wait";
-  if (!job.enabled && mode === "auto") return "skip";
+  if (!job.enabled && mode === "auto") return job.waitingForYou ? "hold" : "skip";
   return null;
 }

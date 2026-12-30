@@ -72,6 +72,7 @@ export function createReservationLists(deps: {
           resetAt: job.resetAt,
           dueAt: job.dueAt,
           enabled: job.enabled,
+          ...(job.waitingForYou ? { waitingForYou: true } : {}),
           sending: job.state === "sending",
           waiting: job.waiting,
           note: job.note,

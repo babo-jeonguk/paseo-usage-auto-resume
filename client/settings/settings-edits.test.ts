@@ -124,14 +124,24 @@ test("a switch saves the whole document it was shown with, at that revision", as
     before = structuredClone(held);
   const shown = p.ready();
   p.doc.publish({
-    values: { disabledProviders: [], resumeBackground: false, trustedGateways: {} },
+    values: {
+      disabledProviders: [],
+      manualProviders: [],
+      resumeBackground: false,
+      trustedGateways: {},
+    },
     revision: "r2",
   });
   const off = shown.provider(mine).save(false);
   assert.deepEqual(p.doc.writes, [
     {
       op: "save",
-      values: { disabledProviders: ["mine", "zeta"], resumeBackground: true, trustedGateways: {} },
+      values: {
+        disabledProviders: ["mine", "zeta"],
+        manualProviders: [],
+        resumeBackground: true,
+        trustedGateways: {},
+      },
       revision: "r1",
     },
   ]);
@@ -141,7 +151,12 @@ test("a switch saves the whole document it was shown with, at that revision", as
   void p.ready().background.save(true);
   assert.deepEqual(p.doc.writes[1], {
     op: "save",
-    values: { disabledProviders: [], resumeBackground: true, trustedGateways: {} },
+    values: {
+      disabledProviders: [],
+      manualProviders: [],
+      resumeBackground: true,
+      trustedGateways: {},
+    },
     revision: "r2",
   });
   await p.doc.answer(true);
@@ -485,6 +500,7 @@ test("a trusted gateway save changes only that provider, and its failure shows b
       op: "save",
       values: {
         disabledProviders: ["zeta"],
+        manualProviders: [],
         resumeBackground: true,
         trustedGateways: {
           "codex-sub": sub,
@@ -545,6 +561,7 @@ test("turning a provider off or on keeps every other value, and one already so i
   };
   const before: ProviderSettings = {
     disabledProviders: ["codex"],
+    manualProviders: [],
     resumeBackground: true,
     trustedGateways,
   };
@@ -554,6 +571,7 @@ test("turning a provider off or on keeps every other value, and one already so i
   const off = await saved(p, (shown) => shown.provider(claude).save(false));
   assert.deepEqual(off, {
     disabledProviders: ["claude", "codex"],
+    manualProviders: [],
     resumeBackground: true,
     trustedGateways,
   });
@@ -568,6 +586,7 @@ test("a provider's gateway list replaces its own entry, on another CLI too, and 
   const other = { cli: "codex" as const, urls: ["http://127.0.0.1:8080"] };
   const before: ProviderSettings = {
     disabledProviders: ["codex"],
+    manualProviders: [],
     resumeBackground: true,
     trustedGateways: { other },
   };

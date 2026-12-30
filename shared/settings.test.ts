@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DEFAULT_PROVIDER_SETTINGS,
+  isProviderOn,
   normalizeGatewayUrl,
+  providerChoice,
   ProviderSettingsSchema,
   trustedUrls,
   type TrustedGateways,
@@ -64,4 +66,27 @@ test("trust belongs to one provider ID on the CLI it was given for", () => {
   );
   assert.deepEqual(trustedUrls(trusted, "constructor", "claude"), []);
   assert.deepEqual(trustedUrls(undefined, "claude", "claude"), []);
+});
+
+test("settings saved without a Manual list keep every provider automatic or off", () => {
+  const stored = ProviderSettingsSchema.parse({ disabledProviders: ["codex"] });
+  assert.deepEqual(stored.manualProviders, []);
+  assert.deepEqual(
+    ["claude", "codex"].map((id) => providerChoice(id, stored)),
+    ["automatic", "off"],
+  );
+});
+
+test("a provider in the Manual list is on, and one in the off list too is off", () => {
+  const settings = ProviderSettingsSchema.parse({
+    disabledProviders: ["both"],
+    manualProviders: ["both", "manual"],
+  });
+  assert.deepEqual(
+    ["both", "manual"].map((id) => [providerChoice(id, settings), isProviderOn(id, settings)]),
+    [
+      ["off", false],
+      ["manual", true],
+    ],
+  );
 });

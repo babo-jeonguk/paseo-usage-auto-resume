@@ -38,6 +38,7 @@ import {
   DEFAULT_PROVIDER_SETTINGS,
   DEFAULT_RESUME_SETTINGS,
   isProviderOn,
+  providerChoice,
   type ProviderSettings,
   type ResumeSettings,
   type UsageSource,
@@ -345,6 +346,7 @@ export function createResumer(options: {
       cli: source,
       evidence,
       background,
+      manual: providerChoice(seen.provider, settings) === "manual",
     };
     const written = await rows.plan(
       stop,
@@ -353,7 +355,7 @@ export function createResumer(options: {
       admitted.guard,
       titleOf(agent),
     );
-    if (written) await settingsRetirement.afterPlan(written);
+    if (written) await settingsRetirement.afterPlan(written, written.id === stop.id);
   }
 
   async function considerLiveStop(paseo: Paseo, offer: LiveStopOpportunity): Promise<void> {

@@ -1,6 +1,7 @@
 import type { ResumeNowResult, Waiting } from "../../shared/rpc";
 import {
   isProviderOn,
+  providerChoice,
   type ProviderSettings,
   type ResumeSettings,
   type UsageSource,
@@ -39,12 +40,14 @@ import {
 } from "../accounts/quota";
 import type { AssessedRoute, AtWrite, SessionFreshness } from "../session/session-freshness";
 import type { StoredReservations } from "./stored-reservations";
+import { underChoice } from "./reservation";
 import type { ResumeJob } from "./reservation-row";
 import { isSubagent } from "../paseo/subagent";
 
 type Mode = "auto" | "manual";
 
-type AutoResult = ResumeNowResult | { result: "skipped" } | { result: "postponed" };
+type AutoResult =
+  ResumeNowResult | { result: "skipped" } | { result: "postponed" } | { result: "held" };
 
 type UsageDecision =
   | { kind: "go" }
@@ -221,6 +224,12 @@ export function createReservationDelivery(deps: {
       if (!read) return { result: "unavailable" };
       if (!isProviderOn(job.provider, read.settings))
         return cancel({ ...providerOff(job.provider), title });
+      // The clean-up after a change to Manual may not have reached this reservation yet.
+      const choice = providerChoice(job.provider, read.settings);
+      if (!manual && job.enabled && underChoice(job, choice)?.waitingForYou) {
+        await rows.follow(job.agentId, job.id, read.settings);
+        return { result: "held" };
+      }
       return read;
     };
     const liveCheck = async (
@@ -238,6 +247,8 @@ export function createReservationDelivery(deps: {
       const gate = agentGate(job, agent, mode, source);
       if (gate && typeof gate === "object") return cancel({ ...gate, title });
       if (gate === "wait") return { result: "busy" };
+      // The cancellations above apply to a waiting resume too; the usage check and the send are left to the user.
+      if (gate === "hold") return { result: "held" };
       if (gate === "skip") {
         const removed = await rows.retire(
           job.agentId,
