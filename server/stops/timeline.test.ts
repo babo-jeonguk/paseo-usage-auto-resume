@@ -44,7 +44,7 @@ test("a tail without turn IDs is judged by its latest prompt on both paths", () 
   assert.equal(live(answered, "turn-1"), null);
 });
 
-test("only rows of the exact turn fill in a coded failure's missing reset, never a conflicting one", () => {
+test("only rows of the exact turn fill in a coded failure's missing reset, never a conflicting or qualified one", () => {
   const missing = coded("Request rejected");
   const own = tail(["turn-0", said("Earlier")], ["turn-1", asked("Go")], ["turn-1", warned(NOTICE)]);
   const unnamed = tail([null, asked("Go")], [null, warned(NOTICE)]);
@@ -53,6 +53,7 @@ test("only rows of the exact turn fill in a coded failure's missing reset, never
   assert.deepEqual(scanned(own, missing), { resetAt: null });
   assert.deepEqual(detectLimitStop(latestPromptEvidence(missing), AT), { resetAt: null }, "the error alone");
   assert.deepEqual(live(own, "turn-1", coded("Limit resets in 2 hours. Try again in 5 hours.")), { resetAt: null });
+  assert.deepEqual(live(own, "turn-1", coded("(Retry after 5m) only if capacity returns")), { resetAt: null }, "a qualified time");
   const others = tail(["turn-0", warned(NOTICE)], ["turn-1", asked("Go")], ["turn-1", warned(NOTICE, "info")], ["turn-2", warned(NOTICE)]);
   assert.deepEqual(live(others, "turn-1", missing), { resetAt: null }, "another turn's warning and an info row");
 });

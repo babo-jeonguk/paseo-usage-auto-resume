@@ -115,6 +115,7 @@ const RENEWAL_CUE = new RegExp(`\\b(${RENEWAL_CUE_SOURCE}|retry)\\b(?:\\s*:\\s*|
 const RELATIVE_RESET = new RegExp(`(?:${RENEWAL_CUE_SOURCE}|retry)\\s+(?:in|after)\\s+`, "i");
 const DATED_RESET = new RegExp(`${RENEWAL_CUE_SOURCE}(?:\\s+(?:at|on|after))?\\s+([^\\n.(]{4,80})`, "i");
 const REPEATED_CUE = new RegExp("^" + RENEWAL_CUE.source, "i");
+const CLOSING_PARENTHESES = /^(?:[ \t]*\))+/;
 const RENEWAL_ALTERNATIVE = /^[ \t]+or[ \t]+/i;
 const RENEWAL_END = /^[ \t]*(?:$|\r?\n|[!?;·"]|\.(?!\d))/;
 
@@ -146,14 +147,15 @@ function* renewalTimes(text: string, observedAt: Date): Generator<Date | null> {
     const following = text.slice(marker.index + marker[0].length);
     let time = renewalValue(following, observedAt, allowAbsolute, false);
     while (time) {
-      const alternative = RENEWAL_ALTERNATIVE.exec(time.rest);
-      if (!alternative && !RENEWAL_END.test(time.rest)) {
+      const rest = time.rest.replace(CLOSING_PARENTHESES, "");
+      const alternative = RENEWAL_ALTERNATIVE.exec(rest);
+      if (!alternative && !RENEWAL_END.test(rest)) {
         yield null;
         break;
       }
       yield time.instant;
       if (!alternative) break;
-      const next = time.rest.slice(alternative[0].length);
+      const next = rest.slice(alternative[0].length);
       const cue = REPEATED_CUE.exec(next);
       if (cue) allowAbsolute = cue[1]!.toLowerCase() !== "retry";
       time = renewalValue(next.slice(cue?.[0].length ?? 0), observedAt, allowAbsolute, !cue && time.relative);
