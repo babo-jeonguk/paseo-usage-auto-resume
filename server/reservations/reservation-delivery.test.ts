@@ -377,6 +377,22 @@ test("an unavailable final identity postpones a staged overload without spending
   }));
 });
 
+test("a provider turned off during the identity check before the claim cancels as that, whatever the check found", async t => {
+  for (const second of [gateway("route-a"), gateway("route-b"), unproven("route-a")]) for (const mode of ["auto", "manual"] as const) {
+    let calls = 0, settings = provider({ trustedGateways });
+    const w = await world(t, job({ identity: "route-a" }), {
+      provider: () => settings,
+      usage: () => {
+        if (++calls === 1) return gateway("route-a");
+        settings = { ...settings, disabledProviders: ["codex"] };
+        return second;
+      },
+    });
+    assert.deepEqual(await w.attempt(mode), { result: "canceled", reason: "provider_off" });
+    assert.deepEqual([calls, w.sent, await w.row()], [2, [], null]);
+  }
+});
+
 test("a gateway route its stop never verified is held, and never learned from a later check", async (t) => {
   for (const usage of [
     gateway("route-b"), gateway("route-b", { status: "limited", windows: [{ id: "w", usedPct: 100, resetAt: LATER }] }), unproven("route-b"),

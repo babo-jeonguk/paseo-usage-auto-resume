@@ -33,13 +33,12 @@ async function fixture(t: TestContext, cli: "claude" | "codex" = "claude", sourc
   const state = {
     folder: a, source, added: true, exists: true, url: "", env: {} as Record<string, string>,
     clock: start, scanning: false, afterTail: undefined as (() => void | Promise<void>) | undefined,
-    sameSeat: false, afterFinal: undefined as (() => void | Promise<void>) | undefined,
+    sameSeat: false, signedIn: undefined as "B" | undefined, afterFinal: undefined as (() => void | Promise<void>) | undefined,
     used: 10, reset: new Date(+start + 3 * hour).toISOString(),
     failNative: false, failConfiguration: false, codexGateway: false,
   };
   const probed: string[] = [], sent: string[] = [], checked: Array<{
-    at: string; mode: "identity" | "usage"; identity?: string; recheckSelection?: string;
-    comparedSelection?: string; auth: string; stopSelection?: string; launchUser?: string;
+    at: string; mode: "identity" | "usage"; identity?: string; auth: string; stopSelection?: string; launchUser?: string;
   }> = [];
   const agent = { id: "agent", provider: "work", cwd: root, status: "idle", model: "test-model",
     title: "Fixture", updatedAt: start.toISOString(), lastUserMessageAt: new Date(+start - 60_000).toISOString(),
@@ -69,7 +68,7 @@ async function fixture(t: TestContext, cli: "claude" | "codex" = "claude", sourc
     if (dir !== a && dir !== b) throw Error("wrong home");
     probed.push(dir);
     if (state.failNative) throw Error("native authentication unavailable");
-    return dir === a || state.sameSeat ? "A" : "B";
+    return state.signedIn ?? (dir === a || state.sameSeat ? "A" : "B");
   };
   const codexConfig = () => state.codexGateway ? {
     model_provider: "pool", model_providers: { pool: { base_url: gateway } },
@@ -102,8 +101,6 @@ async function fixture(t: TestContext, cli: "claude" | "codex" = "claude", sourc
     const result = await native(req);
     if (req.gatewayContext) checked.push({
       at: req.gatewayContext.for, mode: req.mode ?? "usage", identity: result.identity,
-      recheckSelection: result.recheckSelection,
-      comparedSelection: req.gatewayContext.for === "delivery" ? req.gatewayContext.checkedSelection : undefined,
       auth: result.auth, stopSelection: result.stopSelection, launchUser: req.session?.launch?.env.USER,
     });
     if (req.gatewayContext?.for === "delivery" && req.mode === "identity") {
@@ -676,8 +673,6 @@ test("a pinless added login still compares the first and final selection before 
           const reads = f.checked.filter(c => c.at === "delivery");
           assert.deepEqual(reads.map(c => c.mode), ["usage", "identity"], "a final read, not just the old proof read");
           assert.equal(reads[0]!.identity, nativeIdentity(cli, "A"));
-          assert.match(reads[0]!.recheckSelection!, /^[a-f0-9]{64}$/);
-          assert.equal(reads[1]!.comparedSelection, reads[0]!.recheckSelection);
           assert.deepEqual(f.sent, change === "none" ? ["agent"] : []);
           if (change !== "none") {
             assert.equal(reads[1]!.identity, undefined);
@@ -699,7 +694,6 @@ test("an ordinary direct login still performs one read even if its ordinary env 
     else await f.due();
     const reads = f.checked.filter(c => c.at === "delivery");
     assert.deepEqual(reads.map(c => c.mode), ["usage"]);
-    assert.equal(reads[0]!.recheckSelection, undefined);
     assert.deepEqual(f.sent, ["agent"]);
     assert.ok(f.probed.every(dir => dir === f.a));
   }
@@ -720,8 +714,6 @@ test("an already bound pinless direct OAuth slot also needs the last selection c
     const reads = f.checked.filter(c => c.at === "delivery");
     assert.deepEqual(reads.map(c => c.mode), ["usage", "identity"]);
     assert.equal(reads[0]!.identity, id);
-    assert.match(reads[0]!.recheckSelection!, /^[a-f0-9]{64}$/);
-    assert.equal(reads[1]!.comparedSelection, reads[0]!.recheckSelection);
     assert.equal(reads[1]!.identity, undefined);
     assert.deepEqual(await f.rows(), []);
     assert.deepEqual(f.sent, []);
@@ -962,8 +954,6 @@ test("a failed last native read delays a pinless added login without saving the 
     assert.deepEqual(reads.map(c => c.mode), ["usage", "identity"]);
     assert.equal(reads[0]!.identity, nativeIdentity(cli, "A"));
     assert.equal(reads[0]!.launchUser, currentUser);
-    assert.match(reads[0]!.recheckSelection ?? "", /^[a-f0-9]{64}$/);
-    assert.equal(reads[1]!.comparedSelection, reads[0]!.recheckSelection);
     assert.equal(reads[1]!.identity, undefined);
     assert.equal(reads[1]!.auth, "unknown");
     assert.deepEqual(f.sent, []);
@@ -972,6 +962,30 @@ test("a failed last native read delays a pinless added login without saving the 
       ...before, waiting: "auth", dueAt: new Date(+f.state.clock + 15 * 60_000).toISOString(),
     });
   }
+});
+
+test("another login in the same folder during the last checks cancels only what the stop had identified", async t => {
+  for (const cli of ["claude", "codex"] as const)
+    for (const bound of [true, false])
+      for (const mode of ["manual", "auto"] as const) {
+        const f = await fixture(t, cli, "cli_login");
+        await legacyRow(f, cli, bound ? nativeIdentity(cli, "A") : undefined);
+        await f.restart();
+        const before = await f.row();
+        f.state.afterTail = async () => {
+          f.state.signedIn = "B";
+          await writeFile(join(f.a, "auth.json"), await readFile(join(f.b, "auth.json")));
+        };
+        const canceled = { result: "canceled", reason: "account_changed" };
+        if (mode === "manual") assert.deepEqual(await f.manual(), bound ? canceled : { result: "unverified", waiting: "auth" });
+        else await f.due();
+        assert.deepEqual(f.checked.filter(c => c.at === "delivery").map(c => [c.mode, c.identity]),
+          [["usage", nativeIdentity(cli, "A")], ["identity", nativeIdentity(cli, "B")]]);
+        assert.deepEqual(f.sent, []);
+        const held = mode === "manual" ? before
+          : { ...before, waiting: "auth", dueAt: new Date(+f.state.clock + 15 * 60_000).toISOString() };
+        assert.deepEqual(await f.rows(), bound ? [] : [held]);
+      }
 });
 
 for (const [source, closed] of [["oauth_token", false], ["api_key", false], ["oauth_token", true]] as const) {

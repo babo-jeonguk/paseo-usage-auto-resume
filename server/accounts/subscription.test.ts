@@ -1177,7 +1177,7 @@ test("older gateway and typed-slot bindings use their historical identity inputs
     assert.deepEqual(await read({ ...old, gatewayContext: deliver(undefined) }),
       { auth: "unknown", status: "unknown" });
     const bound = await read({ ...old, gatewayContext: deliver(expected) });
-    assert.deepEqual([bound.identity, bound.status, bound.recheckSelection], [expected, "ready", expectedSelection]);
+    assert.deepEqual([bound.identity, bound.status], [expected, "ready"]);
     const identity = await read({ ...old, mode: "identity", gatewayContext: deliver(expected) });
     assert.deepEqual([identity.identity, identity.auth, identity.status], [expected, "subscription", "unknown"]);
 

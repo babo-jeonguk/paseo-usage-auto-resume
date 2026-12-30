@@ -5,7 +5,7 @@ import {
   PLAIN_SELECTION, PLACEHOLDER, routeFingerprint, selectedAtOpening, UNREAD_SELECTION, UNSEEN_SELECTION,
 } from "../session/session-launch";
 import type { SessionRoute } from "../session/session-freshness";
-import type { GatewayContext } from "./account-request";
+import type { AccountReading, GatewayContext } from "./account-request";
 import { cliHome } from "./cli-launch";
 import { claudeBilling, type ClaudeRoute, type ClaudeInspection } from "./claude-route";
 import { apiCheck, identityOf, type NativeRequest } from "./native-check";
@@ -107,7 +107,7 @@ function configuredRoute({ source, launch, request, claude }: Reading): Configur
 type LegacyProof = { identity: string; gatewaySlot: boolean };
 type CheckPlan =
   | { kind: "answer"; answer: SubscriptionCheck }
-  | { kind: "inspect"; route: Inspection; pin: StopPin; legacy?: LegacyProof; recheckSelection?: string };
+  | { kind: "inspect"; route: Inspection; pin: StopPin; legacy?: LegacyProof; selection?: string };
 
 function planAccount(reading: Reading): CheckPlan {
   const { source, provider, launch, request, session, claude } = reading;
@@ -115,7 +115,7 @@ function planAccount(reading: Reading): CheckPlan {
   const delivery = context?.for === "delivery" ? context : undefined;
   const current = selectedAccount(provider, source, launch, request.options.env, claude, request.ownUrl);
   const stop = delivery?.stopSelection;
-  const checked = delivery?.checkedSelection;
+  const checked = delivery?.selection;
   const accountSource = launch.account?.source;
   const ordinary = !isAddedSelection(current) && !isAddedSelection(session?.launch?.selection) &&
     stop === undefined && checked === undefined;
@@ -147,22 +147,22 @@ function planAccount(reading: Reading): CheckPlan {
     ? { identity: delivery.identity,
         gatewaySlot: route.kind === "claude" && route.current.credential === "stored-token" }
     : undefined;
-  const recheckSelection = !ordinary && delivery && request.mode === "usage" ? current : undefined;
-  return { kind: "inspect", route, pin, legacy, recheckSelection };
+  const selection = !ordinary && delivery && request.mode === "usage" ? current : undefined;
+  return { kind: "inspect", route, pin, legacy, selection };
 }
 
 type Inspect = (request: NativeRequest, route: Inspection) => Promise<SubscriptionCheck>;
 
-export async function checkSelectedAccount(reading: Reading, inspect: Inspect): Promise<SubscriptionCheck> {
+export async function checkSelectedAccount(reading: Reading, inspect: Inspect): Promise<AccountReading> {
   const plan = planAccount(reading);
   if (plan.kind === "answer") return plan.answer;
   const { request } = reading;
   try {
     const read = (request: NativeRequest) => inspect(request, plan.route);
-    const finish = (check: SubscriptionCheck): SubscriptionCheck => ({
+    const finish = (check: SubscriptionCheck): AccountReading => ({
       ...check, ...plan.pin,
-      ...(check.auth === "subscription" && check.status === "ready" && plan.recheckSelection
-        ? { recheckSelection: plan.recheckSelection } : {}),
+      ...(check.auth === "subscription" && check.status === "ready" && plan.selection
+        ? { selection: plan.selection } : {}),
     });
     if (plan.legacy) {
       const past = await read({ ...request, mode: "identity" });
