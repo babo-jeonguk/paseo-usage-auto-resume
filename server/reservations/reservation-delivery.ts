@@ -26,6 +26,7 @@ type UsageDecision =
 
 interface ReservationDelivery {
   attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "auto"): Promise<AutoResult>;
+  // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 require verification for manual attempts.
   attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "manual", verification?: AccountRequest["paseo"]): Promise<ResumeNowResult>;
 }
 
@@ -107,6 +108,7 @@ export function createReservationDelivery(deps: {
     check.identity && !unprovenGateway(job, check) && session.holds() ? { identity: check.identity, launch: session.launch } : {};
 
   function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "auto"): Promise<AutoResult>;
+  // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 require verification for manual attempts.
   function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "manual", verification?: AccountRequest["paseo"]): Promise<ResumeNowResult>;
   async function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: Mode, verification: AccountRequest["paseo"] = paseo): Promise<AutoResult> {
     return deliver(job, paseo, at, mode, "first", verification);

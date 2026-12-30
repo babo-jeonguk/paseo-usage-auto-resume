@@ -23,7 +23,7 @@ export interface Account {
 
 /** Without `account` the host does not tell accounts apart. */
 export interface CallerPaseo extends Paseo {
-  // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 make `account` required.
+  // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 make both `account` and `providerVerification` required.
   readonly account?: Account;
   /** Internal evidence for subscription checks, never a source for caller-visible discovery. */
   readonly providerVerification?: Pick<Paseo, "configuration" | "providers">;
