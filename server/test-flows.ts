@@ -34,8 +34,8 @@ export interface World {
 export async function world(t: TestContext, given: Partial<World> & { rows?: ResumeJob[] } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "usage-auto-resume-flows-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  t.mock.method(console, "log", () => {});
-  const errors: string[] = [];
+  const said: string[] = [], errors: string[] = [];
+  t.mock.method(console, "log", (line: string) => { said.push(line); });
   t.mock.method(console, "error", (...line: unknown[]) => { errors.push(line.join(" ")); });
   const now: World = {
     agents: { a1: { provider: "codex" } }, timelines: {}, providers: {}, settings: DEFAULT_PROVIDER_SETTINGS, resume: DEFAULT_RESUME_SETTINGS,
@@ -96,7 +96,7 @@ export async function world(t: TestContext, given: Partial<World> & { rows?: Res
     readCodexConfig: async () => { await step("codex config"); return { config: now.codexConfig }; },
   });
   return {
-    now, trace, errors, asked, launched, snapshot, resumer, host, caller, save, rows: () => files.list(), clear: () => { trace.length = 0; },
+    now, trace, said, errors, asked, launched, snapshot, resumer, host, caller, save, rows: () => files.list(), clear: () => { trace.length = 0; },
     results: async () => (await history.list()).map((entry) => [entry.outcome, entry.reason].filter(Boolean).join("/")),
   };
 }

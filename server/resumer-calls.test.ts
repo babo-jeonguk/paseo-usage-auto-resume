@@ -155,7 +155,9 @@ test("Resume now judges the reservation as listed while its access counts, not a
     else assert.deepEqual(await run, { result: meanwhile === "moved" ? "changed" : "sent" }, meanwhile);
     assert.equal(asked(w).filter((request) => request === "send").length, meanwhile === "nothing" ? 1 : 0, meanwhile);
     assert.equal(w.trace.includes("settings"), meanwhile === "nothing", `${meanwhile}: only the reservation listed last is checked`);
-    if (meanwhile !== "nothing") assert.deepEqual(await w.rows(), [meanwhile === "moved" ? moved : row], meanwhile);
+    if (meanwhile === "nothing") continue;
+    assert.deepEqual([await w.rows(), await w.results()], [[meanwhile === "moved" ? moved : row], []], meanwhile);
+    assert.ok(!w.said.some((line) => line.includes("resume now requested")), meanwhile);
   }
 });
 

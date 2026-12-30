@@ -390,6 +390,19 @@ test("a provider turned off during the identity check before the claim cancels a
     });
     assert.deepEqual(await w.attempt(mode), { result: "canceled", reason: "provider_off" });
     assert.deepEqual([calls, w.sent, await w.row()], [2, [], null]);
+    assert.deepEqual(await w.results(), [mode === "manual" ? "canceled/provider_off (manual)" : "canceled/provider_off"]);
+  }
+});
+
+test("a connection that closes during the identity check before the claim ends the attempt and decides nothing", async t => {
+  for (const mode of ["auto", "manual"] as const) {
+    let calls = 0;
+    const row = job({ identity: "route-a" });
+    const w = await world(t, row, {
+      provider: provider({ trustedGateways }), usage: () => ++calls === 1 ? gateway("route-a") : Promise.reject(CLOSED()),
+    });
+    await assert.rejects(w.attempt(mode), /Daemon client closed/);
+    assert.deepEqual([calls, w.sent, plain(await w.row()), await w.results()], [2, [], plain(row), []]);
   }
 });
 

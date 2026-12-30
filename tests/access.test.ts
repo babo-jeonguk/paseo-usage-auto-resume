@@ -25,7 +25,12 @@ function caller(permissions: readonly string[], answers: RawAnswers = {}, now: r
   return { paseo, account: paseo.account!, asked, serviceAsked, clock };
 }
 
-const change = (account: Account) => account.withWrite("a1", async (accept) => { accept(() => "written"); });
+/** Only an admitted change may run its decision: an edit takes effect there. */
+function change(account: Account): Promise<unknown> {
+  let decided = 0, admitted = 0;
+  return account.withWrite("a1", async (accept) => { accept(() => { decided += 1; }); })
+    .then(() => { admitted = 1; }).finally(() => assert.equal(decided, admitted));
+}
 const denied = (run: Promise<unknown>) => assert.rejects(run, (error) => error instanceof AccountDenied);
 const titles = (account: Account, ids: string[]) =>
   account.readable(ids, async (read) => read.kind === "found" ? read.agent.title : read.kind).then((map) => [...map].sort());
@@ -183,6 +188,17 @@ if (!runChild({ lastNeededAnswer, staleSibling })) {
   });
 
   test("a write is accepted for one second from the last answer it needed, then only once access is confirmed again", () => runCase(import.meta.url, "lastNeededAnswer"));
+
+  test("a change that fails after it was accepted is not tried again", async () => {
+    const full = new Error("disk full");
+    let attempts = 0;
+    await assert.rejects(caller(WRITER).account.withWrite("a1", async (accept) => {
+      attempts += 1;
+      accept(() => "accepted");
+      if (attempts === 1) throw full;
+    }), (error) => error === full);
+    assert.equal(attempts, 1);
+  });
 
   test("a row kept for who manages the host is judged again once it is old", async () => {
     for (const end of ["refused", "no longer managing"] as const) {
