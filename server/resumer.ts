@@ -5,7 +5,7 @@ import { subscriptionModel, titleOf, type AgentTimelineEntry, type AgentTimeline
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { API_ROUTE, canceled, NEW_MESSAGE, turnAction } from "./reservations/decisions";
-import { pinned, planFor, type Pin, type Plan, type Retire } from "./reservations/reservation";
+import { evidenceAtStop, pinned, planFor, type Pin, type Plan, type Retire } from "./reservations/reservation";
 import { createReservationDelivery } from "./reservations/reservation-delivery";
 import { createSettingsRetirement } from "./reservations/settings-retirement";
 import { createStoredReservations } from "./reservations/stored-reservations";
@@ -22,8 +22,8 @@ import { cliFor, hasAccountSettings } from "./accounts/provider-config";
 import { createGatewayTrust } from "./accounts/gateway-trust";
 import type { CodexConfigReader } from "./accounts/codex-route";
 import { readOpenedRoute } from "./accounts/opened-route";
-import { PLAIN_SELECTION, routeUrl, UNCLASSIFIED_SELECTION, UNREAD_ROUTE, UNREAD_SELECTION } from "./session/session-launch";
-import { onGateway, unknownCheck } from "./accounts/quota";
+import { PLAIN_SELECTION, UNCLASSIFIED_SELECTION, UNREAD_ROUTE, UNREAD_SELECTION } from "./session/session-launch";
+import { unknownCheck } from "./accounts/quota";
 import { isConnectionClosed, throwIfConnectionClosed } from "./paseo/connection";
 import { isSubagent } from "./paseo/subagent";
 import { createSessionFreshness, type Observation } from "./session/session-freshness";
@@ -199,7 +199,7 @@ export function createResumer(options: {
     if (!observation.against(agent)()) return;
     // Only a live stop seen in its own session shows which gateway it happened on. A stop found by a scan may come from
     // an earlier session.
-    const observed = origin.kind === "live" && observation.saw(seen.provider);
+    const purpose = { for: "planning" as const, observed: origin.kind === "live" && observation.saw(seen.provider) };
     const at = now();
     const read = await trust.read(seen.provider);
     // Without the settings a trusted gateway would look like API billing, and its reservation would be canceled.
@@ -209,7 +209,7 @@ export function createResumer(options: {
     // the account, so `mode` must be `identity`.
     const check = await readSubscription({
       paseo, agent, source, at, mode: stated || overload ? "identity" : "usage",
-      ...forGatewayCheck(read, session, { for: "planning", observed }),
+      ...forGatewayCheck(read, session, purpose),
     });
     // The provider was switched to another CLI during the check, so nothing may be planned: the reservation would name
     // the old CLI, and delivery cancels a reservation whose CLI the provider no longer runs. For a live stop the new
@@ -235,28 +235,22 @@ export function createResumer(options: {
     if (overload && !(await overloadRetry())) return;
     const admitted = await admitStop();
     if (!admitted) return;
-    const bound = !onGateway(check) || observed;
     // The route must be taken again, not from `session`: the opening may have been read since the check, and after a
     // restart the reservation is the only record of that route.
     const { launch } = observation.route(seen.provider, previous);
-    // A gateway only gets a `check.identity` while it does not contradict the route the session opened on, so the URL
-    // has to come from that route.
-    const gatewayUrl = bound && onGateway(check) && check.identity ? routeUrl(launch?.route) : undefined;
+    const evidence = evidenceAtStop(check, purpose, launch, subscriptionModel(agent));
     // The plan must be decided inside the write: the write can wait for the job file, and trust removed meanwhile must
     // still prevent the reservation. After a change of the gateway's trust, the usage read before it must not set the
     // due time.
     const plan = (): Plan | null => {
-      const allowed = read.useForRow(check, { cli: source, gatewayUrl });
+      const allowed = read.useForRow(check, { cli: source, gatewayUrl: evidence.fresh.gatewayUrl });
       if (allowed === "none") return null;
       return stated ? { kind: "reset", resetAt: stated } : planFor(allowed === "current" ? check : { auth: check.auth, status: "unknown" }, at);
     };
     const stop = {
       id: randomUUID(),
       agentId: agent.id, provider: seen.provider, plan, at: overload ? observedAt : at, baseline: admitted.baseline,
-      stoppedAt: observedAt.toISOString(), cli: source, identity: bound ? check.identity : undefined, gateway: onGateway(check),
-      noticeSlot: check.noticeSlot,
-      stopSelection: check.stopSelection,
-      gatewayUrl, model: subscriptionModel(agent), launch, background,
+      stoppedAt: observedAt.toISOString(), cli: source, evidence, background,
     };
     const written = await rows.plan(
       stop,
@@ -325,12 +319,14 @@ export function createResumer(options: {
 
   async function resumeNow(paseo: CallerPaseo, agentId: string, pin: Required<Pin>): Promise<ResumeNowResult> {
     await ready();
-    let job: ResumeJob | null, counts: (() => boolean) | undefined;
-    // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 require `paseo.account` and remove `counts &&`.
-    do {
-      counts = await paseo.account?.confirm(agentId, "write");
-      job = (await rows.list()).find((entry) => entry.agentId === agentId) ?? null;
-    } while (counts && !counts());
+    const find = (entries: ResumeJob[]) => entries.find(entry => entry.agentId === agentId) ?? null;
+    // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 require the account and retain only withWrite.
+    const job = paseo.account
+      ? await paseo.account.withWrite<ResumeJob | null>(agentId, async accept => {
+        const current = find(await rows.list());
+        accept(() => current);
+      })
+      : find(await rows.list());
     const state = pinned(job, pin);
     if (!job || state !== "pending") return { result: state === "pending" ? "changed" : state };
     log(`resume now requested for ${agentId}`);

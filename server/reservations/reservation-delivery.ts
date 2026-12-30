@@ -1,6 +1,6 @@
 import type { ResumeNowResult, Waiting } from "../../shared/rpc";
 import { isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../../shared/settings";
-import { forGatewayCheck, type AccountRequest, type SubscriptionReader } from "../accounts/account-request";
+import { accountChange, readDeliveryUsage, type AccountRequest, type SubscriptionReader } from "../accounts/account-request";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, CLI_CHANGED, laterTime, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { continuePrompt } from "./continue-prompt";
 import type { GatewayTrust, ProviderTrust } from "../accounts/gateway-trust";
@@ -30,13 +30,11 @@ interface ReservationDelivery {
   attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "manual", verification?: AccountRequest["paseo"]): Promise<ResumeNowResult>;
 }
 
-function routeCancellation(job: ResumeJob, check: SubscriptionCheck, trust: ProviderTrust): Cancellation | null {
-  if (check.cliChanged) return CLI_CHANGED;
-  if (check.auth === "api" || trust.removedAtRead(job)) return API_ROUTE;
-  if (check.selectionChanged) return ACCOUNT_CHANGED;
-  const route = check.gateway ?? check.identity;
-  return job.identity && route && job.identity !== route ? ACCOUNT_CHANGED : null;
-}
+const ACCOUNT_CANCELLATION = {
+  cli_changed: CLI_CHANGED,
+  api_route: API_ROUTE,
+  account_changed: ACCOUNT_CHANGED,
+};
 
 /**
  * A gateway that the stop did not verify, or that the session does not prove, may not be the one the conversation
@@ -46,8 +44,8 @@ const unprovenGateway = (job: ResumeJob, check: SubscriptionCheck): boolean =>
   onGateway(check) && (!job.identity || check.identity !== job.identity);
 
 function decideUsage(job: ResumeJob, mode: Mode, at: Date, check: SubscriptionCheck, trust: ProviderTrust): UsageDecision {
-  const outcome = routeCancellation(job, check, trust);
-  if (outcome) return { kind: "cancel", outcome };
+  const change = accountChange(job, check, trust);
+  if (change) return { kind: "cancel", outcome: ACCOUNT_CANCELLATION[change] };
   const effective: SubscriptionCheck = unprovenGateway(job, check) ? unknownCheck()
     : job.identity && check.auth === "subscription" && check.status === "ready" && !check.identity
     ? { ...check, status: "unknown" }
@@ -180,8 +178,8 @@ export function createReservationDelivery(deps: {
     const earlySessionValid = () => observation.beforeEarlyResult(job.provider, () => paseo.agent(job.agentId));
     const session = await observation.settledRoute(job.provider, job, source);
     if (!observation.current()) return stale();
-    const purpose = { for: "delivery" as const, identity: job.identity, stopSelection: job.stopSelection };
-    const check = await readSubscription({ paseo: verification, agent, source, at, ...forGatewayCheck(first, session, purpose) });
+    const account = await readDeliveryUsage(readSubscription, { paseo: verification, agent, source, at }, job, first, session);
+    const { check } = account;
     if (!observation.current()) return stale();
     const withdraw = async (title: string | null): Promise<AutoResult> => {
       if (!job.gatewayUrl || !(await readSettingsOrUnreadable())) return stale();
@@ -241,27 +239,23 @@ export function createReservationDelivery(deps: {
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
-    // A gateway's trust and an added account's selection may change without a session event.
-    if (onGateway(check) || check.recheckSelection !== undefined) {
-      const finalPurpose = check.recheckSelection === undefined ? purpose
-        : { ...purpose, checkedSelection: check.recheckSelection };
-      const latest = await readSubscription({ paseo: verification, agent: rechecked, source, at, mode: "identity",
-        ...forGatewayCheck(latestRead, session, finalPurpose) });
+    if (account.final) {
+      const judge = await account.final(rechecked, latestRead);
       if (!observation.current()) return stale();
-      // The settings must be read once more after this second `readSubscription`, which takes seconds: the provider may
-      // have been turned off or the trust changed meanwhile.
+      // The settings must be read once more after this identity check, which takes seconds: the provider may have been
+      // turned off or the trust changed meanwhile.
       const confirmed = await providerGate(latestTitle);
       if ("result" in confirmed) return confirmed;
       if (!latestRead.unchanged() && !confirmed.removedAtRead(job)) return withdraw(latestTitle);
-      const outcome = routeCancellation(job, latest, confirmed);
-      if (outcome) {
+      const verdict = judge(confirmed);
+      if (verdict !== "same" && verdict !== "unverified") {
         if (!(await earlySessionValid())) return stale();
         // `earlySessionValid` reads the agent, and the trust can change during that read. A cancellation decided with
         // the older trust must then not be applied.
         if (!confirmed.unchanged()) return withdraw(latestTitle);
-        return cancelChecked({ ...outcome, title: latestTitle }, confirmed.unchanged);
+        return cancelChecked({ ...ACCOUNT_CANCELLATION[verdict], title: latestTitle }, confirmed.unchanged);
       }
-      if (!latest.identity || latest.identity !== (job.identity ?? check.identity)) {
+      if (verdict === "unverified") {
         if (!(await earlySessionValid())) return stale();
         const holds = () => observation.current() && session.holds() &&
           latestRead.unchanged() && confirmed.unchanged();

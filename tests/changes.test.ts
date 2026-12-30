@@ -18,32 +18,30 @@ function subscriber(subscriptions: ReturnType<typeof createChangeSubscriptions>,
   return { seen, answer, pending: () => pending, release: () => released.abort(), pushed: (count: number) => heard.until(() => seen.length >= count) };
 }
 
-function reaching(confirm: Account["confirm"] = async () => () => true) {
-  const answers: Array<[agentId: string, need: string, outcome: string]> = [], heard = changes();
+function reaching(confirmRead: Account["confirmRead"] = async () => {}) {
+  const answers: Array<[agentId: string, outcome: string]> = [], heard = changes();
   const account: Account = {
-    write: false, readable: async () => new Map(),
-    confirm: async (agentId, need) => {
-      const index = answers.push([agentId, need, "pending"]) - 1;
-      const settled = (outcome: string) => { answers[index] = [agentId, need, outcome]; heard.changed(); };
+    write: false, readable: async () => new Map(), withWrite: () => assert.fail("a change event writes nothing"),
+    confirmRead: async (agentId) => {
+      const index = answers.push([agentId, "pending"]) - 1;
+      const settled = (outcome: string) => { answers[index] = [agentId, outcome]; heard.changed(); };
       heard.changed();
       try {
-        const fresh = await confirm(agentId, need);
+        await confirmRead(agentId);
         settled("allowed");
-        return fresh;
       } catch (error) {
         settled(error instanceof AccountDenied ? "denied" : "failed");
         throw error;
       }
     },
   };
-  const answered = (count: number) => heard.until(() => answers.filter(([, , outcome]) => outcome !== "pending").length >= count);
+  const answered = (count: number) => heard.until(() => answers.filter(([, outcome]) => outcome !== "pending").length >= count);
   return { account, answers, answered };
 }
 
 async function hiddenChanges(): Promise<void> {
   const feed = createChangeFeed(), reach = reaching(async (agentId) => {
     if (agentId === "hidden") throw new AccountDenied();
-    return () => true;
   });
   const one = subscriber(createChangeSubscriptions(feed), reach.account);
   await one.pushed(1);
@@ -52,10 +50,10 @@ async function hiddenChanges(): Promise<void> {
   for (const [agentId, outcome, seen] of [
     ["hidden", "denied", [0]], ["open", "allowed", [0, 1]], ["hidden", "denied", [0, 1]], ["open", "allowed", [0, 1, 2]],
   ] as const) {
-    expected.push([agentId, "read", outcome]);
+    expected.push([agentId, outcome]);
     feed.notify(agentId);
     await reach.answered(expected.length);
-    assert.deepEqual(reach.answers.at(-1), [agentId, "read", outcome]);
+    assert.deepEqual(reach.answers.at(-1), [agentId, outcome]);
     if (outcome === "allowed") await one.pushed(seen.length);
     await idle();
     assert.deepEqual([reach.answers, one.seen], [expected, seen]);
@@ -78,7 +76,7 @@ async function staysOpen(): Promise<void> {
   feed.notify("a1");
   await Promise.all(others.map((one) => one.pushed(2)));
   await idle();
-  const heard = [[[0], [0, 1], [0, 1]], [[], [["a1", "read", "allowed"]], [["a1", "read", "allowed"]]]];
+  const heard = [[[0], [0, 1], [0, 1]], [[], [["a1", "allowed"]], [["a1", "allowed"]]]];
   assert.deepEqual([logs(), answers()], heard);
   assert.deepEqual(others.map((one) => one.pending()), [true, true]);
   subscriptions.clear();
@@ -109,12 +107,12 @@ async function failedCheck(): Promise<void> {
   await assert.rejects(one.answer, (error) => error === busy);
   feed.notify("a2");
   await idle();
-  assert.deepEqual([one.seen, reach.answers], [[0], [["a1", "read", "failed"]]]);
+  assert.deepEqual([one.seen, reach.answers], [[0], [["a1", "failed"]]]);
 }
 
 async function checkInFlight(): Promise<void> {
   const feed = createChangeFeed(), entered = settleable<void>(), granted = settleable<void>();
-  const reach = reaching(async () => { entered.resolve(); await granted.promise; return () => true; });
+  const reach = reaching(async () => { entered.resolve(); await granted.promise; });
   const one = subscriber(createChangeSubscriptions(feed), reach.account);
   await one.pushed(1);
   assert.deepEqual(one.seen, [0]);
@@ -124,7 +122,7 @@ async function checkInFlight(): Promise<void> {
   assert.equal(await one.answer, undefined);
   granted.resolve();
   await idle();
-  assert.deepEqual([one.seen, reach.answers], [[0], [["a1", "read", "allowed"]]]);
+  assert.deepEqual([one.seen, reach.answers], [[0], [["a1", "allowed"]]]);
 }
 
 if (!runChild({ staysOpen, alreadyAborted, hiddenChanges, failedCheck, checkInFlight })) {

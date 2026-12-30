@@ -140,6 +140,27 @@ test("Resume now of an account confirms it, asks about the conversation and send
   assert.equal((await w.rows())[0]!.state, "sent");
 });
 
+test("Resume now judges the reservation as listed while its access counts, not as listed before access was confirmed again", async (t) => {
+  for (const meanwhile of ["nothing", "moved", "refused"] as const) {
+    const { w, row } = await forAccount(t);
+    let clock = 0, confirmations = 0;
+    w.now.during = (step) => { if (step === "rows" && confirmations === 1) clock = 1_001; };
+    const moved = { ...row, dueAt: "2026-10-06T09:00:00.000Z" };
+    const caller = w.caller("own ", () => meanwhile === "refused" && confirmations === 1 && clock > 0, async () => {
+      confirmations += 1;
+      if (confirmations === 2 && meanwhile === "moved") await w.save([moved]);
+    }, () => clock);
+    const run = w.resumer.resumeNow(caller, "a1", { id: row.id, dueAt: row.dueAt });
+    if (meanwhile === "refused") await assert.rejects(run, (error) => error instanceof AccountDenied);
+    else assert.deepEqual(await run, { result: meanwhile === "moved" ? "changed" : "sent" }, meanwhile);
+    assert.equal(asked(w).filter((request) => request === "send").length, meanwhile === "nothing" ? 1 : 0, meanwhile);
+    assert.equal(w.trace.includes("settings"), meanwhile === "nothing", `${meanwhile}: only the reservation listed last is checked`);
+    if (meanwhile === "nothing") continue;
+    assert.deepEqual([await w.rows(), await w.results()], [[meanwhile === "moved" ? moved : row], []], meanwhile);
+    assert.ok(!w.said.some((line) => line.includes("resume now requested")), meanwhile);
+  }
+});
+
 test("access refused at any point of a Resume now leaves the reservation pending, unsent and unrecorded", async (t) => {
   const whole = await forAccount(t);
   await whole.run();

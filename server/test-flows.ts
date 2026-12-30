@@ -34,8 +34,8 @@ export interface World {
 export async function world(t: TestContext, given: Partial<World> & { rows?: ResumeJob[] } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "usage-auto-resume-flows-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  t.mock.method(console, "log", () => {});
-  const errors: string[] = [];
+  const said: string[] = [], errors: string[] = [];
+  t.mock.method(console, "log", (line: string) => { said.push(line); });
   t.mock.method(console, "error", (...line: unknown[]) => { errors.push(line.join(" ")); });
   const now: World = {
     agents: { a1: { provider: "codex" } }, timelines: {}, providers: {}, settings: DEFAULT_PROVIDER_SETTINGS, resume: DEFAULT_RESUME_SETTINGS,
@@ -48,7 +48,7 @@ export async function world(t: TestContext, given: Partial<World> & { rows?: Res
     pendingPermissions: [], attentionReason: null, archivedAt: null, labels: {}, ...now.agents[id],
   });
   const bind = createPaseoBinder();
-  const connection = (name: string, access: { permissions: readonly string[]; refuses(request: string): boolean } = { permissions: [], refuses: () => false }) => rawPaseo({
+  const connection = (name: string, access: { permissions: readonly string[]; refuses(request: string): boolean; answers?(): Promise<void> } = { permissions: [], refuses: () => false }) => rawPaseo({
     list: () => ({ entries: Object.keys(now.agents).map((id) => ({ agent: snapshot(id), project: null })) }),
     agent: (id) => (now.agents[id as string] ? { agent: snapshot(id as string), project: null } : null),
     tail: (id) => ({ error: null, entries: (now.timelines[id as string] ?? []).map((item, seqStart) => ({ item, seqStart, timestamp: PROMPTED })) }),
@@ -56,16 +56,16 @@ export async function world(t: TestContext, given: Partial<World> & { rows?: Res
     send: () => now.send(),
     config: () => ({ config: { providers: now.providers } }),
     providers: () => ({ entries: [] }),
-    access: () => ({ currentAccount: { permissions: access.permissions } }),
+    access: async () => { await access.answers?.(); return { currentAccount: { permissions: access.permissions } }; },
   }, (request, args) => {
     trace.push([name + request, ...(request.startsWith("send ") ? args.slice(1) : args).map((arg) => JSON.stringify(arg))].join(" "));
     if (access.refuses(request)) throw Object.assign(new Error("out of scope"), { code: "access_denied", requestId: "r", userMessage: "out of scope" });
   });
   const host = (name = "") => bind(connection(name));
-  /** A request of an account that may change conversations, until `refuses` says otherwise. */
-  const caller = (name: string, refuses: (request: string) => boolean = () => false) => {
+  /** A request of an account that may change conversations, until `refuses` says otherwise. `answers` runs before it learns its permissions. */
+  const caller = (name: string, refuses: (request: string) => boolean = () => false, answers?: () => Promise<void>, elapsed?: () => number) => {
     const permissions = ["workspace.read", "workspace.write"];
-    return callerPaseo(bind, { paseo: connection(name, { permissions, refuses }), account: { permissions } }, host("plugin "));
+    return callerPaseo(bind, { paseo: connection(name, { permissions, refuses, answers }), account: { permissions } }, host("plugin "), elapsed);
   };
   const files = createJobStore(join(dir, "jobs.json"));
   const save = async (rows: ResumeJob[] = []) => { for (const row of rows) await files.update(row.agentId, () => row); };
@@ -87,7 +87,7 @@ export async function world(t: TestContext, given: Partial<World> & { rows?: Res
     now: () => NOW, random: () => 0.5, history,
     store: {
       ...files,
-      list: () => { trace.push("rows"); return files.list(); },
+      list: async () => { const listed = await files.list(); await step("rows"); return listed; },
       update: async (agentId, change) => { await step(`write ${agentId}`); return files.update(agentId, change); },
     },
     readSettings: async () => { await step("settings"); return now.settings; },
@@ -96,7 +96,7 @@ export async function world(t: TestContext, given: Partial<World> & { rows?: Res
     readCodexConfig: async () => { await step("codex config"); return { config: now.codexConfig }; },
   });
   return {
-    now, trace, errors, asked, launched, snapshot, resumer, host, caller, save, rows: () => files.list(), clear: () => { trace.length = 0; },
+    now, trace, said, errors, asked, launched, snapshot, resumer, host, caller, save, rows: () => files.list(), clear: () => { trace.length = 0; },
     results: async () => (await history.list()).map((entry) => [entry.outcome, entry.reason].filter(Boolean).join("/")),
   };
 }
