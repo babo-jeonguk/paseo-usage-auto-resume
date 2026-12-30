@@ -2,7 +2,7 @@ import type { Waiting } from "../../shared/rpc";
 import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS } from "../../shared/schedule";
 import { ACCOUNT_CHANGED, canceled, CLI_CHANGED, isLater, laterTime, NEW_MESSAGE, type Cancellation, type Outcome } from "./decisions";
 import { usageHold, type SubscriptionCheck } from "../accounts/quota";
-import { sameRoute, withRoute, type LaunchContext } from "../session/session-launch";
+import { compareSelections, isUnavailableSelection, sameRoute, withRoute, type LaunchContext } from "../session/session-launch";
 import type { ResumeJob, StoredRow } from "./reservation-row";
 import { isProviderOn, type ProviderSettings } from "../../shared/settings";
 
@@ -23,7 +23,7 @@ export function pinned(current: ResumeJob | null, pin: Pin): "pending" | "sendin
  */
 export const isSameJob = (left: ResumeJob | null, right: ResumeJob) =>
   left !== null && left.id === right.id && left.state === right.state && left.dueAt === right.dueAt &&
-  left.resetAt === right.resetAt && left.identity === right.identity && left.model === right.model &&
+  left.resetAt === right.resetAt && left.identity === right.identity && left.stopSelection === right.stopSelection && left.model === right.model &&
   left.kind === right.kind && left.overloadStep === right.overloadStep && left.retries === right.retries && left.waiting === right.waiting &&
   left.baseline === right.baseline && left.stoppedAt === right.stoppedAt;
 
@@ -62,6 +62,8 @@ export interface Stop {
   cli?: ResumeJob["cli"];
   identity?: string;
   gateway?: boolean;
+  noticeSlot?: true;
+  stopSelection?: string;
   gatewayUrl?: string;
   model?: string;
   launch?: ResumeJob["launch"];
@@ -85,6 +87,8 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
   const { kept, previous, end } = priorOf(current, stop);
   let attempts: number, retries: number;
   if (kept) {
+    if (compareSelections(kept.stopSelection, stop.stopSelection) === "different")
+      return { end: ACCOUNT_CHANGED };
     if (kept.identity && stop.identity && kept.identity !== stop.identity) return { end: ACCOUNT_CHANGED };
     attempts = kept.attempts;
     retries = retry ? Math.max(kept.retries, 1) : 0;
@@ -98,7 +102,11 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
   }
   const planned = retry ? new Date(at.getTime() + RETRY_DELAYS_MS[retries - 1]!).toISOString()
     : dueFor(plan.kind === "reset" ? plan.resetAt : null, at);
-  const identity = kept ? kept.identity ?? (stop.gateway ? undefined : stop.identity) : stop.identity;
+  // A later selection cannot attest to an identity this reservation already had without one.
+  const stopSelection = kept?.stopSelection ?? (kept?.identity === undefined ? stop.stopSelection : undefined);
+  const identity = kept ? kept.identity ??
+    (stop.gateway || stop.noticeSlot || isUnavailableSelection(stopSelection)
+      ? undefined : stop.identity) : stop.identity;
   // `gatewayUrl` may be taken from the stop only together with the stop's identity: removing the trust in a gateway the
   // reservation does not use would otherwise cancel it.
   const gatewayUrl = kept?.gatewayUrl ?? (identity === stop.identity ? stop.gatewayUrl : undefined);
@@ -120,6 +128,7 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     waiting: plan.kind === "check" ? plan.waiting : undefined,
     ...(stop.cli ? { cli: stop.cli } : {}),
     identity,
+    ...(stopSelection ? { stopSelection } : {}),
     ...(gatewayUrl ? { gatewayUrl } : {}),
     model: kept ? kept.model ?? stop.model : stop.model,
     launch: stop.launch,
@@ -349,6 +358,7 @@ export function replanOverload(current: ResumeJob | null, stop: Omit<Stop, "plan
     kind: "overload", overloadStep, attempts, retries: previous?.retries ?? 0,
     dueAt: overloadDue(stop.at, overloadStep, random), resetAt: null,
     baseline: stop.baseline, stoppedAt: stop.stoppedAt, identity: stop.identity, model: stop.model, launch: stop.launch,
+    ...(stop.stopSelection ? { stopSelection: stop.stopSelection } : {}),
     ...(stop.cli ? { cli: stop.cli } : {}), ...(stop.gatewayUrl ? { gatewayUrl: stop.gatewayUrl } : {}),
     state: "pending", enabled: true, background: stop.background || undefined,
   };

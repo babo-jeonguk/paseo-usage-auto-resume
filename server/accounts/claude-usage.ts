@@ -1,13 +1,15 @@
+import { join } from "node:path";
 import { createClaudeCredentialReader, type ClaudeCredentialReader } from "./claude-credentials";
-import { runCli } from "./cli-launch";
+import { cliHome, runCli } from "./cli-launch";
 import { unknownCheck, type QuotaWindow, type SubscriptionCheck } from "./quota";
-import { fingerprint, gatewayRoute, PLACEHOLDER, routeFingerprint } from "../session/session-launch";
+import { fingerprint, PLACEHOLDER, routeFingerprint } from "../session/session-launch";
 import {
   afterBinding, apiCheck, identityOf, nativeHttp, resetIso, rolling, string,
-  type NativeCheck, type NativeRequest,
+  type NativeRequest,
 } from "./native-check";
 import { READ_TIMEOUT_MS, finiteNumber, record } from "./usage-read";
-import { claudeBaseUrl } from "./claude-route";
+import { storedSource, type ClaudeRoute, type ClaudeInspection } from "./claude-route";
+import type { ProviderLaunch } from "./provider-config";
 import { gatewayCheck, trustedGatewayIdentity } from "./trusted-gateway";
 
 export type ClaudeDeps = {
@@ -46,31 +48,14 @@ function claudeUsage(usage: Record<string, unknown>, identity: string, model: st
   return rolling(windows, identity);
 }
 
-async function claudeGateway(request: NativeRequest): Promise<SubscriptionCheck | null> {
-  const { options, model, trusted, openedRoute: opened, ownUrl } = request;
-  const { env, cwd } = options;
-  const url = await claudeBaseUrl(env, cwd);
-  // Claude Code ignores an `ANTHROPIC_BASE_URL` in the session's environment while a cloud provider (Bedrock, Vertex or
-  // Foundry) is switched on. Such a session must not be checked as one on a gateway, even if it opened on a trusted
-  // one: the caller counts it as API billing.
-  if (!url && env.ANTHROPIC_BASE_URL) return null;
-  const openedRoute = gatewayRoute(opened);
-  if (!trusted.length) return url || openedRoute ? apiCheck() : null;
-  if (url === PLACEHOLDER && !ownUrl) return unknownCheck();
-  const route = url === PLACEHOLDER ? ownUrl : url && routeFingerprint(url);
-  if (!route && !openedRoute) return null;
-  const known = (fingerprint: string | undefined) => trusted.find((entry) => routeFingerprint(entry) === fingerprint);
-  if ((route && !known(route)) || (openedRoute && !known(openedRoute))) return apiCheck();
-  if (!model) return { ...unknownCheck(), gateway: null };
-  return gatewayCheck(trustedGatewayIdentity("claude", known(route) ?? null, model), route === openedRoute, request).check;
-}
-
-export function createClaudeCheck(deps: ClaudeDeps): NativeCheck {
+export function createClaudeCheck(deps: ClaudeDeps) {
   const run = deps.run ?? runCli;
   const readClaudeCredentials = deps.readClaudeCredentials ?? createClaudeCredentialReader();
   const { answer, json } = nativeHttp(deps.fetch ?? fetch);
 
-  const checkClaude: NativeCheck = async (request) => {
+  const checkClaude = async (request: NativeRequest, current: ClaudeRoute, route: ClaudeInspection, instance?: {
+    provider: string; account: NonNullable<ProviderLaunch["account"]>; stored: (source: "oauth_token" | "api_key") => Promise<boolean>;
+  }): Promise<SubscriptionCheck> => {
     const { binary, options, model, at, mode } = request;
     const env = options.env;
     const headersFor = (token: string) => ({
@@ -78,15 +63,36 @@ export function createClaudeCheck(deps: ClaudeDeps): NativeCheck {
     });
     const readUsage = (token: string, identity: string, selectedModel: string) => afterBinding(identity, mode, async () =>
       claudeUsage(await json("https://api.anthropic.com/api/oauth/usage", headersFor(token)), identity, selectedModel));
+    const credential = current.credential;
+    const hidden = credential === "stored-token" && instance;
+    const slot = hidden && model ? identityOf(
+      "paseo/claude/oauth-slot/v1", hidden.provider, model,
+      hidden.account.configuredDir ?? null, env.CLAUDE_CONFIG_DIR ?? null, env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? null,
+      env.CLAUDE_CONFIG_DIR || join(cliHome(env), ".claude"),
+      env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? env.CLAUDE_CONFIG_DIR ?? join(cliHome(env), ".claude"),
+      hidden.account.configuredUrl ? routeFingerprint(hidden.account.configuredUrl) : null,
+      current.url ? routeFingerprint(current.url) : null,
+    ) : undefined;
+    const stored = credential && storedSource(credential);
+    if (stored && instance && !(await instance.stored(stored))) return unknownCheck();
     // The gateway must be checked before `claude auth status`, which reports a gateway token like a setup token and
     // leaves out the base URL.
-    const gateway = await claudeGateway(request);
-    if (gateway) return gateway;
-    if (env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL) return apiCheck();
+    if (route.kind === "gateway") {
+      if (!model) return { ...unknownCheck(), gateway: null };
+      const ordinary = trustedGatewayIdentity("claude", route.url, model);
+      const id = slot ? identityOf("paseo-oauth-gateway", slot, ordinary) : ordinary;
+      return gatewayCheck(id, route.agrees, request).check;
+    }
     // `uncertain` means that the session may run on another login than the one configured now, so the configured login
     // must not decide the session's reservation.
     if (request.uncertain) return unknownCheck();
+    if (hidden) {
+      if (!slot) return unknownCheck();
+      return { auth: "subscription", status: mode === "identity" ? "unknown" : "ready", identity: slot, noticeSlot: true };
+    }
     const status = record(JSON.parse(await run(binary, ["auth", "status", "--json"], { ...options, timeoutMs: READ_TIMEOUT_MS, maxBytes: 2_000_000 })));
+    if (credential === "visible-token" && (status.apiProvider !== "firstParty" || status.authMethod !== "oauth_token"))
+      return unknownCheck();
     if (status.apiProvider === "firstParty" && status.authMethod === "oauth_token") {
       // Claude Code uses a setup token before a saved login, so only the value in `CLAUDE_CODE_OAUTH_TOKEN` may be
       // checked here, never the saved login.

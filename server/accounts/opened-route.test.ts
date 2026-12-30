@@ -29,7 +29,7 @@ async function told(reading: Opening | undefined | Error, settings: unknown = nu
     answers(reading),
     () => { asked.push("settings"); return answers(settings); },
     (command, args, { cwd }) => { asked.push(["codex", command, ...args, cwd].join(" ")); return answers(codex); },
-  ).catch((error: unknown) => error);
+  ).then(read => read.route).catch((error: unknown) => error);
   return { route, asked };
 }
 
@@ -97,4 +97,36 @@ test("an opening without a route, one that names no CLI yet and one that fails a
   const claude = await told(opening("claude", { env }), TRUSTING, CUSTOM);
   assert.ok(claude.route instanceof Error, "a settings file of Claude's");
   assert.deepEqual(claude.asked, []);
+});
+
+test("opening uses account settings first, then session env; a forced Codex API provider never reads TOML", async () => {
+  const added = (cli: "codex" | "claude", settings: Record<string, unknown>, own: Env = {}): Opening => ({
+    ...opening(cli, {}, own), config: { providers: { work: { extends: cli, instanceSettings: settings } } },
+  });
+  assert.equal((await told(added("claude", { baseUrl: A }))).route, AT_A);
+  assert.equal((await told(added("claude", { baseUrl: A }, { ANTHROPIC_BASE_URL: B }))).route, AT_B);
+  assert.deepEqual(await told(added("codex", { baseUrl: A }), TRUSTING, CUSTOM),
+    { route: AT_A + ":" + FROM_ENVIRONMENT, asked: ["settings"] });
+  assert.deepEqual(await told(added("codex", { credentialSource: "api_key" }), TRUSTING, CUSTOM),
+    { route: "unread", asked: ["settings"] });
+  assert.ok((await told(added("claude", { configDir: { mode: "typo" } }))).route instanceof Error);
+});
+
+test("an opening whose provider kind was not read returns an explicit unclassified reading", async () => {
+  const notRead = await readOpenedRoute(Promise.resolve(undefined), async () => TRUSTING);
+  assert.deepEqual(notRead, { route: undefined, cli: undefined, selection: "unclassified-opening" });
+  const unknown = await readOpenedRoute(Promise.resolve(opening(undefined)), async () => TRUSTING);
+  assert.deepEqual(unknown, { route: "unread", cli: undefined, selection: "unclassified-opening" });
+});
+
+test("arguments leave an added opening selection unread but an ordinary selection ordinary", async () => {
+  for (const cli of ["claude", "codex"] as const) {
+    for (const [entry, selection] of [[{ instanceSettings: {} }, "unread-instance"], [{}, "ordinary"]] as const) {
+      const reading: Opening = { ...opening(cli), config: { providers: {
+        work: { extends: cli, command: [cli, "--version"], ...entry },
+      } } };
+      const result = await readOpenedRoute(Promise.resolve(reading), async () => trusts({}));
+      assert.equal(result.selection, selection);
+    }
+  }
 });

@@ -1,8 +1,36 @@
-export function patchEntry(source, { usage: controlFile, sending: sendingFile }) {
-  if (source.includes('fixtureReader')) return source;
-  let out = source.replace('import { createResumer } from "./server/resumer";', `import { createResumer } from "./server/resumer";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
-// E2E fixture: the account/usage check reads ${JSON.stringify(controlFile)}; everything else is the real entry.
+function accountReader({ seats, control }) {
+  return [
+    'import { createSubscriptionReader } from "./server/accounts/subscription";',
+    'import { codexSnapshot } from "./server/accounts/codex-app-server";',
+    'const seats = ' + JSON.stringify(seats) + ';',
+    'const fixtureReader = createSubscriptionReader({',
+    '  codex: async (binary, args, options) => {',
+    '    const real = await codexSnapshot(binary, args, options);',
+    '    const cfg = real.config as { config?: { model_provider?: unknown } } | null;',
+    '    const seat = seats.find(s => s.dir === real.home && s.dir === options.env.CODEX_HOME);',
+    '    if (!seat || cfg?.config?.model_provider !== seat.route) throw new Error("unexpected fixture home or model provider");',
+    '    return { ...real, account: { account: { type: "chatgpt", email: seat.email } },',
+    '      config: { config: { model_provider: "openai" } }, authStatus: { authMethod: "chatgpt" } };',
+    '  },',
+    '  fetch: async (url, init) => {',
+    '    if (String(url) !== "https://chatgpt.com/backend-api/wham/usage") throw new Error("unexpected fixture URL");',
+    '    const headers = new Headers(init?.headers);',
+    '    const seat = seats.find(s => headers.get("ChatGPT-Account-Id") === s.workspace && headers.get("Authorization") === "Bearer " + s.access);',
+    '    if (!seat) throw new Error("unexpected fixture credentials");',
+    '    const state = JSON.parse(readFileSync(' + JSON.stringify(control) + ', "utf8"))[seat.workspace];',
+    '    return new Response(JSON.stringify({ account_id: seat.workspace, rate_limit: { primary_window: {',
+    '      used_percent: state.used, reset_at: state.reset } } }), { status: 200 });',
+    '  },',
+    '});',
+  ].join('\n');
+}
+
+export function patchEntry(source, { usage: controlFile, sending: sendingFile }, accounts) {
+  if (source.includes('fixtureReader')) {
+    if (accounts) throw new Error('the native-account check needs the original entry');
+    return source;
+  }
+  const reader = accounts ? accountReader(accounts) : `// E2E fixture: the account/usage check reads ${JSON.stringify(controlFile)}; everything else is the real entry.
 // A resumer asks with one request; up to v1.4.6 it passed the CLI as the third argument.
 const fixtureReader = async (request: { source?: string }, _agent?: unknown, third?: string) => {
   const source = third ?? request.source;
@@ -12,7 +40,10 @@ const fixtureReader = async (request: { source?: string }, _agent?: unknown, thi
   if (f.usage === "limited") return { auth: "subscription", status: "limited", identity: "fixture", windows: [{ id: "five_hour", usedPct: 100, resetAt: f.until ?? null }] } as const;
   if (f.usage === "auth") return { auth: "unknown", status: "unknown" } as const;
   return { auth: "subscription", status: "ready", identity: "fixture" } as const;
-};
+};`;
+  let out = source.replace('import { createResumer } from "./server/resumer";', () => `import { createResumer } from "./server/resumer";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+${reader}
 // E2E fixture: ${JSON.stringify(sendingFile)} exists while a claimed send is not recorded yet; the fake model waits for it.
 const sending = new Set<string>();
 let shown: boolean | null = null;

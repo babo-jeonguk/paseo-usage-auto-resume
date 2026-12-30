@@ -71,9 +71,6 @@ export function createCodexCheck(deps: CodexDeps): NativeCheck {
   const checkCodex: NativeCheck = async (request) => {
     const { binary, options, model, mode, trusted, openedRoute, uncertain } = request;
     const env = options.env;
-    // Codex sends requests to `OPENAI_BASE_URL` when it is set, but its app-server does not report the variable, so the
-    // variable must be checked before the reported login.
-    if (env.OPENAI_BASE_URL) return apiCheck();
     if (env.CODEX_ACCESS_TOKEN === PLACEHOLDER) return unknownCheck();
     const snapshot = await codex(binary, [], options);
     const route = codexRoute(record(record(snapshot.config).config));

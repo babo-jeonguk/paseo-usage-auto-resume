@@ -39,6 +39,7 @@ Only bringing loopback up needs root. The inner `unshare` gives your own user ba
 | Check | Shows | Suites |
 |---|---|---|
 | `installed` | The unchanged commit loads, answers and finds the provider | all |
+| `account-instances` | Two added Codex providers select different homes and native ChatGPT workspace IDs that differ from both provider IDs. The installed entry supplies synthetic account and usage adapters; Codex still reads its real fixture home and configuration. Resume now reports two distinct holds. Each timed continue reaches only its original conversation when its own window clears. This is not a live subscription or billing check. | Codex smoke/full on Paseo 0.23 and newer |
 | `limit-reserved` | A limit the CLI itself reports becomes a reservation for the stated reset plus two minutes, or for a retry in 15 minutes when OpenCode states none | all |
 | `upgraded` | The newer Paseo lists both saved reservations and still has the task sent in the tick conversation while the manual conversation stays closed | upgrade |
 | `tick-continues-once` | After a list request returns, the real 30-second tick sends one continue to the same agent and leaves a reservation that is not due alone | all |

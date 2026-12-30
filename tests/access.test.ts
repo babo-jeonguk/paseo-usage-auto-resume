@@ -9,14 +9,20 @@ import { idle, runCase, runChild } from "./support/idle-child";
 const READER = ["workspace.read"], WRITER = ["workspace.read", "workspace.write"], OWNER = [...WRITER, "daemon.manage", "daemon.read"];
 const refusal = () => Object.assign(new Error("out of scope"), { code: "access_denied", requestId: "r", userMessage: "out of scope" });
 const found = (id: unknown) => ({ agent: { id, title: `title of ${String(id)}` }, project: null });
+const pluginSnapshot = { entries: [{ provider: "codex", label: "Plugin Codex" }] };
 
 function caller(permissions: readonly string[], answers: RawAnswers = {}, now: readonly string[] = permissions) {
   const clock = { at: 0 };
-  const asked: string[] = [];
+  const asked: string[] = [], serviceAsked: string[] = [];
   const raw = rawPaseo({ agent: found, access: () => ({ currentAccount: { permissions: now } }), ...answers }, (request) => { asked.push(request); });
-  const service = scriptedPaseo({ configuration: [{ config: { providers: { codex: { from: "plugin" } } } }] });
+  const service = scriptedPaseo({
+    configuration: [{ config: { providers: { codex: { from: "plugin" } } } }],
+    providers: [pluginSnapshot],
+    labels: [new Map([["codex", "Plugin Codex"]])],
+    isBackground: [false],
+  }, call => { serviceAsked.push(call); });
   const paseo = callerPaseo(createPaseoBinder(), { paseo: raw, account: { permissions } }, service, () => clock.at);
-  return { paseo, account: paseo.account!, asked, clock };
+  return { paseo, account: paseo.account!, asked, serviceAsked, clock };
 }
 
 const denied = (run: Promise<unknown>) => assert.rejects(run, (error) => error instanceof AccountDenied);
@@ -100,16 +106,30 @@ if (!runChild({ lastNeededAnswer, staleSibling })) {
 
   // COMPAT(serverPaseo): added in v0.23.0, remove this case once floor >= v0.23.0.
   test("on a host without its own connection a request has no account to check", async () => {
-    const paseo = callerPaseo(createPaseoBinder(), { paseo: rawPaseo({ agent: found, config: () => ({ config: { providers: {} } }) }) }, undefined);
+    const snapshot = { entries: [{ provider: "codex", label: "Shared Codex" }] };
+    const paseo = callerPaseo(createPaseoBinder(), { paseo: rawPaseo({ agent: found,
+      config: () => ({ config: { providers: {} } }), providers: () => snapshot }) }, undefined);
     assert.equal(paseo.account, undefined);
+    assert.equal(paseo.providerVerification, undefined);
     assert.deepEqual(await paseo.configuration(), { config: { providers: {} } });
+    assert.deepEqual(await paseo.providers(), snapshot);
   });
 
-  test("the plugin reads the configuration an account may not read, and the account reads the conversation", async () => {
-    const { paseo, asked } = caller(WRITER);
-    assert.deepEqual(await paseo.configuration(), { config: { providers: { codex: { from: "plugin" } } } });
+  test("the plugin's verification reads are separate from the account's conversation and visible providers", async () => {
+    const snapshot = { entries: [{ provider: "codex", label: "Caller Codex" }] };
+    const { paseo, asked, serviceAsked } = caller(OWNER, {
+      config: () => { throw refusal(); },
+      providers: () => snapshot,
+    });
+    const configuration = { config: { providers: { codex: { from: "plugin" } } } };
+    assert.deepEqual(await paseo.configuration(), configuration);
+    assert.deepEqual(await paseo.providerVerification!.configuration(), configuration);
+    assert.deepEqual(await paseo.providerVerification!.providers(), pluginSnapshot);
+    assert.deepEqual(await paseo.providers(), snapshot);
+    assert.deepEqual(await paseo.labels(), new Map([["codex", "Caller Codex"]]));
     assert.equal((await paseo.agent("a1")).kind, "found");
-    assert.deepEqual(asked, ["agent a1"]);
+    assert.deepEqual(asked, ["providers", "providers", "agent a1"]);
+    assert.deepEqual(serviceAsked, ["cli", "cli", "providers"]);
   });
 
   test("reach follows what Paseo answers for the conversation and what the account may do now", async () => {
@@ -136,10 +156,11 @@ if (!runChild({ lastNeededAnswer, staleSibling })) {
   });
 
   test("a session without write access changes nothing, whatever the account may do elsewhere", async () => {
-    const { account, asked } = caller(READER, {}, WRITER);
+    const { account, asked, serviceAsked } = caller(READER, {}, WRITER);
     assert.deepEqual([account.write, caller(WRITER).account.write], [false, true]);
     await denied(account.confirm("a1", "write"));
     assert.deepEqual(asked, []);
+    assert.deepEqual(serviceAsked, []);
   });
 
   test("current permissions that Paseo refuses or fails to give count only where they decide", { timeout: 5000 }, async () => {
@@ -199,8 +220,13 @@ if (!runChild({ lastNeededAnswer, staleSibling })) {
   });
 
   test("a conversation whose workspace is refused is left out", async () => {
-    const { paseo } = caller(READER, { agent: (id) => ({ agent: { id, workspaceId: "w1" }, project: null }), workspace: () => { throw refusal(); } });
+    const { paseo, asked, serviceAsked } = caller(READER, {
+      agent: (id) => ({ agent: { id, workspaceId: "w1" }, project: null }),
+      workspace: () => { throw refusal(); },
+    });
     const read = await paseo.account!.readable(["a1"], async (answer) => paseo.isBackground(answer.agent!));
     assert.deepEqual([...read], []);
+    assert.deepEqual(asked, ["agent a1", "workspace w1"]);
+    assert.deepEqual(serviceAsked, []);
   });
 }

@@ -1,7 +1,7 @@
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import type { AgentRead } from "../paseo/paseo";
 import { isSubagent } from "../paseo/subagent";
-import { captureLaunch, captureTokens, withRoute, type LaunchContext, type LaunchTokens } from "./session-launch";
+import { captureLaunch, captureTokens, withRoute, type LaunchContext, type LaunchTokens, type RouteReading } from "./session-launch";
 import { certain, transition, unknownSession, verifiesRoute, type SessionEffect, type SessionEvent, type SessionState } from "./session-state";
 import type { PaseoAgent } from "../paseo/paseo-types";
 import type { UsageSource } from "../../shared/settings";
@@ -52,7 +52,7 @@ export interface Observation {
 }
 
 export interface SessionFreshness {
-  opened(request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; labels?: PluginSessionOpenRequest["labels"] | null }, route?: Promise<string | undefined>, cli?: Promise<UsageSource | undefined>): Promise<void>;
+  opened(request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; labels?: PluginSessionOpenRequest["labels"] | null }, evidence?: Promise<RouteReading>): Promise<void>;
   awaitsSaved(agentId: string): boolean;
   recalled(saved: SavedRoute & { agentId: string; cli?: UsageSource }): void;
   closed(agentId: string): void;
@@ -158,20 +158,19 @@ export function createSessionFreshness(conflicts?: RouteConflicts, routeOpened?:
   let savingAgain = false;
 
   return {
-    async opened(request, route, cli) {
+    async opened(request, evidence) {
       if (request.purpose !== "interactive" || isSubagent(request)) return;
       const { agentId, provider } = request;
       const agent = agentOf(agentId);
       agent.version += 1;
-      const launched = { provider, launch: captureLaunch(request), tokens: captureTokens(request), reading: !!route };
+      const launched = { provider, launch: captureLaunch(request), tokens: captureTokens(request), reading: !!evidence };
       const refresh = request.reason === "refresh";
       const { session, saves } = refresh
         ? { session: agent.session, saves: apply(agentId, agent.session, { kind: "refreshed", ...launched }) }
         : start(agentId, { kind: "opened", ...launched });
-      if (!route) return void await saves;
+      if (!evidence) return void await saves;
       let readSaves: Promise<unknown> | undefined;
-      const reading = Promise.all([route, cli]).then(([route, cli]) => {
-        const read = { route, cli };
+      const reading = evidence.then((read) => {
         readSaves = apply(agentId, session, refresh ? { kind: "refreshRead", provider, launch: launched.launch, read } : { kind: "openingRead", read });
       });
       session.reading = Promise.all([session.reading, reading]);

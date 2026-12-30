@@ -1,6 +1,6 @@
 import type { ResumeNowResult, Waiting } from "../../shared/rpc";
 import { isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../../shared/settings";
-import { forGatewayCheck, type SubscriptionReader } from "../accounts/account-request";
+import { forGatewayCheck, type AccountRequest, type SubscriptionReader } from "../accounts/account-request";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, CLI_CHANGED, laterTime, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { continuePrompt } from "./continue-prompt";
 import type { GatewayTrust, ProviderTrust } from "../accounts/gateway-trust";
@@ -26,12 +26,14 @@ type UsageDecision =
 
 interface ReservationDelivery {
   attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "auto"): Promise<AutoResult>;
-  attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "manual"): Promise<ResumeNowResult>;
+  // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 require verification for manual attempts.
+  attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "manual", verification?: AccountRequest["paseo"]): Promise<ResumeNowResult>;
 }
 
 function routeCancellation(job: ResumeJob, check: SubscriptionCheck, trust: ProviderTrust): Cancellation | null {
   if (check.cliChanged) return CLI_CHANGED;
   if (check.auth === "api" || trust.removedAtRead(job)) return API_ROUTE;
+  if (check.selectionChanged) return ACCOUNT_CHANGED;
   const route = check.gateway ?? check.identity;
   return job.identity && route && job.identity !== route ? ACCOUNT_CHANGED : null;
 }
@@ -106,12 +108,13 @@ export function createReservationDelivery(deps: {
     check.identity && !unprovenGateway(job, check) && session.holds() ? { identity: check.identity, launch: session.launch } : {};
 
   function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "auto"): Promise<AutoResult>;
-  function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "manual"): Promise<ResumeNowResult>;
-  async function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: Mode): Promise<AutoResult> {
-    return deliver(job, paseo, at, mode, "first");
+  // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 require verification for manual attempts.
+  function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "manual", verification?: AccountRequest["paseo"]): Promise<ResumeNowResult>;
+  async function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: Mode, verification: AccountRequest["paseo"] = paseo): Promise<AutoResult> {
+    return deliver(job, paseo, at, mode, "first", verification);
   }
 
-  async function deliver(job: ResumeJob, paseo: Paseo, at: Date, mode: Mode, pass: "first" | "reopened"): Promise<AutoResult> {
+  async function deliver(job: ResumeJob, paseo: Paseo, at: Date, mode: Mode, pass: "first" | "reopened", verification: AccountRequest["paseo"]): Promise<AutoResult> {
     const manual = mode === "manual";
     const trigger = manual ? "manual" : undefined;
     const stale = (): AutoResult => ({ result: "changed" });
@@ -177,9 +180,8 @@ export function createReservationDelivery(deps: {
     const earlySessionValid = () => observation.beforeEarlyResult(job.provider, () => paseo.agent(job.agentId));
     const session = await observation.settledRoute(job.provider, job, source);
     if (!observation.current()) return stale();
-    const check = await readSubscription({
-      paseo, agent, source, at, ...forGatewayCheck(first, session, { for: "delivery", identity: job.identity }),
-    });
+    const purpose = { for: "delivery" as const, identity: job.identity, stopSelection: job.stopSelection };
+    const check = await readSubscription({ paseo: verification, agent, source, at, ...forGatewayCheck(first, session, purpose) });
     if (!observation.current()) return stale();
     const withdraw = async (title: string | null): Promise<AutoResult> => {
       if (!job.gatewayUrl || !(await readSettingsOrUnreadable())) return stale();
@@ -191,6 +193,12 @@ export function createReservationDelivery(deps: {
     const cancelChecked = async (outcome: Cancellation, trustHolds: AtWrite): Promise<AutoResult> => {
       const answer = await cancel(outcome, () => observation.current() && trustHolds());
       return answer.result === "changed" ? withdraw(outcome.title ?? null) : answer;
+    };
+    const postponeChecked = async (
+      hold: Parameters<StoredReservations["postpone"]>[1], holds: AtWrite, title: string | null,
+    ): Promise<AutoResult> => {
+      const result = await rows.postpone(job, hold, holds);
+      return result === "stale" ? withdraw(title) : { result: "postponed" };
     };
     // What the usage check found about a gateway counts only while the trust read before the check is unchanged;
     // otherwise a reservation could be canceled, postponed or sent on outdated trust. A changed CLI does not depend on
@@ -209,11 +217,9 @@ export function createReservationDelivery(deps: {
       return usage.answer;
     }
     if (usage.kind === "postpone") {
-      const held = await rows.postpone(job, {
+      return postponeChecked({
         renewsAt: usage.renewsAt, waiting: usage.waiting, at, usedUp: usage.usedUp, ...verifiedFacts(job, check, session),
-      }, holdable);
-      if (held === "stale") return withdraw(title);
-      return { result: "postponed" };
+      }, holdable, title);
     }
     // `paseo.tail` must be read before the second `paseo.agent`, so that a provider switched meanwhile is still seen,
     // and only after usage lets the continue go: reading the timeline of a closed agent can open its session, always on
@@ -223,7 +229,7 @@ export function createReservationDelivery(deps: {
     }
     // The checks above describe the session before that opening, so all of them must run again. Only once: an agent
     // whose session keeps changing must not hold this attempt.
-    if (pass === "first" && agent.status === "closed" && !observation.current()) return deliver(job, paseo, at, mode, "reopened");
+    if (pass === "first" && agent.status === "closed" && !observation.current()) return deliver(job, paseo, at, mode, "reopened", verification);
     // The agent and the switches must be read again: the usage check took seconds, and Paseo's send unarchives an
     // agent, clears its permission requests and can replace a running turn. The agent comes first and the Labs switch
     // last, so that a switch turned off during the reads before it is still seen.
@@ -235,10 +241,12 @@ export function createReservationDelivery(deps: {
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
-    // A gateway's trust and route can change without any session event, so both must be checked again with the settings
-    // just read. The continue could otherwise go through a gateway that is no longer trusted.
-    if (onGateway(check)) {
-      const latest = await readSubscription({ paseo, agent: rechecked, source, at, session, mode: "identity", trustedGateways: latestRead.settings.trustedGateways });
+    // A gateway's trust and an added account's selection may change without a session event.
+    if (onGateway(check) || check.recheckSelection !== undefined) {
+      const finalPurpose = check.recheckSelection === undefined ? purpose
+        : { ...purpose, checkedSelection: check.recheckSelection };
+      const latest = await readSubscription({ paseo: verification, agent: rechecked, source, at, mode: "identity",
+        ...forGatewayCheck(latestRead, session, finalPurpose) });
       if (!observation.current()) return stale();
       // The settings must be read once more after this second `readSubscription`, which takes seconds: the provider may
       // have been turned off or the trust changed meanwhile.
@@ -253,7 +261,15 @@ export function createReservationDelivery(deps: {
         if (!confirmed.unchanged()) return withdraw(latestTitle);
         return cancelChecked({ ...outcome, title: latestTitle }, confirmed.unchanged);
       }
-      if (latest.identity !== job.identity) return manual ? { result: "unverified", waiting: "auth" } : { result: "postponed" };
+      if (!latest.identity || latest.identity !== (job.identity ?? check.identity)) {
+        if (!(await earlySessionValid())) return stale();
+        const holds = () => observation.current() && session.holds() &&
+          latestRead.unchanged() && confirmed.unchanged();
+        if (!holds()) return withdraw(latestTitle);
+        if (manual) return { result: "unverified", waiting: "auth" };
+        // Do not save the first reading's identity or launch: they were not confirmed by the last check.
+        return postponeChecked({ at, renewsAt: null, waiting: "auth", usedUp: false }, holds, latestTitle);
+      }
     }
     const sameSession = observation.against(latestAgent);
     const authorized = () => sameSession() && session.holds() && latestRead.checkIsCurrent(check);

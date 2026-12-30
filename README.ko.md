@@ -28,7 +28,7 @@ Codex, Claude, Antigravity, OpenCode가 사용 한도로 멈추면 이 [Paseo](h
 | 제공자 | 재개 메시지를 보내기 전에 |
 | --- | --- |
 | Codex | ChatGPT 구독 사용량이 남았는지 확인합니다. 워크스페이스 액세스 토큰을 쓸 때도 마찬가지입니다. |
-| Claude | claude.ai 구독 사용량이 남았는지 확인합니다. [설정 토큰의 프로필 조회 권한 제한](docs/accounts.md#claude)이 확인된 경우에만 한도 안내를 따릅니다. 그 밖의 확인 실패 시에는 재개를 보류합니다. |
+| Claude | claude.ai 구독 사용량이 남았는지 확인합니다. [설정 토큰의 프로필 조회 권한 제한](docs/accounts.md#claude)이 확인되었거나 [Paseo에 저장한 OAuth 토큰](docs/accounts.md#accounts-added-in-paseo)이라 플러그인이 읽을 수 없는 경우에만 한도 안내를 따릅니다. 그 밖의 확인 실패 시에는 재개를 보류합니다. |
 | Antigravity | 사용량을 따로 조회하지 않고 한도 안내를 따릅니다. |
 | OpenCode | Go는 사용량을 확인합니다. 무료 모델은 OpenCode가 기록한 무료 사용 한도와 초기화 시각 정보를 따릅니다. |
 

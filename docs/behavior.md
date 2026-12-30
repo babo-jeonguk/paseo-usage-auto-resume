@@ -32,7 +32,7 @@ When any provider row in that tail has a nonblank turn ID, only rows matching th
 
 ## Scheduling a limit
 
-Exclude [ineligible agents](#provider-and-agent-eligibility) and [API billing](accounts.md#route-selection). Bind the account and model when available. A failed identity check alone cannot shorten a stated wait.
+Exclude [ineligible agents](#provider-and-agent-eligibility) and [API billing](accounts.md#route-selection). Bind the account and model only when the [account evidence](accounts.md#accounts-added-in-paseo) supports this stop. A failed identity check alone cannot shorten a stated wait.
 
 | Evidence at the stop | Schedule |
 | --- | --- |
@@ -120,8 +120,10 @@ Apply these checks in order. Stop at the first blocking outcome. A wait keeps th
 ### Final checks and delivery
 
 1. Check for a [recorded prompt](#new-messages) after the stop. Cancel if found. If the timeline is unavailable, use the agent's message time. This lookup waits until usage permits delivery because reading a closed timeline can reopen the session even if a later check cancels: always on Paseo 0.18.x, and on later versions when Paseo has no saved history for the agent, as after an upgrade. If a closed agent’s session changes during the lookup, run all delivery checks again, once, before continuing.
-2. Read the live agent again, then provider settings. Reapply the provider switch and the checks from subagent through reservation switch. Recheck Labs for overloads and [trust and route](accounts.md#delivery) for gateways.
+2. Read the live agent again, then provider settings. Reapply the provider switch and the checks from subagent through reservation switch. Recheck Labs for overloads and [trust and route](accounts.md#delivery) for gateways. For an added account, compare the selection from the successful usage check and the required identity again before the claim, even on a direct route or a row without a stored selection.
 3. [Claim the reservation](#session-changes-and-claims) before sending. A continue reopens a closed session. Record a failed reopen as a failed send. If another turn starts in the gap, steer into it where supported.
+
+If the final identity check cannot confirm the account and has not established a cancellation, an automatic attempt schedules the next authentication check in 15 minutes and clears the user-chosen time flag, using the normal guarded postponement. **Resume now** reports that authentication is unverified and keeps the reservation and time unchanged. A stale session or trust read cannot rewrite a replacement reservation. A confirmed different account or removed trust follows the cancellation rules.
 
 ### Resume now
 
@@ -136,7 +138,7 @@ Apply the same cancellation rules and send the same prompt. Only these decisions
 
 ### Session changes and claims
 
-A known selected model is saved even when authentication is unavailable. A different model, a change from a previously verified Codex/Claude account identity, or a different OpenCode Go credential or key cancels the reservation, including after a restart. If usage is available but a previously verified account cannot be confirmed, the reservation waits for verification. If account identity could not initially be verified, it is bound on the first successful check, except to a trusted gateway, which only the stop itself can bind. A reservation saved on Paseo 0.16 can hold an Antigravity model with a thinking suffix (`gemini-4-carbon-high`). It is the same model when the runtime reports both the model and that thinking option (`gemini-4-carbon` with `high`), for the suffixes `xhigh`, `high`, `medium`, `low` and `minimal` that Paseo converts. Another thinking value or model still cancels.
+A known selected model is saved even when authentication is unavailable. A different model, a change from a previously verified Codex/Claude account identity, or a different OpenCode Go credential or key cancels the reservation, including after a restart. If usage is available but a previously verified account cannot be confirmed, the reservation waits for verification. A later successful check can supply a missing native identity. For an added direct CLI login whose opening was missed, the current account may be checked under the [account evidence rules](accounts.md#accounts-added-in-paseo). Neither an unbound trusted gateway nor an unbound Paseo-entered token slot can be adopted by a later check. A reservation saved on Paseo 0.16 can hold an Antigravity model with a thinking suffix (`gemini-4-carbon-high`). It is the same model when the runtime reports both the model and that thinking option (`gemini-4-carbon` with `high`), for the suffixes `xhigh`, `high`, `medium`, `low` and `minimal` that Paseo converts. Another thinking value or model still cancels.
 
 A refresh invalidates a check in progress. If a stop's CLI reading comes back after that refresh, it can still reveal a conflict in the same session. The old check cannot use that result to schedule or send a continue. A create, resume, import or forget ends the comparison, so a late result from before it cannot block the new session.
 
@@ -221,7 +223,7 @@ On Paseo 0.23 and later, what an account can do with reservations follows its Pa
 
 - **Reach.** Confirm the exact conversation with the account’s own access, including its limits to projects, workspaces and folders. Leave out what it cannot read from lists, counts and change events. An account that manages the host keeps the reservations and results of agents that are gone or cannot be read just now, but not of those Paseo refuses it.
 - **Changes.** Confirm write access again when a change waited longer than a second for saved reservations. Refuse a conversation out of reach the same way as one that does not exist. Turning all on or off skips the ones the account may not change.
-- **Resume now.** Read the conversation and send with the requesting account’s access. A refusal never ends the reservation and is not recorded as a failed resume. Provider configuration is read with the plugin’s own access, as for automatic resumes.
+- **Resume now.** Read the conversation and send with the requesting account’s access. A refusal never ends the reservation and is not recorded as a failed resume. For subscription checks, the plugin reads provider configuration and verifies stored credentials with its own access, as for automatic resumes. Resume now does not return that information.
 - **Extra instructions.** The plugin sends them at the scheduled time, so the conversation does not show who wrote them.
 - **Change events.** Confirm access before each event. Skip the event of a conversation out of reach, so the account does not learn of the change. When access cannot be checked, end the subscription and let the app open it again. Paseo ends it when the account may no longer read conversations.
 - **Screens.** Read-only accounts see reservations without controls. When access is refused, the list, conversation controls and settings say so in place of what they showed, and the composer pills disappear. Open screens notice a change of access within two minutes.
@@ -305,7 +307,9 @@ For interactive parent sessions, [launch evidence](#stored-records) survives wit
 
 For a session opened before the plugin loaded, account checks use the daemon environment plus provider configuration. Environment values added by other plugins at session open are not available. For Codex and Claude, unrecognized quota shapes and custom launchers with multiple command arguments wait for verification. OpenCode waits when its agent session is not in its database or the database is unreadable. Antigravity instead preserves its notice/retry behavior. Known one-command launchers can use native account/status protocols.
 
-Because the plugin reads session opens, Paseo reopens the session of each open agent before its next prompt whenever the plugin starts, stops or reloads, including on install and update. A continue whose reopen fails is recorded as could not be sent.
+When the plugin starts, stops or reloads, including on install and update, Paseo keeps the sessions of open agents running, because this plugin changes nothing in how they launch. Before an agent's next prompt, Paseo tells the reloaded plugin about the session as a refresh, not as a new opening. A session that Paseo has closed, for example at a daemon restart, reopens for its next prompt with the provider settings of that moment. A continue whose reopen fails is recorded as could not be sent.
+
+The current direct CLI login can verify a stop the plugin recovered without an opening. If the session is still running and the account's login folder was changed since it opened, that login is not the one the session uses. A known opening that disagrees with the selection, or a failed opening read, is handled by the [account evidence rules](accounts.md#accounts-added-in-paseo), not by this recovery exception.
 
 ## Data access and storage
 
@@ -318,7 +322,7 @@ The plugin reads agent state, recent timeline notices and the times of recently 
 | Trusted gateway | Only [codex-lb](accounts.md#route-and-usage) can receive a usage request with its configured key. |
 | OpenCode Go | Go usage at `opencode.ai` with the selected key. |
 
-The plugin does not refresh or rewrite login stores, purchase credits or enable overages. Status/usage checks create no model turns. Tokens, the gateway key and OpenCode's Console or Go keys are not saved in jobs, logged or included in the continue prompt. A job keeps only one-way fingerprints of an automation token and of session gateway routes.
+The plugin does not refresh or rewrite login stores, purchase credits or enable overages. Status/usage checks create no model turns. Tokens, the gateway key and OpenCode's Console or Go keys are not saved in jobs, logged or included in the continue prompt. For account verification, jobs may store one-way fingerprints of an automation token, a gateway route, and the public selection of an added account. A presence flag or fingerprint is not a credential.
 
 Codex loading a legacy agent-identity token registers an agent task with OpenAI, as the agent's own runs do. Each check uses one app-server session for all its requests. The log records that a reservation's extra instructions changed (`note updated` or `note removed`), never their text, and never contains the continue prompt.
 

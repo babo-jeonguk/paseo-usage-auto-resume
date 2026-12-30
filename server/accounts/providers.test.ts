@@ -167,3 +167,94 @@ test("gateway discovery skips a stale provider selection, a command with argumen
   }
   assert.deepEqual(launched, []);
 });
+
+test("settings name the selected CLI login, not the login stored beside a secret or a refused launch", async t => {
+  const h = await homes(t);
+  for (const cli of ["claude", "codex"] as const) {
+    const field = cli === "claude" ? "configDir" : "codexHome";
+    const dir = cli === "claude" ? await h.claude("c", { oauthAccount: { emailAddress: "work@example.invalid" } })
+      : await h.codex("x", { id_token: jwt({ email: "work@example.invalid" }) });
+    const login = { [field]: { mode: "custom", path: dir }, credentialSource: "cli_login" };
+    for (const [settings, expected] of [
+      [login, "work@example.invalid"], [{ ...login, credentialSource: "api_key" }, null],
+      [{ ...login, baseUrl: "https://a.example/v1" }, null], [{ ...login, credentialSource: "oauth_token" }, null],
+      [{ [field]: { mode: "broken" } }, null],
+    ] as const) {
+      const [entry] = await discover([{ provider: "work", label: "Work" }], { work: { extends: cli, instanceSettings: settings } });
+      assert.equal(entry?.account, expected);
+      assert.equal(entry?.label, "Work");
+    }
+    for (const source of ["api_key", "cli_login"]) {
+      const paseo = scriptedPaseo({
+        configuration: [{ config: { providers: { work: { extends: cli, instanceSettings: { ...login, credentialSource: source, baseUrl: " https://a.example/v1 " } } } } }],
+        providers: [{ entries: [{ provider: "work" }] }],
+      });
+      let probes = 0;
+      assert.deepEqual(await discoverGateway(paseo, { id: "work", cli }, async () => { probes++; return {}; }),
+        { url: cli === "claude" ? "https://a.example/v1" : null });
+      assert.equal(probes, 0);
+    }
+  }
+});
+
+test("an added Claude label describes the effective login, including settings in the selected folder", async t => {
+  const files = await homes(t), label = "dormant@example.invalid";
+  const dir = await files.claude("work", { oauthAccount: { emailAddress: label } });
+  const url = "https://gateway.example/v1";
+  const account = { configDir: { mode: "custom", path: dir } };
+  const host = (added = true) => scriptedPaseo({
+    providers: [{ entries: [{ provider: "work" }] }],
+    configuration: [{ config: { providers: { work: { extends: "claude", env: { CLAUDE_CONFIG_DIR: dir },
+      ...(added ? { instanceSettings: account } : {}) } } } }],
+  });
+  const show = async (added = true) => (await discoverProviders(host(added)))[0]!.account;
+  const suggest = (added = true) => discoverGateway(host(added), { id: "work", cli: "claude" });
+  const settings = (env: Record<string, string>) =>
+    writeFile(join(dir, "settings.json"), JSON.stringify({ env }));
+  await settings({});
+  assert.equal(await show(), label);
+  for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]) {
+    await settings({ [name]: "test-only" });
+    assert.equal(await show(), null, name);
+    assert.equal(await show(false), label, "ordinary folder label is unchanged");
+  }
+  for (const [i, name] of ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"].entries()) {
+    await settings({ [name]: "true" });
+    assert.equal(await show(), null, name);
+    await settings({ [name]: "false" });
+    assert.equal(await show(), label, name);
+    await settings({ [name]: "ON", ANTHROPIC_BASE_URL: url });
+    assert.deepEqual(await suggest(), { url: null }, name);
+    assert.deepEqual(await suggest(false), { url: i < 3 ? null : url }, name);
+    await settings({ [name]: "0", ANTHROPIC_BASE_URL: url });
+    assert.deepEqual(await suggest(), { url }, name);
+  }
+});
+
+test("an added account shows its folder email only for an executable-only command", async t => {
+  const h = await homes(t);
+  for (const cli of ["claude", "codex"] as const) {
+    const email = cli + "@example.invalid";
+    const dir = cli === "claude"
+      ? await h.claude(cli, { oauthAccount: { emailAddress: email } })
+      : await h.codex(cli, { id_token: jwt({ email }) });
+    const key = cli === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
+    const field = cli === "claude" ? "configDir" : "codexHome";
+    const settings = { [field]: { mode: "custom", path: dir }, credentialSource: "cli_login" };
+    const args = cli === "claude" ? [cli, "--settings", "other.json"] : [cli, "--profile", "other"];
+    for (const [command, addedEmail] of [
+      [[cli], email], [args, null], [undefined, email], [[], null],
+      [[cli, "--version"], null], [["my-" + cli], email],
+    ] as const) {
+      const rows = await discover([{ provider: "added" }, { provider: "ordinary" }], {
+        base: { extends: cli, env: { [key]: dir }, command },
+        added: { extends: "base", instanceSettings: settings },
+        ordinary: { extends: "base" },
+      });
+      assert.deepEqual(rows.map(({ id, label, account }) => [id, label, account]), [
+        ["added", "added", addedEmail], ["ordinary", "ordinary", email],
+      ], cli + ": " + JSON.stringify(command));
+    }
+  }
+});

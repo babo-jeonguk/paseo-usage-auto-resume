@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { accountInstances } from '../../e2e/support/account-instances.mjs';
 import { limitWith } from '../../e2e/support/providers.mjs';
 import { compareStableVersions } from './paseo-versions.mjs';
 
@@ -12,11 +13,12 @@ const checks = {
     assert.deepEqual(await s.rpc('auto-resume.list'), { jobs: [] });
     await s.discovered([provider], `${provider} discovered`, 90000);
     assert.deepEqual((await s.pluginErrors()).bad, []);
-    await s.patchInstalled();
     return 'the unchanged checkout runs, answers its RPCs and finds the provider';
   },
+  'account-instances': ({ session, seats, root }) => accountInstances(session, seats, root),
   // Two reservations, so that each later check can show that the other one was left alone.
   async 'limit-reserved'({ session: s, scenario, provider, state }) {
+    await s.patchInstalled();
     const limited = async (title) => {
       const agent = await s.mkAgent(title, provider);
       const { job, evidence } = provider === 'opencode' ? await scenario.limitWithoutReset(agent) : await scenario.limitReserved(provider, agent);
@@ -64,11 +66,17 @@ const SUITES = {
 };
 export const suiteNames = Object.keys(SUITES);
 
-export function suiteChecks({ suite, provider, paseo }) {
+export const runsAccountInstances = ({ suite, provider, paseo }) =>
+  suite !== 'upgrade' && provider === 'codex' && typeof paseo === 'string' && compareStableVersions(paseo, '0.23.0') >= 0;
+
+export function suiteChecks(lane) {
+  const { suite, provider, paseo } = lane;
   const claude = provider === 'claude';
   // Paseo 0.23 is the first with accounts, and what they may do does not depend on the provider.
   const shared = claude && suite !== 'upgrade' && compareStableVersions(paseo, '0.23.0') >= 0;
-  return [...SUITES[suite], ...(claude && suite === 'full' ? ['background'] : []), ...(shared ? ['shared-access'] : []), 'log-clean'].map((id) => ({ id, run: checks[id] }));
+  const steps = [...SUITES[suite]];
+  if (runsAccountInstances(lane)) steps.splice(steps.indexOf('installed') + 1, 0, 'account-instances');
+  return [...steps, ...(claude && suite === 'full' ? ['background'] : []), ...(shared ? ['shared-access'] : []), 'log-clean'].map((id) => ({ id, run: checks[id] }));
 }
 // `released` is judged after the run gave up its processes and ports.
 export const expectedChecks = (lane) => [...suiteChecks(lane).map(({ id }) => id), 'released'];

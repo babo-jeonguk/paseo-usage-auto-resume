@@ -18,11 +18,11 @@ import type { ResumeJob } from "./reservations/reservation-row";
 import type { JobStore } from "./reservations/store";
 import { createSubscriptionReader } from "./accounts/subscription";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
-import { cliFor } from "./accounts/provider-config";
+import { cliFor, hasAccountSettings } from "./accounts/provider-config";
 import { createGatewayTrust } from "./accounts/gateway-trust";
 import type { CodexConfigReader } from "./accounts/codex-route";
 import { readOpenedRoute } from "./accounts/opened-route";
-import { routeUrl, UNREAD_ROUTE } from "./session/session-launch";
+import { PLAIN_SELECTION, routeUrl, UNCLASSIFIED_SELECTION, UNREAD_ROUTE, UNREAD_SELECTION } from "./session/session-launch";
 import { onGateway, unknownCheck } from "./accounts/quota";
 import { isConnectionClosed, throwIfConnectionClosed } from "./paseo/connection";
 import { isSubagent } from "./paseo/subagent";
@@ -114,7 +114,7 @@ export function createResumer(options: {
    */
   function rememberSession(
     request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; cwd?: string; labels?: PluginSessionOpenRequest["labels"] | null },
-    paseo?: Pick<Paseo, "configuration">,
+    paseo?: Pick<Paseo, "configuration"> & Partial<Pick<Paseo, "providers">>,
   ): Promise<void> {
     const readConfig = async () => {
       const { cwd } = request;
@@ -124,12 +124,19 @@ export function createResumer(options: {
       if (request.reason === "refresh" && sessions.awaitsSaved(request.agentId)) await recall();
       if (!paseo || cwd === undefined) return undefined;
       const { config } = await paseo.configuration();
-      return { config, cli: cliFor(config, request.provider) ?? undefined, request: { ...request, cwd } };
+      return { config, cli: cliFor(config, request.provider) ?? undefined, request: { ...request, cwd }, paseo };
     };
     const reading = readConfig();
     // A route that cannot be read must be saved as `UNREAD_ROUTE`, not left out: without a route the check of a Codex
     // session finds no contradiction to any trusted gateway.
-    return sessions.opened(request, readOpenedRoute(reading, readSettings, options.readCodexConfig).catch(() => UNREAD_ROUTE), reading.then((read) => read?.cli, () => undefined));
+    return sessions.opened(request, readOpenedRoute(reading, readSettings, options.readCodexConfig).catch(async () => {
+      const found = await reading.catch(() => undefined);
+      return {
+        cli: found?.cli, route: UNREAD_ROUTE,
+        selection: !found?.cli ? UNCLASSIFIED_SELECTION
+          : hasAccountSettings(found.config, request.provider, found.cli) ? UNREAD_SELECTION : PLAIN_SELECTION,
+      };
+    }));
   }
 
   async function resumableSource(paseo: Paseo, provider: string, settings: ProviderSettings): Promise<UsageSource | null | undefined> {
@@ -247,6 +254,8 @@ export function createResumer(options: {
       id: randomUUID(),
       agentId: agent.id, provider: seen.provider, plan, at: overload ? observedAt : at, baseline: admitted.baseline,
       stoppedAt: observedAt.toISOString(), cli: source, identity: bound ? check.identity : undefined, gateway: onGateway(check),
+      noticeSlot: check.noticeSlot,
+      stopSelection: check.stopSelection,
       gatewayUrl, model: subscriptionModel(agent), launch, background,
     };
     const written = await rows.plan(
@@ -325,7 +334,7 @@ export function createResumer(options: {
     const state = pinned(job, pin);
     if (!job || state !== "pending") return { result: state === "pending" ? "changed" : state };
     log(`resume now requested for ${agentId}`);
-    return delivery.attempt(job, paseo, now(), "manual");
+    return delivery.attempt(job, paseo, now(), "manual", paseo.providerVerification);
   }
 
   async function tick(): Promise<void> {

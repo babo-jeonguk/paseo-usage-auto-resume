@@ -1,13 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { paseoHome } from "../paseo/paseo-home";
 import { decodeRow, reservationOf, type ResumeJob, type SettledStop, type StoredJob, type StoredRow } from "./reservation-row";
 import { createConflictStore } from "./route-conflict-file";
 import { createRowFile } from "./row-file";
 
 export function defaultStorePath(): string {
-  const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
-  return join(home, "plugin-data", "usage-auto-resume", "jobs.json");
+  return join(paseoHome(process.env), "plugin-data", "usage-auto-resume", "jobs.json");
 }
 
 /** Only `row` shows settled stops. To every other reader their agents have no reservation. */

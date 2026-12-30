@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { NOTE_MAX_CHARS } from "../../shared/prompt";
 import { USAGE_SOURCES } from "../../shared/settings";
-import { StoredLaunchSchema } from "../session/session-launch";
+import { StoredLaunchSchema, StopSelectionSchema } from "../session/session-launch";
 
 const JobSchema = z.object({
   kind: z.literal("overload").optional().catch(undefined),
@@ -22,6 +22,7 @@ const JobSchema = z.object({
   waiting: z.enum(["auth", "usage"]).optional().catch((context) => context.value === "credits" ? "usage" : undefined),
   cli: z.enum(USAGE_SOURCES).optional().catch(undefined),
   identity: z.string().optional(),
+  stopSelection: StopSelectionSchema,
   gatewayUrl: z.string().optional().catch(undefined),
   model: z.string().optional(),
   launch: StoredLaunchSchema.optional(),

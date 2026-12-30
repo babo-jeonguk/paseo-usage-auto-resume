@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { normalizeGatewayUrl, USAGE_SOURCES, type UsageSource } from "../../shared/settings";
+import { addedCloudSwitches, cloudSwitches, switchedOn } from "./claude-cloud";
 
 const AUTOMATION_TOKENS = ["CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"] as const;
 const AUTH_ENV = [
@@ -10,10 +11,54 @@ const AUTH_ENV = [
   "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
   "GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_GEMINI_BASE_URL", ...AUTOMATION_TOKENS,
 ] as const;
-// Claude's cloud switches are not secret, and their exact value matters: `0` turns one off.
+export const PLAIN_SELECTION = "ordinary";
+export const UNREAD_SELECTION = "unread-instance";
+export const UNSEEN_SELECTION = "unseen-instance";
+export const UNCLASSIFIED_SELECTION = "unclassified-opening";
+const selectionValue = z.union([
+  z.literal(PLAIN_SELECTION), z.literal(UNREAD_SELECTION), z.string().regex(/^[a-f0-9]{64}$/),
+]);
+export const SelectionSchema = z.union([selectionValue, z.literal(UNCLASSIFIED_SELECTION)])
+  .optional().catch(UNREAD_SELECTION);
+export const StopSelectionSchema = z.union([selectionValue, z.literal(UNSEEN_SELECTION)])
+  .optional().catch(UNREAD_SELECTION);
+type SelectionKind = "absent" | "ordinary" | "unread" | "unseen" | "unclassified" | "digest";
+
+function selectionKind(selection: string | undefined): SelectionKind {
+  switch (selection) {
+    case undefined: return "absent";
+    case PLAIN_SELECTION: return "ordinary";
+    case UNREAD_SELECTION: return "unread";
+    case UNSEEN_SELECTION: return "unseen";
+    case UNCLASSIFIED_SELECTION: return "unclassified";
+    default: return "digest";
+  }
+}
+
+export function isAddedSelection(selection: string | undefined): boolean {
+  const kind = selectionKind(selection);
+  return kind === "digest" || kind === "unread" || kind === "unseen";
+}
+
+export function isSelectionDigest(selection: string | undefined): selection is string {
+  return selectionKind(selection) === "digest";
+}
+
+/** A negative stop pin is not a binding a later stop may complete. */
+export function isUnavailableSelection(selection: string | undefined): boolean {
+  const kind = selectionKind(selection);
+  return kind === "unread" || kind === "unseen";
+}
+
+/** An unclassified actual opening is unreadable for a known added provider, not absent. */
+export function selectedAtOpening(selection: string | undefined): string | undefined {
+  return selectionKind(selection) === "unclassified" ? UNREAD_SELECTION : selection;
+}
+const addedSwitch = (key: string) => (addedCloudSwitches as readonly string[]).includes(key);
+// Claude's cloud switches are not secret. Their on/off state matters: `0` turns one off.
 const SAFE_ENV = [
   "HOME", "USERPROFILE", "USER", "PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-  "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+  ...cloudSwitches,
 ];
 export const PLACEHOLDER = "<present>";
 
@@ -25,6 +70,7 @@ export const StoredLaunchSchema = z.object({
   authEnv: z.record(z.string(), z.boolean()),
   fingerprints: z.record(z.string(), z.string()).optional(),
   route: z.string().optional().catch(undefined),
+  selection: SelectionSchema,
   cli: z.enum(USAGE_SOURCES).optional().catch(undefined),
 });
 export type LaunchContext = z.infer<typeof StoredLaunchSchema>;
@@ -47,7 +93,10 @@ export function captureLaunch(request: Pick<PluginSessionOpenRequest, "env">): L
     ...(url ? { ANTHROPIC_BASE_URL: routeFingerprint(url) } : {}),
   };
   return {
-    env: Object.fromEntries(SAFE_ENV.flatMap((key) => request.env[key] === undefined ? [] : [[key, request.env[key]!]])),
+    env: Object.fromEntries(SAFE_ENV.flatMap((key) => {
+      const value = request.env[key];
+      return value === undefined ? [] : [[key, addedSwitch(key) ? (switchedOn(value) ? "1" : "0") : value]];
+    })),
     authEnv: Object.fromEntries(AUTH_ENV.flatMap((key) => request.env[key] === undefined ? [] : [[key, !!request.env[key]]])),
     ...(Object.keys(fingerprints).length ? { fingerprints } : {}),
   };
@@ -66,9 +115,23 @@ export const gatewayRoute = (route: string | undefined): string | undefined =>
 
 export const routeUrl = (route: string | undefined): string | undefined => gatewayRoute(route)?.split(":")[0];
 
-export interface RouteReading { route: string | undefined; cli: UsageSource | undefined }
+export interface RouteReading { route: string | undefined; cli: UsageSource | undefined; selection?: string }
+
+export function compareSelections(left: string | undefined, right: string | undefined): "same" | "different" | "unknown" {
+  // A failed read of the provider kind must not add a new conflict on the ordinary path.
+  if (selectionKind(left) === "unclassified" || selectionKind(right) === "unclassified") {
+    const other = selectionKind(left) === "unclassified" ? right : left;
+    return isAddedSelection(other) ? "unknown" : "same";
+  }
+  if (isUnavailableSelection(left) || isUnavailableSelection(right)) return "unknown";
+  if (left === right) return "same";
+  if (selectionKind(left) === "absent" || selectionKind(right) === "absent")
+    return selectionKind(left ?? right) === "ordinary" ? "same" : "unknown";
+  return "different";
+}
 
 export function agrees(opening: LaunchContext, refresh: LaunchContext, read: RouteReading): boolean {
+  if (compareSelections(opening.selection, read.selection) !== "same") return false;
   const own = refresh.fingerprints?.ANTHROPIC_BASE_URL;
   if ((read.cli ?? "claude") === "claude" && own && own !== opening.fingerprints?.ANTHROPIC_BASE_URL) return false;
   const gateway = gatewayRoute(opening.route);
@@ -86,23 +149,27 @@ const withOwnUrls = <T>(into: Record<string, T>, from: Record<string, T>): Recor
 ]);
 
 export function withRoute(launch: LaunchContext, opening: LaunchContext): LaunchContext {
-  const { route: _route, cli: _cli, fingerprints, ...rest } = launch;
+  const { route: _route, cli: _cli, selection: _selection, fingerprints, ...rest } = launch;
   const kept = withOwnUrls(fingerprints ?? {}, opening.fingerprints ?? {});
   return {
     ...rest, authEnv: withOwnUrls(launch.authEnv, opening.authEnv),
     ...(Object.keys(kept).length ? { fingerprints: kept } : {}),
     ...(opening.route ? { route: opening.route } : {}), ...(opening.cli ? { cli: opening.cli } : {}),
+    ...(opening.selection ? { selection: opening.selection } : {}),
   };
 }
 
 const routeEvidence = (launch: LaunchContext | undefined) =>
-  [launch?.route, launch?.cli, ...OWN_URLS.flatMap((key) => [launch?.authEnv[key], launch?.fingerprints?.[key]])];
+  [launch?.route, launch?.cli, launch?.selection, ...OWN_URLS.flatMap((key) =>
+    [launch?.authEnv[key], launch?.fingerprints?.[key]])];
 
 export const sameRoute = (left: LaunchContext | undefined, right: LaunchContext): boolean =>
   isDeepStrictEqual(routeEvidence(left), routeEvidence(right));
 
 export function applyLaunch(base: NodeJS.ProcessEnv, launch: LaunchContext | undefined, tokens: LaunchTokens | undefined): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...base, ...launch?.env };
+  const own = Object.entries(launch?.env ?? {}).filter(([key]) =>
+    !addedSwitch(key) || isAddedSelection(launch?.selection));
+  const env: NodeJS.ProcessEnv = { ...base, ...Object.fromEntries(own) };
   for (const [key, present] of Object.entries(launch?.authEnv ?? {})) {
     env[key] = present ? PLACEHOLDER : "";
     const expected = present ? launch?.fingerprints?.[key] : undefined;

@@ -1,5 +1,5 @@
 import type { UsageSource } from "../../shared/settings";
-import { agrees, gatewayRoute, routed, type LaunchContext, type LaunchTokens, type RouteReading } from "./session-launch";
+import { agrees, gatewayRoute, isAddedSelection, routed, type LaunchContext, type LaunchTokens, type RouteReading } from "./session-launch";
 
 interface Launched {
   readonly provider: string;
@@ -69,8 +69,9 @@ function next(state: SessionState, event: SessionEvent): SessionState {
     case "openingRead": {
       const { opening } = state;
       if (!opening) return state;
-      const { route, cli } = event.read;
-      const launch = { ...(route ? routed(opening.launch, route) : opening.launch), ...(cli ? { cli } : {}) };
+      const { route, cli, selection } = event.read;
+      const launch = { ...(route ? routed(opening.launch, route) : opening.launch),
+        ...(cli ? { cli } : {}), ...(selection ? { selection } : {}) };
       return { ...state, pending: state.pending - 1, opening: { ...opening, launch, reading: false } };
     }
     case "refreshed": {
@@ -85,7 +86,8 @@ function next(state: SessionState, event: SessionEvent): SessionState {
       const settled = { ...state, pending: state.pending - 1 };
       const noted = read.cli ? observe(settled, provider, read.cli) : settled;
       // The opening on another provider keeps no record of this gateway, so a login configured later would pass for it.
-      const unrecorded = state.opening?.provider !== provider && gatewayRoute(read.route) !== undefined;
+      const unrecorded = state.opening?.provider !== provider &&
+        (gatewayRoute(read.route) !== undefined || isAddedSelection(read.selection));
       return { ...noted, waiting: [...noted.waiting, { launch, read }], conflict: noted.conflict || unrecorded };
     }
     case "stopped":
@@ -94,7 +96,7 @@ function next(state: SessionState, event: SessionEvent): SessionState {
       return observe(state, event.provider, event.cli);
     case "recalled": {
       const { provider, launch, cli } = event;
-      const proof = launch && (gatewayRoute(launch.route) || launch.cli) ? launch : undefined;
+      const proof = launch && (gatewayRoute(launch.route) || launch.cli || launch.selection) ? launch : undefined;
       if (state.started || !(proof || cli)) return state;
       const noted = cli && !launch?.cli ? observe(state, provider, cli) : state;
       return {

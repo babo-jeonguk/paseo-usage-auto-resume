@@ -8,11 +8,11 @@ import type { AssessedRoute, SessionRoute } from "../session/session-freshness";
 export type CheckMode = "identity" | "usage";
 type GatewayPurpose =
   | { for: "planning"; observed: boolean }
-  | { for: "delivery"; identity: string | undefined };
+  | { for: "delivery"; identity: string | undefined; stopSelection?: string; checkedSelection?: string };
 export type GatewayContext = GatewayPurpose & { holds: () => boolean };
 
 export interface AccountRequest {
-  paseo: Pick<Paseo, "configuration">;
+  paseo: Pick<Paseo, "configuration"> & Partial<Pick<Paseo, "providers">>;
   agent: PaseoAgent;
   source: UsageSource;
   at: Date;
