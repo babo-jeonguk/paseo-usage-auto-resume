@@ -48,7 +48,7 @@ node e2e/e2e.mjs --label linux-0.18.2 --cli /tmp/paseo-0.18.2/node_modules/@getp
 | `--from`, `--to` | Release installed first and rolled back to (default `v1.2.2`), and the ref under test (default `main`)                                                                           |
 | `--source`       | Plugin git source (default `git:babo-jeonguk/paseo-usage-auto-resume`); `file://<checkout>` installs an unpushed local branch with `--to <SHA>`, and must not be a shallow clone |
 | `--min 1`        | Skips items 9–11, 16, the newer sections (17–20) and the `--ui 1` phase                                                                                                          |
-| `--ui 1`         | Also runs `ui-steps.mjs` in the web app (items 4, 5, 6, 9, 12, 15, 21, 22 and 23). On Paseo 0.19 and later it answers **Allow** when the app asks whether to run the plugin      |
+| `--ui 1`         | Also runs `ui-steps.mjs` in the web app (items 4, 5, 6, 9, 12, 15, 21, 22, 23 and 24). On Paseo 0.19 and later it answers **Allow** when the app asks whether to run the plugin  |
 | `--only`         | Runs only the listed newer sections (`17`, `18`, `19`, `20`); items 1–16 always run                                                                                              |
 | `--agy`          | Path to the `agy` binary. The harness configures it as `[path, "acp", "--disable-telemetry"]`, which starts Antigravity as an ACP server                                         |
 | `--opencode`     | Path to the `opencode` binary, for `--suites opencode`                                                                                                                           |

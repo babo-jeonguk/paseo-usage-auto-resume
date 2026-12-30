@@ -99,7 +99,7 @@ Require readable provider settings, an enabled provider and an [eligible agent](
 
 A new provider's stop replaces the former provider's record and resets its counters. Record a superseded pending reservation as `provider_changed`. A limit that reveals API billing instead cancels pending or clears sent records for its own provider only. Keep session evidence for subsequent stops.
 
-Planning a pending reservation again keeps its switch and extra instructions, and the account and model it is bound to. A stop under another account cancels it. Its reset follows the new notice or usage lookup, and its time follows the new plan, except that a time the user chose stays while it is later. It counts no continue, since none was sent: a retry plan keeps the retry sequence where it was, or enters it at its first step, and any other plan leaves it.
+Planning a pending reservation again keeps its switch or its [wait for you](#automatic-manual-and-off), its extra instructions, and the account and model it is bound to. A stop under another account cancels it. Its reset follows the new notice or usage lookup, and its time follows the new plan, except that a time the user chose stays while it is later. It counts no continue, since none was sent: a retry plan keeps the retry sequence where it was, or enters it at its first step, and any other plan leaves it.
 
 ## Checks before sending
 
@@ -113,7 +113,7 @@ Apply these checks in order. Stop at the first blocking outcome. A wait keeps th
 | Background resumes off                     | Cancel as `background_off` if the stored background flag is true, even for a missing agent. Otherwise check the live agent's background status when available.                                                                                                  |
 | Agent and conversation                     | Cancel if missing, archived, on another provider or model, or if a [new message](#new-messages) is visible on the agent.                                                                                                                                        |
 | Agent state                                | Cancel on startup or pending permission or input. A closed session can reopen. An active turn waits indefinitely without a usage lookup, even with the reservation switched off.                                                                                |
-| Reservation switch                         | Skip if off.                                                                                                                                                                                                                                                    |
+| Reservation switch                         | Skip if off. Keep a reservation [waiting for you](#automatic-manual-and-off) and send nothing.                                                                                                                                                                  |
 | [Account and route](accounts.md)           | Cancel API billing or changed identity. Wait on required evidence that cannot be verified.                                                                                                                                                                      |
 | Usage and reset                            | Postpone for exhausted or unverified usage or a future stated reset. Use the next renewal or verification time and clear the user-chosen time flag. Confirmed exhaustion converts an overload to a limit and clears its stage. Uncertainty preserves the stage. |
 
@@ -132,7 +132,7 @@ Apply the same cancellation rules and send the same prompt. Only these decisions
 | Condition                                   | Manual action                                                                                            |
 | ------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | Future reset in the notice                  | Ignore the notice time. Still require current [provider checks](accounts.md).                            |
-| Reservation switched off                    | Allow delivery.                                                                                          |
+| Reservation switched off or waiting for you | Allow delivery.                                                                                          |
 | Active turn                                 | Report that the agent is working. Leave the reservation unchanged.                                       |
 | Usage exhausted or verification unavailable | Report the reason. Preserve time, switch, kind and stage, saving any newly verified identity or session. |
 
@@ -188,9 +188,27 @@ Older jobs with no `kind` remain limit reservations, as does a row whose `kind` 
 
 Screen readers can tell whether **Recent activity**, gateway controls with expandable content and the overload explanation are open, which day is checked in the time editor and whether the reservation switch is on. The **Save** buttons for extra instructions and the continue prompt expose when a save is in progress separately from whether they can be pressed.
 
+### Automatic, Manual and Off
+
+Each provider or profile has one of three choices in the plugin settings.
+
+| Choice                  | After a limit stop                                     |
+| ----------------------- | ------------------------------------------------------ |
+| **Automatic** (default) | The reservation starts on and continues at its time.   |
+| **Manual**              | The reservation starts in **Waiting for you**.         |
+| **Off**                 | No reservation is made, and pending ones are canceled. |
+
+A waiting reservation is never sent by itself. Before its time, turning it on, or saving another time, schedules it like any other. Once its time passes, only [Resume now](#resume-now) can send it. Turning it on and off again leaves it off, to be skipped at its time. It stays listed, under the day it was scheduled for, until Resume now, **Dismiss** or a cancellation. **Turn all off** leaves it waiting. From its time on, the [checks before sending](#checks-before-sending) that come before the reservation switch apply to it at every due check, so an archived or missing agent still cancels it. Account and usage checks wait for Resume now, and a Resume now that they hold leaves it waiting. **Dismiss** removes it without sending, and no [scan](#startup-scan) reserves that stop again.
+
+- **Automatic to Manual** moves the provider's pending limit reservations that are on to **Waiting for you**, once. Ones switched off stay off, and a later settings change or a restart leaves a resume you turned on since. A change made while the plugin was not running applies at its next start, and a reservation being planned follows the new choice.
+- **Manual to Automatic** applies to new reservations. Listed ones stay as they are.
+- **Overload retries** start on under Manual, and a change to Manual leaves them. One that becomes a limit reservation keeps its switch.
+
+Plugin versions without Manual read a waiting reservation as switched off: they skip it at its time and never send it. They also drop the list of Manual providers when they save the settings.
+
 ### Time and switches
 
-New reservations start enabled. Turning one off keeps it visible and reversible until the [delivery checks](#checks-before-sending) settle it. Once it is skipped, no [scan](#startup-scan) reserves that stop again.
+Turning a reservation off keeps it visible and reversible until the [delivery checks](#checks-before-sending) settle it. Once it is skipped, no [scan](#startup-scan) reserves that stop again.
 
 **+10m** adds ten minutes to the scheduled time. Disable delays outside the allowed range. Saving a different time enables the reservation. Moving a verification wait changes only when verification runs.
 
@@ -201,7 +219,7 @@ New reservations start enabled. Turning one off keeps it visible and reversible 
 | New value       | Check while editing and again on Save. Allow from one minute ahead or two minutes after reset, whichever is later, through seven days and one hour ahead. |
 | Invalid value   | Keep the editor open and explain why. **Too early** offers the first valid whole minute.                                                                  |
 
-The **Auto Resume** header counts the agents that will continue, or, when none will, the agents waiting for verification. Below it, **Next at** names the earliest continue and **Next check at** the earliest verification check among reservations that are on. When both exist, both times are shown, the earlier first (**Next check 19:58 · Next at 21:45**). When they fall in the same minute it reads **Next check and resume at**. Reservations that are off add a skipped count. A reservation being sent is counted like any other, by its switch and whether it waits for verification, until it leaves the list. All turned off shows **All turned off** with no time.
+The **Auto Resume** header counts the agents that will continue, or, when none will, the agents waiting for verification. When no reservation is on, it counts the ones waiting for you; otherwise their count follows the times. Below it, **Next at** names the earliest continue and **Next check at** the earliest verification check among reservations that are on. When both exist, both times are shown, the earlier first (**Next check 19:58 · Next at 21:45**). When they fall in the same minute it reads **Next check and resume at**. Reservations that are off add a skipped count. A reservation being sent is counted like any other, by its switch and whether it waits for verification, until it leaves the list. All turned off shows **All turned off** with no time. A reservation waiting for you past its time has no switch, time controls or delays, and the header switch leaves it alone.
 
 The header switch changes only the pending reservations shown on screen. New reservations and ones already being sent are left alone. When reservations are listed, wide layouts have a **Refresh** button. On native clients that support pull to refresh, the gesture works in either layout. If a list change fails, undoing its tentative update does not restore other reservations to earlier values or bring back a reservation that has disappeared.
 
@@ -209,7 +227,7 @@ Times use the viewing device's time zone. The time left until a due time, on the
 
 ### Conversation controls
 
-Conversations with a reservation have an **Auto Resume** composer pill. It shows the reservation time (a **Retry** time for an overload retry), **Resume off**, **Resuming…**, or a **Check** time for verification waits. Selecting it opens a popover on desktop or a sheet on mobile. When its contents are taller than the space, they scroll. In a browser at phone width on Paseo 0.20, dragging down on the sheet's contents does not close it. Its handle and a tap outside it do. The reservation time has an edit button for the time editor and **+10m**, **+30m** and **+1h** below it, followed by the same per-reservation switch, the reservation's **extra instructions** and **Resume now**. Delays start from the reservation time and use the [same editing range](#time-and-switches). The pill remains available while off and disappears after execution, skip or cancellation. Sending jobs cannot be edited.
+Conversations with a reservation have an **Auto Resume** composer pill. It shows the reservation time (a **Retry** time for an overload retry), **Resume off**, **Resuming…**, **Waiting for you**, or a **Check** time for verification waits. Selecting it opens a popover on desktop or a sheet on mobile. When its contents are taller than the space, they scroll. In a browser at phone width on Paseo 0.20, dragging down on the sheet's contents does not close it. Its handle and a tap outside it do. The reservation time has an edit button for the time editor and **+10m**, **+30m** and **+1h** below it, followed by the same per-reservation switch, the reservation's **extra instructions**, **Resume now** and, for a waiting reservation, **Dismiss**. Delays start from the reservation time and use the [same editing range](#time-and-switches). The pill remains available while off and disappears after execution, skip or cancellation. Sending jobs cannot be edited.
 
 ### Shared Paseo hosts
 
@@ -230,10 +248,10 @@ On Paseo 0.23 and later, what an account can do with reservations follows its Pa
 
 ### Editing a reservation
 
-| Action                                               | If the reservation moved since display                                                                                                                                   |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Change time, switch or confirm **Resume now**        | Refuse the stale action. Show tentative list changes only while the displayed reservation and time still match. Refresh after a bulk switch and report how many changed. |
-| Save **extra instructions** (up to 2,000 characters) | Accept while the same reservation is pending. Preserve its time and switch. Reject a stale save and keep the text until the editor closes.                               |
+| Action                                                 | If the reservation moved since display                                                                                                                                   |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Change time, switch, dismiss or confirm **Resume now** | Refuse the stale action. Show tentative list changes only while the displayed reservation and time still match. Refresh after a bulk switch and report how many changed. |
+| Save **extra instructions** (up to 2,000 characters)   | Accept while the same reservation is pending. Preserve its time and switch. Reject a stale save and keep the text until the editor closes.                               |
 
 Open instructions from the list row or conversation. Only one editor can open at a time. While editing instructions, other rows retain delays and switches. The conversation disables delays, time editing and **Resume now**. Escape cancels a time edit. It closes instructions only if the text is unchanged after trimming.
 
@@ -247,7 +265,7 @@ Opening a conversation from a reservation or **Recent activity** preserves the s
 
 The reservation list, conversation controls and plugin settings follow Paseo’s interface text size. The extra instructions and continue prompt editors follow the content size. Clients that supply no font sizes keep the original sizes.
 
-**Recent activity**, below the list, shows how reservations ended in the last 24 hours, up to 200 results: continued, could not be sent, skipped while off, canceled with its reason, gave up after the retry bound, or dropped by a restart. Only final results are recorded. Time changes, switches and postponements are not. It starts collapsed with a count by kind, refreshes with the list, and opens the conversation when the agent still exists. Changing the window width while the list is open does not collapse it or restart an edit on the same reservation. An archived agent's button is shown but turned off. An agent deleted since keeps the title recorded at the time. Results that Resume now caused are marked **Resume now**.
+**Recent activity**, below the list, shows how reservations ended in the last 24 hours, up to 200 results: continued, could not be sent, skipped while off, dismissed, canceled with its reason, gave up after the retry bound, or dropped by a restart. Only final results are recorded. Time changes, switches and postponements are not. It starts collapsed with a count by kind, refreshes with the list, and opens the conversation when the agent still exists. Changing the window width while the list is open does not collapse it or restart an edit on the same reservation. An archived agent's button is shown but turned off. An agent deleted since keeps the title recorded at the time. Results that Resume now caused are marked **Resume now**.
 
 Rows in **Auto Resume** and **Recent activity** name their provider by its current name in Paseo, read from Paseo's provider list without an account or usage check, so a renamed profile shows its new name on the next refresh. A provider Paseo no longer lists, or a server too old to send the name, shows the plugin's built-in name for Claude, Codex, Antigravity, OpenCode, Claude Main and Antigravity Main, and the provider ID otherwise. A long name is cut short on one line. Reservations and results are still stored and matched by provider ID.
 
@@ -260,7 +278,7 @@ Refresh on changes, after local scheduling actions and every two minutes to pick
 
 ### Provider and agent eligibility
 
-Provider discovery follows each provider's `extends` chain to built-in Claude, Codex, Antigravity or OpenCode. The `better-paseo-antigravity` plugin provider uses the Antigravity rules and has its own switch. A shared name prefix alone does not qualify a profile such as `better-paseo-antigravity-work` for automatic resume. Profiles sharing an account still have separate switches. All supported providers, including newly discovered ones, start on. Turning one off cancels all of its pending reservations, including individually disabled ones. A reservation being planned while a provider is turned off is canceled right after it is stored. Turning it back on does not restore them. Subsequent limit stops can create new reservations. A startup scan can also find a recent stop again.
+Provider discovery follows each provider's `extends` chain to built-in Claude, Codex, Antigravity or OpenCode. The `better-paseo-antigravity` plugin provider uses the Antigravity rules and has its own switch. A shared name prefix alone does not qualify a profile such as `better-paseo-antigravity-work` for automatic resume. Profiles sharing an account still have separate switches. All supported providers, including newly discovered ones, start on [Automatic](#automatic-manual-and-off). Turning one off cancels all of its pending reservations, including individually disabled ones. A reservation being planned while a provider is turned off is canceled right after it is stored. Turning it back on does not restore them. Subsequent limit stops can create new reservations. A startup scan can also find a recent stop again.
 
 **Background agents.** Either the agent or its workspace can be marked background at creation. If workspace lookup fails, log once and use the agent flag. **Resume background agents** defaults off.
 
@@ -283,7 +301,7 @@ Reservations survive daemon and plugin restarts. When Paseo gives the plugin its
 
 On older hosts, the plugin gets a shared connection from a lifecycle hook that supplies it to the resumer or from an app request or change subscription. Until then, checks and scans that need Paseo wait. Opening **Auto Resume** or connecting the app supplies the shared connection; the app need not stay open afterwards. On either kind of host the daemon must stay running and awake.
 
-A restart starts dropping the continues it finds still being sent at once, without waiting for a connection. The startup scan, and the one that turning on **Resume background agents** starts, wait for that, since a reservation being sent keeps a missed stop from being scheduled. If one cannot be dropped because the job file cannot be read or written, the error is logged and not tried again until the next restart: those scans pass over its agent while the continue is still stored, though a limit stop seen live replaces it. Other agents are scanned as usual. Before the startup scan, the plugin applies switches turned off while it was not running. A failure in either settings clean-up is logged and does not hold up the scan.
+A restart starts dropping the continues it finds still being sent at once, without waiting for a connection. The startup scan, and the one that turning on **Resume background agents** starts, wait for that, since a reservation being sent keeps a missed stop from being scheduled. If one cannot be dropped because the job file cannot be read or written, the error is logged and not tried again until the next restart: those scans pass over its agent while the continue is still stored, though a limit stop seen live replaces it. Other agents are scanned as usual. Before the startup scan, the plugin applies switches turned off and changes to Manual made while it was not running. A failure in either settings clean-up is logged and does not hold up the scan.
 
 ### Startup scan
 
@@ -291,7 +309,7 @@ The startup scan searches up to 200 idle, error or closed agents active in the p
 
 Codex, Antigravity and OpenCode recovery checks error notices. Claude and Antigravity also check notices in their latest 20 timeline items, judged like a turn that ended normally (Paseo can end an Antigravity limit turn that way, with the notice as the last answer), and an agent whose timeline cannot be read for its own reason is logged and skipped.
 
-A missed stop is scheduled unless the agent already has a reservation that is being sent, or pending for the stop's provider, or the stop is settled. A stop is settled when its reservation was skipped while turned off, or gave up at a [retry bound](#scheduling-a-limit) or after the last [overload retry](#retry-stages). A stop whose reservation ended in any other way can be scheduled again. After a sent continue of the same provider it counts as one more automatic continue, and a reservation of a provider the agent has left is replaced as for a turn's stop.
+A missed stop is scheduled unless the agent already has a reservation that is being sent, or pending for the stop's provider, or the stop is settled. A stop is settled when its reservation was skipped while turned off or dismissed, or gave up at a [retry bound](#scheduling-a-limit) or after the last [overload retry](#retry-stages). A stop whose reservation ended in any other way can be scheduled again. After a sent continue of the same provider it counts as one more automatic continue, and a reservation of a provider the agent has left is replaced as for a turn's stop.
 
 After a settled stop, a scan schedules the agent again on the same provider only if its last prompt is later than the check that skipped it or the stop that was given up. Renaming the agent, restoring it from the archive or changing the provider's CLI does not count, and neither does a prompt time that is missing or, after a Paseo crash, out of date, so a later stop can then be missed. A stop seen live, or on another provider, is scheduled as usual.
 
@@ -338,7 +356,7 @@ Continue prompts are sent through Paseo to the existing agent and its provider. 
 | Agent ID and provider of a [settled stop](#startup-scan), and the time up to which it covers prompts, until the agent's next reservation                                                                                                                                                                                                           | `$PASEO_HOME/plugin-data/usage-auto-resume/jobs.json`            |
 | Agent ID and provider for an unresolved route conflict until a fresh session opens or the agent is forgotten                                                                                                                                                                                                                                       | `$PASEO_HOME/plugin-data/usage-auto-resume/route-conflicts.json` |
 | Recent activity: result and reason, agent ID, provider and the conversation title when recorded, kept for 24 hours                                                                                                                                                                                                                                 | `$PASEO_HOME/plugin-data/usage-auto-resume/history.json`         |
-| Provider switches, the background-agents switch and each provider's trusted gateway base URLs                                                                                                                                                                                                                                                      | `$PASEO_HOME/plugin-settings/usage-auto-resume/providers.json`   |
+| Providers set to Off or Manual, the background-agents switch and each provider's trusted gateway base URLs                                                                                                                                                                                                                                         | `$PASEO_HOME/plugin-settings/usage-auto-resume/providers.json`   |
 | Continue prompt (`null` uses the default) and Labs overload switch (default false)                                                                                                                                                                                                                                                                 | `$PASEO_HOME/plugin-settings/usage-auto-resume/resume.json`      |
 
 ### Storage failures

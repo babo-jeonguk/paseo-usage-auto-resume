@@ -17,6 +17,8 @@ The plugin schedules a resume in the same conversation. **Auto Resume** groups u
 - **Step away.** You can close the app. Keep the computer running the Paseo daemon awake. Reservations survive daemon and plugin restarts.
 - **Come back early.** Send your own message to cancel the pending resume, or choose **Resume now** if the limit has already lifted.
 
+You can also have a provider's resumes [wait for your decision](#settings) instead of continuing by themselves.
+
 At the scheduled time, the plugin checks whether it can send the message. If the agent needs your approval or input, the resume is canceled. Archiving the agent also cancels it.
 
 ## Requirements
@@ -57,6 +59,7 @@ If you see **Waiting for account verification** or **Waiting for usage verificat
 | Action                     | In Auto Resume                                                                                                                                                                  |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Skip this resume           | Turn off its switch. You can turn it back on before it's due.                                                                                                                   |
+| Decide on a waiting resume | Turn it on before its time. Afterwards, use **Resume now** in the conversation, or select **Dismiss**.                                                                          |
 | Change several at once     | Use the header switch for all pending resumes shown.                                                                                                                            |
 | Resume later               | Select **+10m** or choose a time. Changing the time turns the resume on.                                                                                                        |
 | Add a one-time message     | Add **Extra instructions** to the reservation.                                                                                                                                  |
@@ -71,9 +74,16 @@ In the conversation, select **Auto Resume** beside the message box. If your limi
 
 Open **Settings → Plugins → Usage Auto Resume**.
 
-![Background agent and provider switches in Paseo settings](assets/settings.png)
+![Background agent and provider settings in Paseo](assets/settings.png)
 
-- Under **Automatic resume**, providers are on by default. Turning off a provider or profile cancels its pending resumes.
+- Under **Automatic resume**, choose what each provider or profile does after a usage limit. Changing to **Manual** also moves its pending resumes that are on to **Waiting for you**. Retries after a provider overload stay automatic.
+
+  | Choice                  | After a usage limit                                                                                                                                      |
+  | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | **Automatic** (default) | The resume continues at its scheduled time.                                                                                                              |
+  | **Manual**              | The resume is listed as **Waiting for you**. Turn it on before its time to resume then. After that time nothing is sent until you select **Resume now**. |
+  | **Off**                 | No resume is made, and pending ones are canceled.                                                                                                        |
+
 - **Resume background agents** is off by default. Enable it to include hidden background agents and agents in background workspaces. Turning it off cancels their pending resumes.
 - **Continue prompt** sets the message for usage limits. **Reset to default** restores the request to continue unfinished work, including unfinished subagents. The plugin sends only to the parent agent.
 
