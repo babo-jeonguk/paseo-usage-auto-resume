@@ -2,10 +2,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { discoverProviders } from "./providers";
 import { scriptedPaseo } from "../paseo/test-paseo";
-import { DEFAULT_PROVIDER_SETTINGS, isProviderOn, PROMPT_MAX_CHARS, providerSettings, ProviderSettingsSchema, ResumeSettingsSchema } from "../../shared/settings";
+import {
+  DEFAULT_PROVIDER_SETTINGS,
+  isProviderOn,
+  PROMPT_MAX_CHARS,
+  providerSettings,
+  ProviderSettingsSchema,
+  ResumeSettingsSchema,
+} from "../../shared/settings";
 
-
-const migrate = (values: unknown, fromVersion: number) => providerSettings.migrate!(values, fromVersion);
+const migrate = (values: unknown, fromVersion: number) =>
+  providerSettings.migrate!(values, fromVersion);
 
 test("every provider is on until it is turned off", () => {
   for (const id of ["claude", "claude-main", "codex", "codex-reserve", "antigravity"]) {
@@ -19,22 +26,42 @@ test("every provider is on until it is turned off", () => {
 test("Better Paseo Antigravity has its own switch and a matching prefix alone does not enable a profile", async () => {
   const plugin = "better-paseo-antigravity";
   const entries = ["antigravity", plugin, plugin + "-work"].map((provider) => ({ provider }));
-  const found = await discoverProviders(scriptedPaseo({ configuration: [{ config: { providers: {} } }], providers: [{ entries }] }));
-  assert.deepEqual(found.map(({ id, cli }) => [id, cli]), [["antigravity", "antigravity"], [plugin, "antigravity"]]);
+  const found = await discoverProviders(
+    scriptedPaseo({ configuration: [{ config: { providers: {} } }], providers: [{ entries }] }),
+  );
+  assert.deepEqual(
+    found.map(({ id, cli }) => [id, cli]),
+    [
+      ["antigravity", "antigravity"],
+      [plugin, "antigravity"],
+    ],
+  );
   for (const { id } of found) {
     assert.equal(isProviderOn(id, DEFAULT_PROVIDER_SETTINGS), true);
     const settings = ProviderSettingsSchema.parse({ disabledProviders: [id] });
-    assert.deepEqual(found.filter((p) => !isProviderOn(p.id, settings)).map((p) => p.id), [id]);
+    assert.deepEqual(
+      found.filter((p) => !isProviderOn(p.id, settings)).map((p) => p.id),
+      [id],
+    );
   }
 });
 
 test("background agents stay off by default, including in files saved before the switch", () => {
   assert.equal(DEFAULT_PROVIDER_SETTINGS.resumeBackground, false);
   assert.deepEqual(ProviderSettingsSchema.parse({ disabledProviders: ["codex"] }), {
-    disabledProviders: ["codex"], resumeBackground: false, trustedGateways: {},
+    disabledProviders: ["codex"],
+    resumeBackground: false,
+    trustedGateways: {},
   });
-  assert.equal(providerSettings.version, 2, "a stored version 2 file without the key needs no migration");
-  assert.equal(ProviderSettingsSchema.safeParse({ disabledProviders: [], resumeBackground: "yes" }).success, false);
+  assert.equal(
+    providerSettings.version,
+    2,
+    "a stored version 2 file without the key needs no migration",
+  );
+  assert.equal(
+    ProviderSettingsSchema.safeParse({ disabledProviders: [], resumeBackground: "yes" }).success,
+    false,
+  );
 });
 
 test("a damaged provider list cannot be stored", () => {
@@ -47,23 +74,43 @@ test("a host upgrading from one ID per CLI starts with every provider on", async
   const selections = [
     {},
     { claudeProvider: "claude-main", codexProvider: "codex" },
-    { claudeProvider: "claude-main", codexProvider: "codex-work", antigravityProvider: "antigravity-fast" },
+    {
+      claudeProvider: "claude-main",
+      codexProvider: "codex-work",
+      antigravityProvider: "antigravity-fast",
+    },
   ];
   for (const values of selections) {
-    assert.deepEqual(ProviderSettingsSchema.parse(await migrate(values, 1)), DEFAULT_PROVIDER_SETTINGS);
+    assert.deepEqual(
+      ProviderSettingsSchema.parse(await migrate(values, 1)),
+      DEFAULT_PROVIDER_SETTINGS,
+    );
   }
 });
 
 test("a damaged version 1 file or an unknown version stays unreadable", async () => {
-  for (const values of [null, "claude", { claudeProvider: "Claude" }, { claudeProvider: "codex" }, { codexProvider: 3 }]) {
+  for (const values of [
+    null,
+    "claude",
+    { claudeProvider: "Claude" },
+    { claudeProvider: "codex" },
+    { codexProvider: 3 },
+  ]) {
     await assert.rejects(async () => migrate(values, 1));
   }
   await assert.rejects(async () => migrate({}, 0));
 });
 
 test("a saved prompt is trimmed, and a blank or overlong one cannot be stored", () => {
-  assert.deepEqual(ResumeSettingsSchema.parse({ continuePrompt: "  Keep going.\n" }), { continuePrompt: "Keep going.", overloadRetry: false });
-  assert.equal(ResumeSettingsSchema.parse({ continuePrompt: "x".repeat(PROMPT_MAX_CHARS) }).continuePrompt?.length, PROMPT_MAX_CHARS);
+  assert.deepEqual(ResumeSettingsSchema.parse({ continuePrompt: "  Keep going.\n" }), {
+    continuePrompt: "Keep going.",
+    overloadRetry: false,
+  });
+  assert.equal(
+    ResumeSettingsSchema.parse({ continuePrompt: "x".repeat(PROMPT_MAX_CHARS) }).continuePrompt
+      ?.length,
+    PROMPT_MAX_CHARS,
+  );
   for (const continuePrompt of ["", "   \n ", "x".repeat(PROMPT_MAX_CHARS + 1), 3]) {
     assert.equal(ResumeSettingsSchema.safeParse({ continuePrompt }).success, false);
   }

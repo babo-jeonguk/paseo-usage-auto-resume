@@ -16,17 +16,24 @@ export type NativeRequest = Pick<AccountRequest, "at" | "gatewayContext"> & {
 };
 export type NativeCheck = (request: NativeRequest) => Promise<SubscriptionCheck>;
 
-export const string = (value: unknown): string | undefined => typeof value === "string" && value ? value : undefined;
-export const identityOf = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+export const string = (value: unknown): string | undefined =>
+  typeof value === "string" && value ? value : undefined;
+export const identityOf = (...parts: unknown[]) =>
+  createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 /** For Claude, Codex and codex-lb: a reset time given as a number is in seconds since the epoch, not milliseconds. */
 export const resetIso = (value: unknown): string | null => {
-  const time = typeof value === "number" ? value * 1000 : typeof value === "string" ? Date.parse(value) : NaN;
+  const time =
+    typeof value === "number" ? value * 1000 : typeof value === "string" ? Date.parse(value) : NaN;
   return Number.isFinite(time) ? new Date(time).toISOString() : null;
 };
 
 export const apiCheck = (): SubscriptionCheck => ({ auth: "api", status: "unknown" });
 
-export async function afterBinding(identity: string, mode: CheckMode, readUsage: () => Promise<SubscriptionCheck>): Promise<SubscriptionCheck> {
+export async function afterBinding(
+  identity: string,
+  mode: CheckMode,
+  readUsage: () => Promise<SubscriptionCheck>,
+): Promise<SubscriptionCheck> {
   if (mode === "identity") return { auth: "subscription", status: "unknown", identity };
   try {
     return await readUsage();
@@ -38,13 +45,20 @@ export async function afterBinding(identity: string, mode: CheckMode, readUsage:
 
 export function rolling(windows: QuotaWindow[], identity: string): SubscriptionCheck {
   if (!windows.length) return { auth: "subscription", status: "unknown", identity };
-  return { auth: "subscription", status: windows.some(isExhausted) ? "limited" : "ready", identity, windows };
+  return {
+    auth: "subscription",
+    status: windows.some(isExhausted) ? "limited" : "ready",
+    identity,
+    windows,
+  };
 }
 
 export function nativeHttp(fetchApi: typeof fetch) {
   const answer = (url: string, headers: Record<string, string>) =>
     timedRead(fetchApi, url, headers, async (response) => ({
-      ok: response.ok, status: response.status, body: await response.json().catch(() => undefined),
+      ok: response.ok,
+      status: response.status,
+      body: await response.json().catch(() => undefined),
     }));
   const json = async (url: string, headers: Record<string, string>) => {
     const { ok, body } = await answer(url, headers);

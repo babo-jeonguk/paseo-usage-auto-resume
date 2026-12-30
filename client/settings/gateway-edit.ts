@@ -1,6 +1,11 @@
-import { GATEWAY_URL_MAX_CHARS, MAX_TRUSTED_GATEWAYS, normalizeGatewayUrl } from "../../shared/settings";
+import {
+  GATEWAY_URL_MAX_CHARS,
+  MAX_TRUSTED_GATEWAYS,
+  normalizeGatewayUrl,
+} from "../../shared/settings";
 
-type Local = null
+type Local =
+  | null
   | { kind: "menu"; url: string }
   | { kind: "trust"; url: string }
   | { kind: "add"; asked: string | null }
@@ -62,16 +67,29 @@ export function startGatewayEdit(): Local {
 }
 
 function gatewayDraft(
-  text: string, trusted: readonly string[], suggested: string | null = null, editing: string | null = null,
+  text: string,
+  trusted: readonly string[],
+  suggested: string | null = null,
+  editing: string | null = null,
 ): { url: string | null; problem: string | null } {
   if (!text.trim()) return { url: null, problem: null };
   const url = normalizeGatewayUrl(text);
-  if (url === null) return { url: null, problem: "Enter an http(s) base URL without credentials, query or fragment." };
+  if (url === null)
+    return {
+      url: null,
+      problem: "Enter an http(s) base URL without credentials, query or fragment.",
+    };
   if (url === editing) return { url: null, problem: null };
-  if (url.length > GATEWAY_URL_MAX_CHARS) return { url: null, problem: `Enter an address of at most ${GATEWAY_URL_MAX_CHARS} characters.` };
+  if (url.length > GATEWAY_URL_MAX_CHARS)
+    return {
+      url: null,
+      problem: `Enter an address of at most ${GATEWAY_URL_MAX_CHARS} characters.`,
+    };
   if (trusted.includes(url)) return { url: null, problem: "This gateway is already trusted." };
   const replacing = editing !== null && trusted.includes(editing);
-  return url === suggested && !replacing ? { url: null, problem: "This gateway is already listed above." } : { url, problem: null };
+  return url === suggested && !replacing
+    ? { url: null, problem: "This gateway is already listed above." }
+    : { url, problem: null };
 }
 
 /**
@@ -79,7 +97,10 @@ function gatewayDraft(
  * exactly the address on the screen. A `reconcile` result must be applied before anything is shown, or a confirmation
  * that has ended could come back.
  */
-export function gatewayEdit(local: Local, inputs: Inputs): { kind: "reconcile"; next: Local } | { kind: "show"; panel: Panel } {
+export function gatewayEdit(
+  local: Local,
+  inputs: Inputs,
+): { kind: "reconcile"; next: Local } | { kind: "show"; panel: Panel } {
   const { label, configured, urls, saving, draft, setLocal, onDraft, onSave } = inputs;
   const full = urls.length >= MAX_TRUSTED_GATEWAYS;
   const editing = local?.kind === "edit" ? local : null;
@@ -91,15 +112,18 @@ export function gatewayEdit(local: Local, inputs: Inputs): { kind: "reconcile"; 
   const typed = typing && (replaces !== null || !full) ? draftState.url : null;
   const configuredOffered = configured !== null && !urls.includes(configured) && !full;
 
-  if (local?.kind === "menu" && local.url !== configured && !urls.includes(local.url)) return { kind: "reconcile", next: null };
-  if (local?.kind === "trust" && !(configuredOffered && local.url === configured)) return { kind: "reconcile", next: null };
+  if (local?.kind === "menu" && local.url !== configured && !urls.includes(local.url))
+    return { kind: "reconcile", next: null };
+  if (local?.kind === "trust" && !(configuredOffered && local.url === configured))
+    return { kind: "reconcile", next: null };
   if (replaces !== null && !urls.includes(replaces)) return { kind: "reconcile", next: null };
   if (typing && typing.asked !== null && typing.asked !== typed) {
     return {
       kind: "reconcile",
-      next: configuredOffered && typing.asked === configured && replaces === null
-        ? { kind: "trust", url: configured }
-        : { ...typing, asked: null },
+      next:
+        configuredOffered && typing.asked === configured && replaces === null
+          ? { kind: "trust", url: configured }
+          : { ...typing, asked: null },
     };
   }
 
@@ -109,16 +133,23 @@ export function gatewayEdit(local: Local, inputs: Inputs): { kind: "reconcile"; 
   };
   const trust = async (url: string, old: string | null) => {
     if (saving) return;
-    const saved = old === null
-      ? await onSave([...urls, url], `Trusted gateway added for ${label}`)
-      : await onSave(urls.map((entry) => (entry === old ? url : entry)), `Trusted gateway replaced for ${label}`);
+    const saved =
+      old === null
+        ? await onSave([...urls, url], `Trusted gateway added for ${label}`)
+        : await onSave(
+            urls.map((entry) => (entry === old ? url : entry)),
+            `Trusted gateway replaced for ${label}`,
+          );
     if (!saved) return;
     setLocal(null);
     onDraft((current) => (normalizeGatewayUrl(current) === url ? "" : current));
   };
   const remove = (url: string) => {
     setLocal(null);
-    void onSave(urls.filter((entry) => entry !== url), `Trusted gateway removed for ${label}`);
+    void onSave(
+      urls.filter((entry) => entry !== url),
+      `Trusted gateway removed for ${label}`,
+    );
   };
 
   const confirmation = (url: string, replaces: string | null, showUrl: boolean): Confirmation => ({
@@ -142,7 +173,9 @@ export function gatewayEdit(local: Local, inputs: Inputs): { kind: "reconcile"; 
       askUrl: typed,
       ask: {
         disabled: saving || typed === null,
-        press: () => { if (typed !== null && !saving) setLocal({ ...open, asked: typed }); },
+        press: () => {
+          if (typed !== null && !saving) setLocal({ ...open, asked: typed });
+        },
       },
       cancel: { disabled: saving, press: cancel },
       confirmation: asked && typed !== null ? confirmation(typed, replaces, true) : null,
@@ -158,37 +191,46 @@ export function gatewayEdit(local: Local, inputs: Inputs): { kind: "reconcile"; 
     return {
       url,
       trusted,
-      trust: trusted || asking || offeredByField ? null : {
-        disabled: saving || full,
-        press: () => setLocal({ kind: "trust", url }),
-      },
+      trust:
+        trusted || asking || offeredByField
+          ? null
+          : {
+              disabled: saving || full,
+              press: () => setLocal({ kind: "trust", url }),
+            },
       actions: {
         disabled: saving,
         press: () => setLocal(menuOpen ? null : { kind: "menu", url }),
       },
-      menu: menuOpen ? {
-        edit: {
-          disabled: saving || (!trusted && full),
-          press: () => setLocal({ kind: "edit", from: url, replaces: trusted, text: url, asked: null }),
-        },
-        remove: trusted ? {
-          disabled: saving,
-          press: () => remove(url),
-        } : null,
-      } : null,
+      menu: menuOpen
+        ? {
+            edit: {
+              disabled: saving || (!trusted && full),
+              press: () =>
+                setLocal({ kind: "edit", from: url, replaces: trusted, text: url, asked: null }),
+            },
+            remove: trusted
+              ? {
+                  disabled: saving,
+                  press: () => remove(url),
+                }
+              : null,
+          }
+        : null,
       confirmation: asking ? confirmation(url, null, false) : null,
       field: replaces === url ? openField : null,
     };
   };
 
-  const footer: Panel["footer"] = typing && replaces === null && openField
-    ? { field: openField }
-    : {
-      add: {
-        disabled: saving || full,
-        press: () => setLocal({ kind: "add", asked: null }),
-      },
-    };
+  const footer: Panel["footer"] =
+    typing && replaces === null && openField
+      ? { field: openField }
+      : {
+          add: {
+            disabled: saving || full,
+            press: () => setLocal({ kind: "add", asked: null }),
+          },
+        };
 
   return {
     kind: "show",

@@ -26,8 +26,16 @@ export default function contribute(client: PluginClientContext) {
     icon: "AlarmClock",
     Component: ProviderSettingsScreen,
   });
-  const removeScreen = client.addScreen({ id: SCREEN_ID, title: "Auto Resume", Component: AutoResumeScreen });
-  const removeSidebarItem = client.addSidebarHeaderItem({ id: SCREEN_ID, title: "Auto Resume", Component: AutoResumeItem });
+  const removeScreen = client.addScreen({
+    id: SCREEN_ID,
+    title: "Auto Resume",
+    Component: AutoResumeScreen,
+  });
+  const removeSidebarItem = client.addSidebarHeaderItem({
+    id: SCREEN_ID,
+    title: "Auto Resume",
+    Component: AutoResumeItem,
+  });
   return async () => {
     removeConversations();
     await removeSettings();

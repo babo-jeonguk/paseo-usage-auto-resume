@@ -5,13 +5,20 @@ import { READ_TIMEOUT_MS, record } from "./usage-read";
 /** Codex auth methods that name an access token rather than a saved ChatGPT login. */
 export const ACCESS_TOKEN_METHODS: readonly string[] = ["personalAccessToken", "agentIdentity"];
 
-const INITIALIZE = { id: 1, method: "initialize", params: { clientInfo: { name: "usage_auto_resume_status", version: "1.0" } } };
+const INITIALIZE = {
+  id: 1,
+  method: "initialize",
+  params: { clientInfo: { name: "usage_auto_resume_status", version: "1.0" } },
+};
 
 const CONFIG_TIMEOUT_MS = 10_000;
 
 export const readCodexConfig: CodexConfigReader = (command, args, options) =>
-  talkToCli<Record<string, unknown>>(command, [...args, "app-server", "--stdio"],
-    { ...options, timeoutMs: CONFIG_TIMEOUT_MS, maxBytes: 2_000_000 }, INITIALIZE,
+  talkToCli<Record<string, unknown>>(
+    command,
+    [...args, "app-server", "--stdio"],
+    { ...options, timeoutMs: CONFIG_TIMEOUT_MS, maxBytes: 2_000_000 },
+    INITIALIZE,
     (frame, send) => {
       if (frame.id !== 1 && frame.id !== 2) return undefined;
       if (frame.error) throw new Error("Unsupported status");
@@ -19,7 +26,8 @@ export const readCodexConfig: CodexConfigReader = (command, args, options) =>
       send({ method: "initialized" });
       send({ id: 2, method: "config/read", params: { cwd: options.cwd, includeLayers: false } });
       return undefined;
-    });
+    },
+  );
 
 export interface CodexSnapshot {
   account: unknown;
@@ -29,13 +37,19 @@ export interface CodexSnapshot {
   rateLimits?: unknown;
 }
 
-export function codexSnapshot(command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }): Promise<CodexSnapshot> {
+export function codexSnapshot(
+  command: string,
+  args: string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv },
+): Promise<CodexSnapshot> {
   const responses = new Map<number, unknown>();
   // Codex may refuse requests 4 (`getAuthStatus`) and 5 (`account/rateLimits/read`). A refusal must only leave out that
   // one answer, not fail the whole status read.
   const optional = new Set([4, 5]);
   let wanted = [2, 3, 4];
-  return talkToCli<CodexSnapshot>(command, [...args, "app-server", "--stdio"],
+  return talkToCli<CodexSnapshot>(
+    command,
+    [...args, "app-server", "--stdio"],
     { ...options, timeoutMs: READ_TIMEOUT_MS, maxBytes: 2_000_000 },
     INITIALIZE,
     (frame, send) => {
@@ -46,16 +60,27 @@ export function codexSnapshot(command: string, args: string[], options: { cwd: s
         send({ method: "initialized" });
         send({ id: 2, method: "account/read", params: { refreshToken: false } });
         send({ id: 3, method: "config/read", params: { cwd: options.cwd, includeLayers: false } });
-        send({ id: 4, method: "getAuthStatus", params: { includeToken: false, refreshToken: false } });
+        send({
+          id: 4,
+          method: "getAuthStatus",
+          params: { includeToken: false, refreshToken: false },
+        });
       }
-      if (frame.id === 4 && ACCESS_TOKEN_METHODS.includes(record(frame.result).authMethod as string)) {
+      if (
+        frame.id === 4 &&
+        ACCESS_TOKEN_METHODS.includes(record(frame.result).authMethod as string)
+      ) {
         wanted = [...wanted, 5];
         send({ id: 5, method: "account/rateLimits/read" });
       }
       if (!wanted.every((id) => responses.has(id))) return undefined;
       return {
-        account: responses.get(2), config: responses.get(3), home: record(responses.get(1)).codexHome,
-        authStatus: responses.get(4), rateLimits: responses.get(5),
+        account: responses.get(2),
+        config: responses.get(3),
+        home: record(responses.get(1)).codexHome,
+        authStatus: responses.get(4),
+        rateLimits: responses.get(5),
       };
-    });
+    },
+  );
 }

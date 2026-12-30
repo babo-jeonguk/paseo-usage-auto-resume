@@ -5,12 +5,14 @@ import type { createPaseoBinder, RawPaseo } from "./paseo-adapter";
 export const READ_PERMISSION = "workspace.read";
 export const WRITE_PERMISSION = "workspace.write";
 const MANAGE_PERMISSION = "daemon.manage";
-export const ACCESS_CONFIRMED_MS = 1_000;
+const ACCESS_CONFIRMED_MS = 1_000;
 
 /** Paseo passes on only the message of an error that a request handler throws. */
 export class AccountDenied extends Error {
   override readonly name = "AccountDenied";
-  constructor() { super(ACCESS_DENIED); }
+  constructor() {
+    super(ACCESS_DENIED);
+  }
 }
 
 export interface Account {
@@ -22,9 +24,15 @@ export interface Account {
    * Otherwise access is confirmed again and `attempt` starts over, so nothing outside the decision may take effect in
    * it. Rejects with `AccountDenied` when refused.
    */
-  withWrite<T>(agentId: string, attempt: (accept: (decide: () => T) => void) => Promise<void>): Promise<T>;
+  withWrite<T>(
+    agentId: string,
+    attempt: (accept: (decide: () => T) => void) => Promise<void>,
+  ): Promise<T>;
   /** `project` of each conversation the account may read, all of them read at one moment. */
-  readable<T>(agentIds: readonly string[], project: (read: AgentRead) => Promise<T>): Promise<Map<string, T>>;
+  readable<T>(
+    agentIds: readonly string[],
+    project: (read: AgentRead) => Promise<T>,
+  ): Promise<Map<string, T>>;
 }
 
 /** Without `account` the host does not tell accounts apart. */
@@ -47,7 +55,9 @@ export function ownConnection(server: object): RawPaseo | undefined {
 }
 
 export function admitting<Contract extends object>(
-  server: object, contract: Contract, permission: typeof READ_PERMISSION | typeof WRITE_PERMISSION,
+  server: object,
+  contract: Contract,
+  permission: typeof READ_PERMISSION | typeof WRITE_PERMISSION,
 ): Contract {
   // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 always return the copy with the permission.
   return ownConnection(server) ? { ...contract, permissions: [permission] } : contract;
@@ -79,7 +89,10 @@ export function callerPaseo(
     }
   };
 
-  const reach = async (agentId: string, need: "read" | "write"): Promise<{ read: AgentRead; at: number }> => {
+  const reach = async (
+    agentId: string,
+    need: "read" | "write",
+  ): Promise<{ read: AgentRead; at: number }> => {
     if (need === "write" && !write) throw new AccountDenied();
     const agentRead = connection.agent(agentId);
     const permissionsRead = need === "write" || manages ? currentPermissions() : null;
@@ -101,19 +114,23 @@ export function callerPaseo(
   };
 
   const withWrite = async <T>(
-    agentId: string, attempt: (accept: (decide: () => T) => void) => Promise<void>,
+    agentId: string,
+    attempt: (accept: (decide: () => T) => void) => Promise<void>,
   ): Promise<T> => {
     for (;;) {
       const { at } = await reach(agentId, "write");
       const pass: { accepted?: { value: T } } = {};
-      await attempt(decide => {
+      await attempt((decide) => {
         if (elapsed() - at <= ACCESS_CONFIRMED_MS) pass.accepted = { value: decide() };
       });
       if (pass.accepted) return pass.accepted.value;
     }
   };
 
-  const readable = async <T>(agentIds: readonly string[], project: (read: AgentRead) => Promise<T>): Promise<Map<string, T>> => {
+  const readable = async <T>(
+    agentIds: readonly string[],
+    project: (read: AgentRead) => Promise<T>,
+  ): Promise<Map<string, T>> => {
     const kept = new Map<string, { value: T; at: number }>();
     const readOne = async (id: string): Promise<{ read: AgentRead; at: number } | null> => {
       try {
@@ -123,24 +140,28 @@ export function callerPaseo(
         throw error;
       }
     };
-    await Promise.all([...new Set(agentIds)].map(async (id) => {
-      const judged = await readOne(id);
-      if (!judged) return;
-      try {
-        kept.set(id, { value: await project(judged.read), at: judged.at });
-      } catch (error) {
-        if (!(error instanceof AccountDenied)) throw error;
-      }
-    }));
+    await Promise.all(
+      [...new Set(agentIds)].map(async (id) => {
+        const judged = await readOne(id);
+        if (!judged) return;
+        try {
+          kept.set(id, { value: await project(judged.read), at: judged.at });
+        } catch (error) {
+          if (!(error instanceof AccountDenied)) throw error;
+        }
+      }),
+    );
     for (;;) {
       const now = elapsed();
       const stale = [...kept].filter(([, entry]) => now - entry.at > ACCESS_CONFIRMED_MS);
       if (stale.length === 0) break;
-      await Promise.all(stale.map(async ([id, entry]) => {
-        const judged = await readOne(id);
-        if (judged) entry.at = judged.at;
-        else kept.delete(id);
-      }));
+      await Promise.all(
+        stale.map(async ([id, entry]) => {
+          const judged = await readOne(id);
+          if (judged) entry.at = judged.at;
+          else kept.delete(id);
+        }),
+      );
     }
     return new Map([...kept].map(([id, { value }]) => [id, value]));
   };

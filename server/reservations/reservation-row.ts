@@ -5,7 +5,10 @@ import { StoredLaunchSchema, StopSelectionSchema } from "../session/session-laun
 
 const JobSchema = z.object({
   kind: z.literal("overload").optional().catch(undefined),
-  overloadStep: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional().catch(undefined),
+  overloadStep: z
+    .union([z.literal(1), z.literal(2), z.literal(3)])
+    .optional()
+    .catch(undefined),
   id: z.string().optional(),
   claimId: z.string().optional().catch(undefined),
   agentId: z.string(),
@@ -19,7 +22,10 @@ const JobSchema = z.object({
   enabled: z.boolean().default(true),
   retries: z.number().int().nonnegative().default(0),
   // Earlier plugin versions saved `waiting: "credits"`, which now has to be read as waiting for the usage windows.
-  waiting: z.enum(["auth", "usage"]).optional().catch((context) => context.value === "credits" ? "usage" : undefined),
+  waiting: z
+    .enum(["auth", "usage"])
+    .optional()
+    .catch((context) => (context.value === "credits" ? "usage" : undefined)),
   cli: z.enum(USAGE_SOURCES).optional().catch(undefined),
   identity: z.string().optional(),
   stopSelection: StopSelectionSchema,

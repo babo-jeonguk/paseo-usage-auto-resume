@@ -43,7 +43,8 @@ export function compareVersions(left: string, right: string): number {
   for (let index = 0; index < 3; index += 1) {
     if (a.core[index] !== b.core[index]) return a.core[index]! > b.core[index]! ? 1 : -1;
   }
-  if (!a.pre.length || !b.pre.length) return a.pre.length === b.pre.length ? 0 : a.pre.length ? -1 : 1;
+  if (!a.pre.length || !b.pre.length)
+    return a.pre.length === b.pre.length ? 0 : a.pre.length ? -1 : 1;
   for (let index = 0; index < Math.min(a.pre.length, b.pre.length); index += 1) {
     const order = compareIdentifiers(a.pre[index]!, b.pre[index]!);
     if (order) return order;
@@ -76,7 +77,8 @@ export function planActions(tags: DistTags, pinned: string, issues: WatchIssue[]
     const line = lineOf(version);
     const issue = issues.find((candidate) => candidate.line === line);
     if (!issue) actions.push({ kind: "open", line, version });
-    else if (!issue.versions.includes(version)) actions.push({ kind: "comment", issue: issue.number, line, version });
+    else if (!issue.versions.includes(version))
+      actions.push({ kind: "comment", issue: issue.number, line, version });
   }
   return actions;
 }
@@ -109,7 +111,12 @@ export function issueTitle(line: string): string {
   return `Support Paseo ${line}`;
 }
 
-export function issueBody(line: string, version: string, pinned: string, owner: string | undefined): string {
+export function issueBody(
+  line: string,
+  version: string,
+  pinned: string,
+  owner: string | undefined,
+): string {
   const tag = parseVersion(version).pre.length ? "beta" : "latest";
   return `${marker(version)}
 ${mention(owner)}Paseo **${version}** is on npm under the \`${tag}\` tag. The plugin pins **${pinned}**.

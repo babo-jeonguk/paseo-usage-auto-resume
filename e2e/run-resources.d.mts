@@ -23,4 +23,6 @@ export interface RunResources<C> {
 export class Interrupted extends Error {}
 export class DeadlinePassed extends Error {}
 
-export function runResources<C extends { close(): Promise<unknown> }>(host: Host<C>): RunResources<C>;
+export function runResources<C extends { close(): Promise<unknown> }>(
+  host: Host<C>,
+): RunResources<C>;

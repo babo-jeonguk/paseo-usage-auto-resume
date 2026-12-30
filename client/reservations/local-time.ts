@@ -5,7 +5,10 @@ export function clockLabel(iso: string): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function timeLeft(iso: string, now: number): { days: number; hours: number; minutes: number } | null {
+function timeLeft(
+  iso: string,
+  now: number,
+): { days: number; hours: number; minutes: number } | null {
   const total = Math.ceil((Date.parse(iso) - now) / 60_000);
   if (total <= 0) return null;
   if (total < 24 * 60) return { days: 0, hours: Math.floor(total / 60), minutes: total % 60 };
@@ -19,7 +22,8 @@ export function relativeLabel(iso: string, now: number): string {
   return `in ${[left.days && `${left.days}d`, left.hours && `${left.hours}h`, left.minutes && `${left.minutes}m`].filter(Boolean).join(" ")}`;
 }
 
-const spokenUnit = (count: number, unit: string) => (count ? `${count} ${unit}${count === 1 ? "" : "s"}` : null);
+const spokenUnit = (count: number, unit: string) =>
+  count ? `${count} ${unit}${count === 1 ? "" : "s"}` : null;
 
 export function relativeSpoken(iso: string, now: number): string {
   const left = timeLeft(iso, now);
@@ -41,7 +45,11 @@ export function dayLabel(iso: string, now: number): string {
   const days = dayOffset(iso, now);
   if (days <= 0) return "Today";
   if (days === 1) return "Tomorrow";
-  return new Date(iso).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+  return new Date(iso).toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
 }
 
 export function shortDay(iso: string, now: number): string | null {

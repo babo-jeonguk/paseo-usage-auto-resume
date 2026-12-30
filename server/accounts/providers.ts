@@ -5,7 +5,12 @@ import type { DaemonConfig, Paseo } from "../paseo/paseo";
 import { cliFor, isExecutableOnlyCommand, providerLaunch } from "./provider-config";
 import { cliHome } from "./cli-launch";
 import type { DiscoveredProvider } from "../../shared/rpc";
-import { GATEWAY_URL_MAX_CHARS, normalizeGatewayUrl, type TrustedGatewayCli, type UsageSource } from "../../shared/settings";
+import {
+  GATEWAY_URL_MAX_CHARS,
+  normalizeGatewayUrl,
+  type TrustedGatewayCli,
+  type UsageSource,
+} from "../../shared/settings";
 import { claudeBaseUrl, readClaudeRoute } from "./claude-route";
 import { readCodexConfig } from "./codex-app-server";
 import { throwIfConnectionClosed } from "../paseo/connection";
@@ -58,14 +63,22 @@ async function codexEmail(codexHome: string): Promise<string | null> {
   );
 }
 
-async function providerEmail(config: DaemonConfig, provider: string, source: UsageSource): Promise<string | null> {
+async function providerEmail(
+  config: DaemonConfig,
+  provider: string,
+  source: UsageSource,
+): Promise<string | null> {
   if (source !== "codex" && source !== "claude") return null;
   const { env, account, emailDir, command } = providerLaunch(config, provider);
   if (account && !isExecutableOnlyCommand(command)) return null;
   if (account && source === "claude") {
     const selected = await readClaudeRoute(env, undefined, account.source);
     if (selected.credential !== "native" || selected.url) return null;
-  } else if (account && (account.source !== "cli_login" || env.OPENAI_BASE_URL || env.CODEX_ACCESS_TOKEN)) return null;
+  } else if (
+    account &&
+    (account.source !== "cli_login" || env.OPENAI_BASE_URL || env.CODEX_ACCESS_TOKEN)
+  )
+    return null;
   const home = account ? cliHome(env) : homedir();
   if (source === "claude") return claudeEmail(emailDir, home);
   return codexEmail(emailDir ?? join(home, ".codex"));
@@ -101,16 +114,26 @@ export async function discoverGateway(
 ): Promise<{ url: string | null }> {
   try {
     const [{ entries }, { config }] = await Promise.all([paseo.providers(), paseo.configuration()]);
-    if (!entries.some((entry) => entry.provider === id) || cliFor(config, id) !== cli) return { url: null };
+    if (!entries.some((entry) => entry.provider === id) || cliFor(config, id) !== cli)
+      return { url: null };
     const launch = providerLaunch(config, id);
     if (cli === "codex" && launch.account?.source === "api_key") return { url: null };
     const { env } = launch;
-    const configured = cli === "codex" ? await codexBaseUrl(launch.command, env, readCodex)
-      : await claudeBaseUrl(env, undefined, launch.account?.source);
+    const configured =
+      cli === "codex"
+        ? await codexBaseUrl(launch.command, env, readCodex)
+        : await claudeBaseUrl(env, undefined, launch.account?.source);
     // An address with a query or fragment, even an empty one, is not a base URL. This must be checked before
     // `normalizeGatewayUrl`, which drops an empty query or fragment.
     const url = configured && !/[?#]/.test(configured) ? normalizeGatewayUrl(configured) : null;
-    return { url: url && url.length <= GATEWAY_URL_MAX_CHARS && SUGGESTED_PATHS.includes(new URL(url).pathname) ? url : null };
+    return {
+      url:
+        url &&
+        url.length <= GATEWAY_URL_MAX_CHARS &&
+        SUGGESTED_PATHS.includes(new URL(url).pathname)
+          ? url
+          : null,
+    };
   } catch (error) {
     throwIfConnectionClosed(error);
     return { url: null };

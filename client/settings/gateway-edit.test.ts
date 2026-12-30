@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { gatewayEdit, startGatewayEdit } from "./gateway-edit";
 
-const A = "https://a.example", B = "https://b.example", C = "https://c.example";
-const many = (count: number) => Array.from({ length: count }, (_, index) => `https://manual${index}.example`);
+const A = "https://a.example",
+  B = "https://b.example",
+  C = "https://c.example";
+const many = (count: number) =>
+  Array.from({ length: count }, (_, index) => `https://manual${index}.example`);
 
 type Local = ReturnType<typeof startGatewayEdit>;
 type Inputs = Parameters<typeof gatewayEdit>[1];
@@ -12,21 +15,44 @@ type Given = { configured?: string | null; urls?: readonly string[]; saving?: bo
 
 const typedText = () => {
   let text = "";
-  return { get: () => text, set: (update: (current: string) => string) => { text = update(text); } };
+  return {
+    get: () => text,
+    set: (update: (current: string) => string) => {
+      text = update(text);
+    },
+  };
 };
 
 function open(given: Given = {}, draft = typedText()) {
   let local: Local = startGatewayEdit();
-  const props = { configured: null as string | null, urls: [] as readonly string[], saving: false, ...given };
-  const saves: Array<{ urls: string[]; message: string; from: readonly string[]; menuOpen: boolean; settle(saved: boolean): void }> = [];
+  const props = {
+    configured: null as string | null,
+    urls: [] as readonly string[],
+    saving: false,
+    ...given,
+  };
+  const saves: Array<{
+    urls: string[];
+    message: string;
+    from: readonly string[];
+    menuOpen: boolean;
+    settle(saved: boolean): void;
+  }> = [];
   const show = (): Shown => {
     const from = props.urls;
     for (let pass = 0; pass < 5; pass += 1) {
       const inputs: Inputs = {
-        ...props, label: "Work", draft: draft.get(), onDraft: draft.set, setLocal: (next) => { local = next; },
-        onSave: (urls, message) => new Promise((resolve) => {
-          saves.push({ urls, message, from, menuOpen: menuOpen(), settle: resolve });
-        }),
+        ...props,
+        label: "Work",
+        draft: draft.get(),
+        onDraft: draft.set,
+        setLocal: (next) => {
+          local = next;
+        },
+        onSave: (urls, message) =>
+          new Promise((resolve) => {
+            saves.push({ urls, message, from, menuOpen: menuOpen(), settle: resolve });
+          }),
       };
       const render = gatewayEdit(local, inputs);
       if (render.kind === "show") return render.panel;
@@ -46,21 +72,50 @@ function open(given: Given = {}, draft = typedText()) {
   };
   const field = () => {
     const panel = show();
-    const fields = [panel.configured?.field, ...panel.others.map((entry) => entry.field), "field" in panel.footer ? panel.footer.field : null].filter((entry) => !!entry);
+    const fields = [
+      panel.configured?.field,
+      ...panel.others.map((entry) => entry.field),
+      "field" in panel.footer ? panel.footer.field : null,
+    ].filter((entry) => !!entry);
     assert.ok(fields.length <= 1, "one field at most");
     return fields[0] ?? null;
   };
-  const typing = () => { const found = field(); assert.ok(found, "no address field"); return found; };
-  const adding = () => { const { footer } = show(); assert.ok("add" in footer, "no Add gateway"); return footer.add; };
+  const typing = () => {
+    const found = field();
+    assert.ok(found, "no address field");
+    return found;
+  };
+  const adding = () => {
+    const { footer } = show();
+    assert.ok("add" in footer, "no Add gateway");
+    return footer.add;
+  };
   return {
-    show, row, field, typing, adding, saves,
-    give: (next: Given) => { Object.assign(props, next); show(); },
-    type: (text: string) => { typing().change(text); return typing(); },
-    edit: (url: string) => { row(url).actions.press(); row(url).menu!.edit.press(); return typing(); },
+    show,
+    row,
+    field,
+    typing,
+    adding,
+    saves,
+    give: (next: Given) => {
+      Object.assign(props, next);
+      show();
+    },
+    type: (text: string) => {
+      typing().change(text);
+      return typing();
+    },
+    edit: (url: string) => {
+      row(url).actions.press();
+      row(url).menu!.edit.press();
+      return typing();
+    },
     confirming: () => {
       const panel = show();
-      return [panel.configured, ...panel.others].flatMap((entry) => [entry?.confirmation, entry?.field?.confirmation])
-        .concat("field" in panel.footer ? panel.footer.field.confirmation : null).filter((entry) => !!entry);
+      return [panel.configured, ...panel.others]
+        .flatMap((entry) => [entry?.confirmation, entry?.field?.confirmation])
+        .concat("field" in panel.footer ? panel.footer.field.confirmation : null)
+        .filter((entry) => !!entry);
     },
   };
 }
@@ -72,7 +127,11 @@ test("a typed address is offered only as a new exact base URL, and says why it i
   const cases: Array<[text: string, url: string | null, problem: string | null]> = [
     ["  ", null, null],
     [" http://LOCALHOST:8317/ ", "http://localhost:8317", null],
-    ["https://user:pass@c.example", null, "Enter an http(s) base URL without credentials, query or fragment."],
+    [
+      "https://user:pass@c.example",
+      null,
+      "Enter an http(s) base URL without credentials, query or fragment.",
+    ],
     [`${A}/`, null, "This gateway is already trusted."],
     [`${B}/`, null, "This gateway is already listed above."],
     [longest, longest, null],
@@ -80,7 +139,11 @@ test("a typed address is offered only as a new exact base URL, and says why it i
   ];
   for (const [text, url, problem] of cases) {
     const field = panel.type(text);
-    assert.deepEqual([field.text, field.askUrl, field.problem, field.ask.disabled], [text, url, problem, url === null], text.slice(0, 40));
+    assert.deepEqual(
+      [field.text, field.askUrl, field.problem, field.ask.disabled],
+      [text, url, problem, url === null],
+      text.slice(0, 40),
+    );
   }
   const edit = panel.edit(A);
   assert.deepEqual([edit.text, edit.askUrl, edit.problem], [A, null, null]);
@@ -93,7 +156,10 @@ test("trust belongs to the address on screen at the second press", async () => {
   panel.type("not a url").ask.press();
   assert.deepEqual(panel.confirming(), [], "nothing to ask about");
   panel.type("https://B.example/").ask.press();
-  assert.deepEqual(panel.confirming().map(({ url, replaces, showUrl }) => ({ url, replaces, showUrl })), [{ url: B, replaces: null, showUrl: true }]);
+  assert.deepEqual(
+    panel.confirming().map(({ url, replaces, showUrl }) => ({ url, replaces, showUrl })),
+    [{ url: B, replaces: null, showUrl: true }],
+  );
   panel.type(B);
   assert.equal(panel.confirming().length, 1, "another spelling of the same address");
   panel.type(C);
@@ -103,7 +169,10 @@ test("trust belongs to the address on screen at the second press", async () => {
   assert.equal(panel.saves.length, 0, "asking saves nothing");
   panel.typing().ask.press();
   const confirmed = panel.confirming()[0]!.confirm.press();
-  assert.deepEqual(panel.saves.map(({ urls, message }) => ({ urls, message })), [{ urls: [A, B], message: "Trusted gateway added for Work" }]);
+  assert.deepEqual(
+    panel.saves.map(({ urls, message }) => ({ urls, message })),
+    [{ urls: [A, B], message: "Trusted gateway added for Work" }],
+  );
   panel.give({ urls: [A, B] });
   panel.saves[0]!.settle(true);
   await confirmed;
@@ -114,8 +183,14 @@ test("trust belongs to the address on screen at the second press", async () => {
 
 test("the configured address is trusted on its own row", async () => {
   const panel = open({ configured: B, urls: [A] });
-  assert.deepEqual(panel.show().others.map(({ url, trusted }) => ({ url, trusted })), [{ url: A, trusted: true }]);
-  assert.deepEqual([panel.row(B).trusted, panel.row(B).trust?.disabled, panel.row(A).trust], [false, false, null]);
+  assert.deepEqual(
+    panel.show().others.map(({ url, trusted }) => ({ url, trusted })),
+    [{ url: A, trusted: true }],
+  );
+  assert.deepEqual(
+    [panel.row(B).trusted, panel.row(B).trust?.disabled, panel.row(A).trust],
+    [false, false, null],
+  );
   panel.row(B).trust!.press();
   assert.deepEqual([panel.row(B).trust, panel.row(B).confirmation?.showUrl], [null, false]);
   const confirmed = panel.row(B).confirmation!.confirm.press();
@@ -125,7 +200,10 @@ test("the configured address is trusted on its own row", async () => {
   assert.equal(panel.confirming().length, 1, "a failed save leaves it open to try again");
   panel.give({ urls: [A, B] });
   assert.deepEqual([panel.confirming().length, panel.row(B).trusted], [0, true]);
-  assert.deepEqual(panel.show().others.map(({ url }) => url), [A]);
+  assert.deepEqual(
+    panel.show().others.map(({ url }) => url),
+    [A],
+  );
 });
 
 test("an address found to be the configured one while a new entry is confirmed goes on in its own row", () => {
@@ -154,9 +232,15 @@ test("an edit of a saved address replaces it in place, and one of the configured
   assert.equal(panel.adding().disabled, false);
   panel.type(B).ask.press();
   assert.equal(panel.row(B).trust, null, "the field alone offers it");
-  assert.deepEqual(panel.confirming().map(({ url, replaces }) => ({ url, replaces })), [{ url: B, replaces: A }]);
+  assert.deepEqual(
+    panel.confirming().map(({ url, replaces }) => ({ url, replaces })),
+    [{ url: B, replaces: A }],
+  );
   const confirmed = panel.confirming()[0]!.confirm.press();
-  assert.deepEqual([panel.saves[0]!.urls, panel.saves[0]!.message], [[B, C], "Trusted gateway replaced for Work"]);
+  assert.deepEqual(
+    [panel.saves[0]!.urls, panel.saves[0]!.message],
+    [[B, C], "Trusted gateway replaced for Work"],
+  );
   panel.saves[0]!.settle(true);
   await confirmed;
   assert.equal(panel.field(), null);
@@ -172,7 +256,10 @@ test("an edit of a saved address replaces it in place, and one of the configured
   panel.give({ configured: null });
   assert.equal(panel.confirming().length, 1, "a new entry does not depend on where it started");
   void panel.confirming()[0]!.confirm.press();
-  assert.deepEqual([panel.saves[1]!.urls, panel.saves[1]!.message], [[C, "https://d.example"], "Trusted gateway added for Work"]);
+  assert.deepEqual(
+    [panel.saves[1]!.urls, panel.saves[1]!.message],
+    [[C, "https://d.example"], "Trusted gateway added for Work"],
+  );
 });
 
 test("filling the last place withdraws a new address but not a replacement", () => {
@@ -180,13 +267,23 @@ test("filling the last place withdraws a new address but not a replacement", () 
   panel.adding().press();
   panel.type(B).ask.press();
   panel.give({ urls: many(32) });
-  assert.deepEqual([panel.confirming().length, panel.typing().text, panel.typing().askUrl, panel.typing().problem], [0, B, null, null]);
+  assert.deepEqual(
+    [panel.confirming().length, panel.typing().text, panel.typing().askUrl, panel.typing().problem],
+    [0, B, null, null],
+  );
   assert.equal(panel.show().showLimit, true);
   panel.give({ urls: many(31) });
-  assert.deepEqual([panel.confirming().length, panel.typing().askUrl, panel.show().showLimit], [0, B, false], "room again only offers it");
+  assert.deepEqual(
+    [panel.confirming().length, panel.typing().askUrl, panel.show().showLimit],
+    [0, B, false],
+    "room again only offers it",
+  );
 
   const full = open({ configured: B, urls: many(32) });
-  assert.deepEqual([full.adding().disabled, full.row(B).trust?.disabled, full.show().showLimit], [true, true, true]);
+  assert.deepEqual(
+    [full.adding().disabled, full.row(B).trust?.disabled, full.show().showLimit],
+    [true, true, true],
+  );
   full.row(B).actions.press();
   assert.deepEqual([full.row(B).menu?.edit.disabled, full.row(B).menu?.remove], [true, null]);
   full.edit(many(1)[0]!);
@@ -201,7 +298,10 @@ test("an address trusted elsewhere meanwhile is no longer asked about", () => {
   panel.adding().press();
   panel.type(B).ask.press();
   panel.give({ urls: [B] });
-  assert.deepEqual([panel.confirming().length, panel.typing().problem], [0, "This gateway is already trusted."]);
+  assert.deepEqual(
+    [panel.confirming().length, panel.typing().problem],
+    [0, "This gateway is already trusted."],
+  );
 });
 
 test("a save belongs to the list it was pressed with, and clears only what it saved", async () => {
@@ -217,7 +317,10 @@ test("a save belongs to the list it was pressed with, and clears only what it sa
   assert.equal(panel.saves[0]!.from, before);
   panel.give({ saving: true });
   const { confirm, cancel } = panel.confirming()[0]!;
-  assert.deepEqual([confirm.disabled, cancel.disabled, panel.typing().editable, panel.show().cancelOnEscape], [true, true, false, null]);
+  assert.deepEqual(
+    [confirm.disabled, cancel.disabled, panel.typing().editable, panel.show().cancelOnEscape],
+    [true, true, false, null],
+  );
   await confirm.press();
   assert.equal(panel.saves.length, 1, "one save at a time");
   panel.saves[0]!.settle(false);
@@ -246,7 +349,10 @@ test("removing closes the menu at once and never brings it back", async () => {
   assert.deepEqual([panel.row(B).menu !== null, panel.row(A).menu], [true, null]);
   panel.row(B).menu!.remove!.press();
   assert.equal(panel.row(B).menu, null);
-  assert.deepEqual(panel.saves.map(({ urls, message, menuOpen }) => ({ urls, message, menuOpen })), [{ urls: [A, C], message: "Trusted gateway removed for Work", menuOpen: false }]);
+  assert.deepEqual(
+    panel.saves.map(({ urls, message, menuOpen }) => ({ urls, message, menuOpen })),
+    [{ urls: [A, C], message: "Trusted gateway removed for Work", menuOpen: false }],
+  );
   panel.saves[0]!.settle(false);
   await Promise.resolve();
   assert.deepEqual([panel.row(B).menu, draft.get()], [null, B]);

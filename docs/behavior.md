@@ -34,12 +34,12 @@ When any provider row in that tail has a nonblank turn ID, only rows matching th
 
 Exclude [ineligible agents](#provider-and-agent-eligibility) and [API billing](accounts.md#route-selection). Bind the account and model only when the [account evidence](accounts.md#accounts-added-in-paseo) supports this stop. A failed identity check alone cannot shorten a stated wait.
 
-| Evidence at the stop | Schedule |
-| --- | --- |
-| Notice gives a reset | Use that reset. Skip the usage lookup unless a Codex access token needs it to identify the account. |
-| No stated reset, exhausted usage | Use the latest reset only if every exhausted window has a known future reset. Otherwise recheck without sending in 15 minutes. |
-| Required authentication or usage unavailable, no stated reset | Recheck without sending in 15 minutes. |
-| Ready or no quota check required, no reset | Retry after 15, 30 and 60 minutes. Give up if the last retry hits the limit again. |
+| Evidence at the stop                                          | Schedule                                                                                                                       |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Notice gives a reset                                          | Use that reset. Skip the usage lookup unless a Codex access token needs it to identify the account.                            |
+| No stated reset, exhausted usage                              | Use the latest reset only if every exhausted window has a known future reset. Otherwise recheck without sending in 15 minutes. |
+| Required authentication or usage unavailable, no stated reset | Recheck without sending in 15 minutes.                                                                                         |
+| Ready or no quota check required, no reset                    | Retry after 15, 30 and 60 minutes. Give up if the last retry hits the limit again.                                             |
 
 Schedule a known reset two minutes after renewal and at least one minute from planning. Reaching that time only triggers [delivery checks](#checks-before-sending).
 
@@ -51,17 +51,17 @@ Credit and spending notices count as limits. Credits affect whether a window can
 
 Moves, switches, edits and replanning preserve identity. A replacement has a new identity.
 
-| Action | Target |
-| --- | --- |
-| Turn event | The reservation observed at the start, even if moved. |
-| User edit | The reservation shown when editing began, subject to the [control's checks](#reservation-and-provider-controls). |
-| Automatic check or **Resume now** | The checked reservation while its schedule and decision inputs still match. A move requires a fresh check. |
-| Archive, provider off or Labs off | The current pending reservation within the setting's scope. Labs affects only overloads. |
-| API billing at a live limit stop | Only the observed reservation for that provider. |
+| Action                            | Target                                                                                                           |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Turn event                        | The reservation observed at the start, even if moved.                                                            |
+| User edit                         | The reservation shown when editing began, subject to the [control's checks](#reservation-and-provider-controls). |
+| Automatic check or **Resume now** | The checked reservation while its schedule and decision inputs still match. A move requires a fresh check.       |
+| Archive, provider off or Labs off | The current pending reservation within the setting's scope. Labs affects only overloads.                         |
+| API billing at a live limit stop  | Only the observed reservation for that provider.                                                                 |
 
 ### New messages
 
-A *new message* is one the user sent after the reservation was made, by Paseo's `lastUserMessageAt`. A Claude subagent's notification starts a turn without one.
+A _new message_ is one the user sent after the reservation was made, by Paseo's `lastUserMessageAt`. A Claude subagent's notification starts a turn without one.
 
 Before sending, a prompt among the latest 20 timeline items also counts if it carries the client message ID and was recorded after the stop. Reconstructed history lacks that ID. Compare the row with the time of the live stop or the agent's last update for a recovered stop. Agent and timeline timestamps can advance in either order, and a crash can leave just the row.
 
@@ -81,15 +81,15 @@ A newer message cancels the pending reservation before any event can start a new
 
 The table assumes the same provider, no new message and an eligible stop. See [replanning](#replanning) for provider changes.
 
-| Event | Pending reservation | Sent record | None |
-|---|---|---|---|
-| A turn starts | kept | kept | — |
-| A completion is unconfirmed (defined below) | kept | kept | — |
-| A turn otherwise finishes normally | canceled as a finished turn | cleared, unrecorded | — |
-| A turn fails without a limit | kept | kept | — |
-| A turn is stopped | kept | kept | — |
-| A turn stops at a limit | planned again as a limit reservation, below | a new limit reservation, one more continue counted | a new limit reservation |
-| A turn ends with a detected provider overload (Labs on) | kept without counting or resampling its time | next overload stage, one more continue counted, or give up at a bound | first overload stage |
+| Event                                                   | Pending reservation                          | Sent record                                                           | None                    |
+| ------------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------- | ----------------------- |
+| A turn starts                                           | kept                                         | kept                                                                  | —                       |
+| A completion is unconfirmed (defined below)             | kept                                         | kept                                                                  | —                       |
+| A turn otherwise finishes normally                      | canceled as a finished turn                  | cleared, unrecorded                                                   | —                       |
+| A turn fails without a limit                            | kept                                         | kept                                                                  | —                       |
+| A turn is stopped                                       | kept                                         | kept                                                                  | —                       |
+| A turn stops at a limit                                 | planned again as a limit reservation, below  | a new limit reservation, one more continue counted                    | a new limit reservation |
+| A turn ends with a detected provider overload (Labs on) | kept without counting or resampling its time | next overload stage, one more continue counted, or give up at a bound | first overload stage    |
 
 A completion is unconfirmed when the hook has a nonblank turn ID, at least one provider row in the latest 20 timeline items has a nonblank turn ID, and no provider row matches the hook. This can happen when Claude receives a background subagent's result. A completion is also unconfirmed if a provider row precedes the first match and, from that match onward, every provider row has the hook's ID and is a `task_notification` tool call with `metadata.synthetic` set to `true` and `metadata.source` set to `claude_task_notification`. Ignore plugin rows in both checks. A matching prompt alone counts as a row, even if the command produced no output. Without a nonblank hook ID or any provider ID, use the usual turn-end rules.
 
@@ -105,17 +105,17 @@ Planning a pending reservation again keeps its switch and extra instructions, an
 
 Apply these checks in order. Stop at the first blocking outcome. A wait keeps the reservation pending. A cancellation or skip ends it.
 
-| Check | Blocking outcome |
-| --- | --- |
-| Labs for overloads, then provider settings | Wait if unreadable. Cancel if off. |
-| Provider CLI | Cancel if unsupported or different from the saved CLI. |
-| Live Paseo subagent | Cancel as `subagent` before reading workspace or usage. |
-| Background resumes off | Cancel as `background_off` if the stored background flag is true, even for a missing agent. Otherwise check the live agent's background status when available. |
-| Agent and conversation | Cancel if missing, archived, on another provider or model, or if a [new message](#new-messages) is visible on the agent. |
-| Agent state | Cancel on startup or pending permission or input. A closed session can reopen. An active turn waits indefinitely without a usage lookup, even with the reservation switched off. |
-| Reservation switch | Skip if off. |
-| [Account and route](accounts.md) | Cancel API billing or changed identity. Wait on required evidence that cannot be verified. |
-| Usage and reset | Postpone for exhausted or unverified usage or a future stated reset. Use the next renewal or verification time and clear the user-chosen time flag. Confirmed exhaustion converts an overload to a limit and clears its stage. Uncertainty preserves the stage. |
+| Check                                      | Blocking outcome                                                                                                                                                                                                                                                |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Labs for overloads, then provider settings | Wait if unreadable. Cancel if off.                                                                                                                                                                                                                              |
+| Provider CLI                               | Cancel if unsupported or different from the saved CLI.                                                                                                                                                                                                          |
+| Live Paseo subagent                        | Cancel as `subagent` before reading workspace or usage.                                                                                                                                                                                                         |
+| Background resumes off                     | Cancel as `background_off` if the stored background flag is true, even for a missing agent. Otherwise check the live agent's background status when available.                                                                                                  |
+| Agent and conversation                     | Cancel if missing, archived, on another provider or model, or if a [new message](#new-messages) is visible on the agent.                                                                                                                                        |
+| Agent state                                | Cancel on startup or pending permission or input. A closed session can reopen. An active turn waits indefinitely without a usage lookup, even with the reservation switched off.                                                                                |
+| Reservation switch                         | Skip if off.                                                                                                                                                                                                                                                    |
+| [Account and route](accounts.md)           | Cancel API billing or changed identity. Wait on required evidence that cannot be verified.                                                                                                                                                                      |
+| Usage and reset                            | Postpone for exhausted or unverified usage or a future stated reset. Use the next renewal or verification time and clear the user-chosen time flag. Confirmed exhaustion converts an overload to a limit and clears its stage. Uncertainty preserves the stage. |
 
 ### Final checks and delivery
 
@@ -129,11 +129,11 @@ If the final identity check cannot confirm the account and has not established a
 
 Apply the same cancellation rules and send the same prompt. Only these decisions differ.
 
-| Condition | Manual action |
-| --- | --- |
-| Future reset in the notice | Ignore the notice time. Still require current [provider checks](accounts.md). |
-| Reservation switched off | Allow delivery. |
-| Active turn | Report that the agent is working. Leave the reservation unchanged. |
+| Condition                                   | Manual action                                                                                            |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Future reset in the notice                  | Ignore the notice time. Still require current [provider checks](accounts.md).                            |
+| Reservation switched off                    | Allow delivery.                                                                                          |
+| Active turn                                 | Report that the agent is working. Leave the reservation unchanged.                                       |
 | Usage exhausted or verification unavailable | Report the reason. Preserve time, switch, kind and stage, saving any newly verified identity or session. |
 
 ### Session changes and claims
@@ -160,10 +160,10 @@ The prompt can be replaced under **Continue prompt** in the plugin's settings. S
 
 The `resume.overloadRetry` setting defaults to false. It enables Codex, Claude and Antigravity capacity retries only after a live final turn-end event, after the CLI has finished its own retries. Limit detection always runs first. The startup scan does not detect overloads. Persisted overload reservations still survive restart.
 
-| Provider | Required final evidence |
-| --- | --- |
-| Codex | Failure with the exact [capacity notice](../server/stops/fixtures/overload-codex.json). |
-| Claude | Failure code `overloaded_error`, or a final `API Error:` notice of at most 300 characters with a 529 status, repeated 529 give-up or `overloaded_error` body. A completed turn can qualify through its closing assistant message. A suggestion to switch models does not qualify on its own. |
+| Provider    | Required final evidence                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex       | Failure with the exact [capacity notice](../server/stops/fixtures/overload-codex.json).                                                                                                                                                                                                                                                                                                                                                           |
+| Claude      | Failure code `overloaded_error`, or a final `API Error:` notice of at most 300 characters with a 529 status, repeated 529 give-up or `overloaded_error` body. A completed turn can qualify through its closing assistant message. A suggestion to switch models does not qualify on its own.                                                                                                                                                      |
 | Antigravity | Failure code `MODEL_CAPACITY_EXHAUSTED`, or a failure message containing the executor's 503 with that reason. A completed turn can qualify when its whole closing assistant message is the CLI's notice: one line of at most 800 characters that starts with `⚠` and ends with that 503 error. Ordinary answers that mention the error do not qualify, but the plugin cannot tell an answer that repeats the whole notice from the notice itself. |
 
 Billing, context, authentication and permission errors override a capacity match. Exclude canceled turns, generic server errors, stream interruptions, policy capacity and Flex capacity.
@@ -194,12 +194,12 @@ New reservations start enabled. Turning one off keeps it visible and reversible 
 
 **+10m** adds ten minutes to the scheduled time. Disable delays outside the allowed range. Saving a different time enables the reservation. Moving a verification wait changes only when verification runs.
 
-| Editor decision | Rule |
-| --- | --- |
-| Days | Fix Today, Tomorrow and any later reservation day at opening, even across midnight. Open on the scheduled minute, using today for a past time. |
-| Unchanged value | Always allow Save. Close without recording a change, preserving seconds and switch state. |
-| New value | Check while editing and again on Save. Allow from one minute ahead or two minutes after reset, whichever is later, through seven days and one hour ahead. |
-| Invalid value | Keep the editor open and explain why. **Too early** offers the first valid whole minute. |
+| Editor decision | Rule                                                                                                                                                      |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Days            | Fix Today, Tomorrow and any later reservation day at opening, even across midnight. Open on the scheduled minute, using today for a past time.            |
+| Unchanged value | Always allow Save. Close without recording a change, preserving seconds and switch state.                                                                 |
+| New value       | Check while editing and again on Save. Allow from one minute ahead or two minutes after reset, whichever is later, through seven days and one hour ahead. |
+| Invalid value   | Keep the editor open and explain why. **Too early** offers the first valid whole minute.                                                                  |
 
 The **Auto Resume** header counts the agents that will continue, or, when none will, the agents waiting for verification. Below it, **Next at** names the earliest continue and **Next check at** the earliest verification check among reservations that are on. When both exist, both times are shown, the earlier first (**Next check 19:58 · Next at 21:45**). When they fall in the same minute it reads **Next check and resume at**. Reservations that are off add a skipped count. A reservation being sent is counted like any other, by its switch and whether it waits for verification, until it leaves the list. All turned off shows **All turned off** with no time.
 
@@ -215,11 +215,11 @@ Conversations with a reservation have an **Auto Resume** composer pill. It shows
 
 On Paseo 0.23 and later, what an account can do with reservations follows its Paseo permissions. Role names play no part. Older versions check no account.
 
-| Paseo permission | What it allows |
-| --- | --- |
-| `workspace.read` | See the reservations and **Recent activity** of the conversations within the account’s reach |
+| Paseo permission                       | What it allows                                                                                                      |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `workspace.read`                       | See the reservations and **Recent activity** of the conversations within the account’s reach                        |
 | `workspace.write` and `workspace.read` | Also change those reservations and use **Resume now**, including on reservations that came from someone else’s work |
-| `daemon.manage` | Also use the plugin’s settings: providers, trusted gateways, the continue prompt and Labs |
+| `daemon.manage`                        | Also use the plugin’s settings: providers, trusted gateways, the continue prompt and Labs                           |
 
 - **Reach.** Confirm the exact conversation with the account’s own access, including its limits to projects, workspaces and folders. Leave out what it cannot read from lists, counts and change events. An account that manages the host keeps the reservations and results of agents that are gone or cannot be read just now, but not of those Paseo refuses it.
 - **Changes.** Confirm write access again when a change waited longer than a second for saved reservations. Refuse a conversation out of reach the same way as one that does not exist. Turning all on or off skips the ones the account may not change.
@@ -230,10 +230,10 @@ On Paseo 0.23 and later, what an account can do with reservations follows its Pa
 
 ### Editing a reservation
 
-| Action | If the reservation moved since display |
-| --- | --- |
-| Change time, switch or confirm **Resume now** | Refuse the stale action. Show tentative list changes only while the displayed reservation and time still match. Refresh after a bulk switch and report how many changed. |
-| Save **extra instructions** (up to 2,000 characters) | Accept while the same reservation is pending. Preserve its time and switch. Reject a stale save and keep the text until the editor closes. |
+| Action                                               | If the reservation moved since display                                                                                                                                   |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Change time, switch or confirm **Resume now**        | Refuse the stale action. Show tentative list changes only while the displayed reservation and time still match. Refresh after a bulk switch and report how many changed. |
+| Save **extra instructions** (up to 2,000 characters) | Accept while the same reservation is pending. Preserve its time and switch. Reject a stale save and keep the text until the editor closes.                               |
 
 Open instructions from the list row or conversation. Only one editor can open at a time. While editing instructions, other rows retain delays and switches. The conversation disables delays, time editing and **Resume now**. Escape cancels a time edit. It closes instructions only if the text is unchanged after trimming.
 
@@ -253,10 +253,10 @@ Rows in **Auto Resume** and **Recent activity** name their provider by its curre
 
 Refresh on changes, after local scheduling actions and every two minutes to pick up moves and renames. Opening or reconnecting a subscription supplies current state. Conversation controls share the sidebar schedule. Place reservations in the agent's current workspace, including background workspaces, without listing unrelated conversations.
 
-| Surface | Subscription ends | Read fails |
-| --- | --- | --- |
-| Composer directory | Refresh immediately. Retry after 5, 15 and 60 seconds, then every minute. When access is refused, retry every minute. | Show **Unavailable** instead of a time. |
-| Open screen | Refresh immediately. Keep periodic refresh until reopened. | For a failure other than refused access, keep the list with a stale warning and **Try again**. Conversation controls retain the loaded reservation, disable changes and offer retry. |
+| Surface            | Subscription ends                                                                                                     | Read fails                                                                                                                                                                           |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Composer directory | Refresh immediately. Retry after 5, 15 and 60 seconds, then every minute. When access is refused, retry every minute. | Show **Unavailable** instead of a time.                                                                                                                                              |
+| Open screen        | Refresh immediately. Keep periodic refresh until reopened.                                                            | For a failure other than refused access, keep the list with a stale warning and **Try again**. Conversation controls retain the loaded reservation, disable changes and offer retry. |
 
 ### Provider and agent eligibility
 
@@ -315,12 +315,12 @@ The current direct CLI login can verify a stop the plugin recovered without an o
 
 The plugin reads agent state, recent timeline notices and the times of recently recorded prompts, provider configuration and configured launch environments through Paseo. It reads CLI login stores and runs read-only status probes to identify the authentication actually in use.
 
-| Route | External requests |
-| --- | --- |
-| Codex | ChatGPT usage at `chatgpt.com`, directly for a login or via the app-server for an access token. |
-| Claude | OAuth profile and, when applicable, usage at `api.anthropic.com`. [Token scope](accounts.md#claude) determines whether usage is readable. |
-| Trusted gateway | Only [codex-lb](accounts.md#route-and-usage) can receive a usage request with its configured key. |
-| OpenCode Go | Go usage at `opencode.ai` with the selected key. |
+| Route           | External requests                                                                                                                         |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex           | ChatGPT usage at `chatgpt.com`, directly for a login or via the app-server for an access token.                                           |
+| Claude          | OAuth profile and, when applicable, usage at `api.anthropic.com`. [Token scope](accounts.md#claude) determines whether usage is readable. |
+| Trusted gateway | Only [codex-lb](accounts.md#route-and-usage) can receive a usage request with its configured key.                                         |
+| OpenCode Go     | Go usage at `opencode.ai` with the selected key.                                                                                          |
 
 The plugin does not refresh or rewrite login stores, purchase credits or enable overages. Status/usage checks create no model turns. Tokens, the gateway key and OpenCode's Console or Go keys are not saved in jobs, logged or included in the continue prompt. For account verification, jobs may store one-way fingerprints of an automation token, a gateway route, and the public selection of an added account. A presence flag or fingerprint is not a credential.
 
@@ -332,14 +332,14 @@ Continue prompts are sent through Paseo to the existing agent and its provider. 
 
 ### Stored records
 
-| Stored data | Location |
-| --- | --- |
-| Resume jobs, CLI, hashed account/model identity (and OpenCode Go credential/model identity), sanitized launch/store selectors, Keychain lookup username, boolean credential-presence flags, one-way fingerprints of automation tokens and session gateway routes, and reservations' extra instructions until they are sent or the reservation ends | `$PASEO_HOME/plugin-data/usage-auto-resume/jobs.json` |
-| Agent ID and provider of a [settled stop](#startup-scan), and the time up to which it covers prompts, until the agent's next reservation | `$PASEO_HOME/plugin-data/usage-auto-resume/jobs.json` |
-| Agent ID and provider for an unresolved route conflict until a fresh session opens or the agent is forgotten | `$PASEO_HOME/plugin-data/usage-auto-resume/route-conflicts.json` |
-| Recent activity: result and reason, agent ID, provider and the conversation title when recorded, kept for 24 hours | `$PASEO_HOME/plugin-data/usage-auto-resume/history.json` |
-| Provider switches, the background-agents switch and each provider's trusted gateway base URLs | `$PASEO_HOME/plugin-settings/usage-auto-resume/providers.json` |
-| Continue prompt (`null` uses the default) and Labs overload switch (default false) | `$PASEO_HOME/plugin-settings/usage-auto-resume/resume.json` |
+| Stored data                                                                                                                                                                                                                                                                                                                                        | Location                                                         |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Resume jobs, CLI, hashed account/model identity (and OpenCode Go credential/model identity), sanitized launch/store selectors, Keychain lookup username, boolean credential-presence flags, one-way fingerprints of automation tokens and session gateway routes, and reservations' extra instructions until they are sent or the reservation ends | `$PASEO_HOME/plugin-data/usage-auto-resume/jobs.json`            |
+| Agent ID and provider of a [settled stop](#startup-scan), and the time up to which it covers prompts, until the agent's next reservation                                                                                                                                                                                                           | `$PASEO_HOME/plugin-data/usage-auto-resume/jobs.json`            |
+| Agent ID and provider for an unresolved route conflict until a fresh session opens or the agent is forgotten                                                                                                                                                                                                                                       | `$PASEO_HOME/plugin-data/usage-auto-resume/route-conflicts.json` |
+| Recent activity: result and reason, agent ID, provider and the conversation title when recorded, kept for 24 hours                                                                                                                                                                                                                                 | `$PASEO_HOME/plugin-data/usage-auto-resume/history.json`         |
+| Provider switches, the background-agents switch and each provider's trusted gateway base URLs                                                                                                                                                                                                                                                      | `$PASEO_HOME/plugin-settings/usage-auto-resume/providers.json`   |
+| Continue prompt (`null` uses the default) and Labs overload switch (default false)                                                                                                                                                                                                                                                                 | `$PASEO_HOME/plugin-settings/usage-auto-resume/resume.json`      |
 
 ### Storage failures
 

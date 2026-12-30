@@ -1,12 +1,24 @@
-import { trustedUrls, type ProviderSettings, type TrustedGateways, type UsageSource } from "../../shared/settings";
+import {
+  trustedUrls,
+  type ProviderSettings,
+  type TrustedGateways,
+  type UsageSource,
+} from "../../shared/settings";
 import { onGateway, type SubscriptionCheck } from "./quota";
 import { routeFingerprint } from "../session/session-launch";
 
 type BoundGateway = { cli?: UsageSource; gatewayUrl?: string };
 type ProviderGateway = BoundGateway & { provider: string };
 
-const trustRemoved = ({ provider, cli, gatewayUrl }: ProviderGateway, settings: Pick<ProviderSettings, "trustedGateways">): boolean =>
-  !!cli && !!gatewayUrl && !trustedUrls(settings.trustedGateways, provider, cli).some((url) => routeFingerprint(url) === gatewayUrl);
+const trustRemoved = (
+  { provider, cli, gatewayUrl }: ProviderGateway,
+  settings: Pick<ProviderSettings, "trustedGateways">,
+): boolean =>
+  !!cli &&
+  !!gatewayUrl &&
+  !trustedUrls(settings.trustedGateways, provider, cli).some(
+    (url) => routeFingerprint(url) === gatewayUrl,
+  );
 
 export interface ProviderTrust {
   readonly settings: ProviderSettings;
@@ -29,8 +41,9 @@ export interface GatewayTrust {
 }
 
 const changedProviders = (left: TrustedGateways, right: TrustedGateways): string[] =>
-  [...new Set([...Object.keys(left), ...Object.keys(right)])]
-    .filter((provider) => JSON.stringify(left[provider]) !== JSON.stringify(right[provider]));
+  [...new Set([...Object.keys(left), ...Object.keys(right)])].filter(
+    (provider) => JSON.stringify(left[provider]) !== JSON.stringify(right[provider]),
+  );
 
 interface Revisions {
   readonly shared: number;
@@ -43,14 +56,17 @@ const sameRevision = (left: Revisions, right: Revisions, provider: string): bool
 export function createGatewayTrust(source: () => Promise<ProviderSettings | null>): GatewayTrust {
   let last: TrustedGateways | null | undefined;
   let now: Revisions = { shared: 0, own: new Map() };
-  const trustIn = (settings: ProviderSettings | null) => settings && (settings.trustedGateways ?? {});
-  const isLast = (next: TrustedGateways | null) => last && next ? !changedProviders(last, next).length : last === next;
+  const trustIn = (settings: ProviderSettings | null) =>
+    settings && (settings.trustedGateways ?? {});
+  const isLast = (next: TrustedGateways | null) =>
+    last && next ? !changedProviders(last, next).length : last === next;
   const observe = (settings: ProviderSettings | null): void => {
     const next = trustIn(settings);
     if (isLast(next)) return;
     if (last && next) {
       const own = new Map(now.own);
-      for (const provider of changedProviders(last, next)) own.set(provider, (own.get(provider) ?? 0) + 1);
+      for (const provider of changedProviders(last, next))
+        own.set(provider, (own.get(provider) ?? 0) + 1);
       now = { ...now, own };
     } else now = { ...now, shared: now.shared + (last === undefined ? 0 : 1) };
     last = next;
@@ -74,7 +90,8 @@ export function createGatewayTrust(source: () => Promise<ProviderSettings | null
     const found = now;
     if (provider === undefined) return settings;
     if (!settings) return null;
-    const unchanged = () => sameRevision(began, ended, provider) && sameRevision(found, now, provider);
+    const unchanged = () =>
+      sameRevision(began, ended, provider) && sameRevision(found, now, provider);
     return {
       settings,
       unchanged,

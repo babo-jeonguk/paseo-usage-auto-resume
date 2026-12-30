@@ -1,9 +1,9 @@
-import { setTimeout as sleep } from 'node:timers/promises';
+import { setTimeout as sleep } from "node:timers/promises";
 
 export const realClock = { now: () => performance.now(), sleep: (ms) => sleep(ms) };
 
 export class WaitTimedOut extends Error {
-  name = 'WaitTimedOut';
+  name = "WaitTimedOut";
 
   constructor(label, timeout, cause) {
     super(`Timed out: ${label} after ${timeout} ms`, { cause });
@@ -11,7 +11,12 @@ export class WaitTimedOut extends Error {
   }
 }
 
-export async function poll(look, label, timeout, { clock = realClock, retry = () => false, every = 150 } = {}) {
+export async function poll(
+  look,
+  label,
+  timeout,
+  { clock = realClock, retry = () => false, every = 150 } = {},
+) {
   const until = clock.now() + timeout;
   let refused;
   for (;;) {

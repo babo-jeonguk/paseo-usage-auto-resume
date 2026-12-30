@@ -1,0 +1,82 @@
+minimum_pre_commit_version: "4.7.0"
+default_language_version:
+  python: python3
+repos:
+  - repo: local
+    hooks:
+      - id: trailing-whitespace
+        name: Trailing whitespace
+        language: system
+        entry: trailing-whitespace-fixer --markdown-linebreak-ext=md
+        types: [text]
+        exclude: '\.patch$'
+      - id: end-of-file-fixer
+        name: Final newline
+        language: system
+        entry: end-of-file-fixer
+        types: [text]
+      - id: check-yaml
+        name: YAML syntax
+        language: system
+        entry: check-yaml
+        types: [yaml]
+      - id: check-json
+        name: JSON syntax
+        language: system
+        entry: check-json
+        types: [json]
+      - id: check-merge-conflict
+        name: Merge conflicts
+        language: system
+        entry: check-merge-conflict --assume-in-merge
+        types: [text]
+      - id: check-added-large-files
+        name: New large files
+        language: system
+        entry: check-added-large-files
+      - id: detect-private-key
+        name: Private keys
+        language: system
+        entry: detect-private-key
+        types: [text]
+      - id: zizmor
+        name: GitHub Actions security
+        language: system
+        entry: zizmor --offline .github/workflows
+        files: '^\.github/'
+        pass_filenames: false
+      - id: typos
+        name: Spelling
+        language: system
+        entry: typos --force-exclude
+        types: [text]
+      - id: docs
+        name: Markdown links and structure
+        language: system
+        entry: npm run check:docs
+        always_run: true
+        pass_filenames: false
+      - id: eslint
+        name: ESLint
+        language: system
+        entry: eslint --max-warnings 0
+        files: '\.[cm]?[jt]sx?$'
+        require_serial: true
+      - id: typecheck
+        name: TypeScript
+        language: system
+        entry: npm run typecheck
+        files: '\.([cm]?[jt]sx?|json)$'
+        pass_filenames: false
+      - id: knip
+        name: Unused code and import cycles
+        language: system
+        entry: npm run knip
+        files: '\.([cm]?[jt]sx?|json|ya?ml)$'
+        pass_filenames: false
+      - id: prettier
+        name: Formatting
+        language: system
+        entry: prettier --check --ignore-unknown
+        files: '\.([cm]?[jt]sx?|json|ya?ml|md|css|html)$'
+        require_serial: true

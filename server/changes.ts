@@ -14,7 +14,9 @@ export function createChangeFeed() {
     },
     subscribe(listener: (agentId: string) => void): () => void {
       listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }
@@ -24,7 +26,11 @@ export type ChangeFeed = ReturnType<typeof createChangeFeed>;
 export function createChangeSubscriptions(feed: ChangeFeed) {
   const active = new Set<() => void>();
   return {
-    listen(subscriber: { push(revision: number): Promise<void>; signal: AbortSignal; account?: Account }): Promise<void> {
+    listen(subscriber: {
+      push(revision: number): Promise<void>;
+      signal: AbortSignal;
+      account?: Account;
+    }): Promise<void> {
       if (subscriber.signal.aborted) return Promise.resolve();
       return new Promise<void>((resolve, reject) => {
         let open = true;
@@ -70,5 +76,3 @@ export function createChangeSubscriptions(feed: ChangeFeed) {
     },
   };
 }
-
-export type ChangeSubscriptions = ReturnType<typeof createChangeSubscriptions>;

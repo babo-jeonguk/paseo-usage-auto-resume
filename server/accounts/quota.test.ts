@@ -7,7 +7,11 @@ const SOON = "2026-10-06T04:00:00.000Z";
 const LATER = "2026-10-06T05:00:00.000Z";
 const PAST = "2026-10-06T02:00:00.000Z";
 
-const check = (fields: Partial<SubscriptionCheck> = {}): SubscriptionCheck => ({ auth: "subscription", status: "ready", ...fields });
+const check = (fields: Partial<SubscriptionCheck> = {}): SubscriptionCheck => ({
+  auth: "subscription",
+  status: "ready",
+  ...fields,
+});
 const full = (id: string, resetAt: string | null) => ({ id, usedPct: 100, resetAt });
 const partial = (id: string, resetAt: string | null) => ({ id, usedPct: 99.9, resetAt });
 
@@ -18,22 +22,33 @@ test("an unknown check carries neither identity nor windows", () => {
 test("unverified auth outranks a ready or limited status", () => {
   for (const auth of ["api", "unknown"] as const) {
     for (const status of ["ready", "limited", "unknown"] as const) {
-      assert.deepEqual(usageHold(check({ auth, status, windows: [full("w", LATER)] }), AT), { kind: "unverified", waiting: "auth" });
+      assert.deepEqual(usageHold(check({ auth, status, windows: [full("w", LATER)] }), AT), {
+        kind: "unverified",
+        waiting: "auth",
+      });
     }
   }
 });
 
 test("the reported status, not incidental windows, selects the hold", () => {
-  assert.deepEqual(usageHold(check({ status: "ready", windows: [full("w", LATER)] }), AT), { kind: "ready" });
-  assert.deepEqual(usageHold(check({ status: "unknown", windows: [full("w", LATER)] }), AT), { kind: "unverified", waiting: "usage" });
-  assert.deepEqual(usageHold(check({ status: "limited", windows: [partial("w", LATER)] }), AT), { kind: "used_up", renews: null });
+  assert.deepEqual(usageHold(check({ status: "ready", windows: [full("w", LATER)] }), AT), {
+    kind: "ready",
+  });
+  assert.deepEqual(usageHold(check({ status: "unknown", windows: [full("w", LATER)] }), AT), {
+    kind: "unverified",
+    waiting: "usage",
+  });
+  assert.deepEqual(usageHold(check({ status: "limited", windows: [partial("w", LATER)] }), AT), {
+    kind: "used_up",
+    renews: null,
+  });
 });
 
 test("only exhausted windows count, and every one of them needs a reset strictly ahead", () => {
   const renews = (windows: SubscriptionCheck["windows"]) => {
     const hold = usageHold(check({ status: "limited", windows }), AT);
     assert.equal(hold.kind, "used_up");
-    return hold.kind === "used_up" ? hold.renews?.toISOString() ?? null : undefined;
+    return hold.kind === "used_up" ? (hold.renews?.toISOString() ?? null) : undefined;
   };
   assert.equal(renews([full("a", SOON), full("b", LATER)]), LATER);
   assert.equal(renews([full("b", LATER), full("a", SOON)]), LATER);
@@ -54,17 +69,52 @@ test("an automatic attempt continues only when ready with no stated reset still 
   assert.deepEqual(autoDelay(check(), AT, PAST), { kind: "continue" });
   assert.deepEqual(autoDelay(check(), AT, AT.toISOString()), { kind: "continue" });
   assert.deepEqual(autoDelay(check(), AT, "not a date"), { kind: "continue" });
-  assert.deepEqual(autoDelay(check(), AT, SOON), { kind: "postpone", renewsAt: new Date(SOON), waiting: "usage", usedUp: false });
+  assert.deepEqual(autoDelay(check(), AT, SOON), {
+    kind: "postpone",
+    renewsAt: new Date(SOON),
+    waiting: "usage",
+    usedUp: false,
+  });
 });
 
 test("an automatic attempt honors a stated reset only once the account is verified", () => {
-  assert.deepEqual(autoDelay(check({ auth: "unknown" }), AT, SOON), { kind: "postpone", renewsAt: null, waiting: "auth", usedUp: false });
-  assert.deepEqual(autoDelay(check({ status: "unknown" }), AT, SOON), { kind: "postpone", renewsAt: new Date(SOON), waiting: "usage", usedUp: false });
-  assert.deepEqual(autoDelay(check({ status: "unknown" }), AT, null), { kind: "postpone", renewsAt: null, waiting: "usage", usedUp: false });
+  assert.deepEqual(autoDelay(check({ auth: "unknown" }), AT, SOON), {
+    kind: "postpone",
+    renewsAt: null,
+    waiting: "auth",
+    usedUp: false,
+  });
+  assert.deepEqual(autoDelay(check({ status: "unknown" }), AT, SOON), {
+    kind: "postpone",
+    renewsAt: new Date(SOON),
+    waiting: "usage",
+    usedUp: false,
+  });
+  assert.deepEqual(autoDelay(check({ status: "unknown" }), AT, null), {
+    kind: "postpone",
+    renewsAt: null,
+    waiting: "usage",
+    usedUp: false,
+  });
 });
 
 test("used-up usage waits for its own renewal, never the notice's", () => {
-  assert.deepEqual(autoDelay(check({ status: "limited", windows: [full("w", LATER)] }), AT, SOON), { kind: "postpone", renewsAt: new Date(LATER), waiting: "usage", usedUp: true });
-  assert.deepEqual(autoDelay(check({ status: "limited", windows: [full("w", SOON)] }), AT, LATER), { kind: "postpone", renewsAt: new Date(SOON), waiting: "usage", usedUp: true });
-  assert.deepEqual(autoDelay(check({ status: "limited", windows: [full("w", "bad")] }), AT, SOON), { kind: "postpone", renewsAt: null, waiting: "usage", usedUp: true });
+  assert.deepEqual(autoDelay(check({ status: "limited", windows: [full("w", LATER)] }), AT, SOON), {
+    kind: "postpone",
+    renewsAt: new Date(LATER),
+    waiting: "usage",
+    usedUp: true,
+  });
+  assert.deepEqual(autoDelay(check({ status: "limited", windows: [full("w", SOON)] }), AT, LATER), {
+    kind: "postpone",
+    renewsAt: new Date(SOON),
+    waiting: "usage",
+    usedUp: true,
+  });
+  assert.deepEqual(autoDelay(check({ status: "limited", windows: [full("w", "bad")] }), AT, SOON), {
+    kind: "postpone",
+    renewsAt: null,
+    waiting: "usage",
+    usedUp: true,
+  });
 });

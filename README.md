@@ -8,7 +8,7 @@ If Codex, Claude, Antigravity or OpenCode hits a usage limit in the middle of a 
 
 ![Auto Resume in Paseo with reservations grouped by day and recent activity](assets/auto-resume.png)
 
-*Paseo web app with sample reservations.*
+_Paseo web app with sample reservations._
 
 ## How it works
 
@@ -25,12 +25,12 @@ At the scheduled time, the plugin checks whether it can send the message. If the
 - Sign in to the provider CLI on the daemon host or configure a [trusted gateway](#trusted-gateways) for Claude or Codex.
 - **OpenCode 2.2.2 or later** for OpenCode agents.
 
-| Provider | Before sending |
-| --- | --- |
-| Codex | Checks remaining ChatGPT usage, including for workspace access tokens. |
-| Claude | Checks remaining claude.ai usage. If Claude confirms that a [setup token](docs/accounts.md#claude) cannot read the profile, the plugin follows the limit notice instead. It does the same for an [OAuth token stored in Paseo](docs/accounts.md#accounts-added-in-paseo), which it cannot read. Other verification failures delay the resume. |
-| Antigravity | Follows the limit notice without a quota check. |
-| OpenCode | Checks Go usage. For free models, uses the free-usage limit and reset information recorded by OpenCode. |
+| Provider    | Before sending                                                                                                                                                                                                                                                                                                                                |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex       | Checks remaining ChatGPT usage, including for workspace access tokens.                                                                                                                                                                                                                                                                        |
+| Claude      | Checks remaining claude.ai usage. If Claude confirms that a [setup token](docs/accounts.md#claude) cannot read the profile, the plugin follows the limit notice instead. It does the same for an [OAuth token stored in Paseo](docs/accounts.md#accounts-added-in-paseo), which it cannot read. Other verification failures delay the resume. |
+| Antigravity | Follows the limit notice without a quota check.                                                                                                                                                                                                                                                                                               |
+| OpenCode    | Checks Go usage. For free models, uses the free-usage limit and reset information recorded by OpenCode.                                                                                                                                                                                                                                       |
 
 The plugin excludes known API billing routes. Parent agents manage their own subagents. See [account verification](docs/accounts.md) for supported sign-ins and exceptions.
 
@@ -54,14 +54,14 @@ If you share the host with others on Paseo 0.23 or later, they see the reservati
 
 If you see **Waiting for account verification** or **Waiting for usage verification**, the time shown is the next check. The plugin waits for verification before sending.
 
-| Action | In Auto Resume |
-| --- | --- |
-| Skip this resume | Turn off its switch. You can turn it back on before it's due. |
-| Change several at once | Use the header switch for all pending resumes shown. |
-| Resume later | Select **+10m** or choose a time. Changing the time turns the resume on. |
-| Add a one-time message | Add **Extra instructions** to the reservation. |
+| Action                     | In Auto Resume                                                                                                                                                                  |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Skip this resume           | Turn off its switch. You can turn it back on before it's due.                                                                                                                   |
+| Change several at once     | Use the header switch for all pending resumes shown.                                                                                                                            |
+| Resume later               | Select **+10m** or choose a time. Changing the time turns the resume on.                                                                                                        |
+| Add a one-time message     | Add **Extra instructions** to the reservation.                                                                                                                                  |
 | Return to the conversation | Select the arrow on a reservation or in **Recent activity**, when available. Your sidebar filters stay as they are, so the conversation may open without appearing in the list. |
-| Check what happened | Expand **Recent activity** for results from the last 24 hours. |
+| Check what happened        | Expand **Recent activity** for results from the last 24 hours.                                                                                                                  |
 
 In the conversation, select **Auto Resume** beside the message box. If your limit lifted early, select **Resume now** and confirm. This also works when the switch is off. Required account and usage checks still apply.
 

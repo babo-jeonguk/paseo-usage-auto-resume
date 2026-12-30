@@ -16,18 +16,40 @@ test("versions order by their core, then a prerelease below its release", () => 
   assert.equal(compareVersions("0.16.1", "0.16.1"), 0);
   assert.equal(compareVersions("0.17.0-beta.1", "0.16.1"), 1);
   assert.equal(compareVersions("0.17.0-beta.1", "0.17.0"), -1);
-  assert.equal(compareVersions("0.17.0-beta.2", "0.17.0-beta.10"), -1, "numeric identifiers compare as numbers");
+  assert.equal(
+    compareVersions("0.17.0-beta.2", "0.17.0-beta.10"),
+    -1,
+    "numeric identifiers compare as numbers",
+  );
   assert.equal(compareVersions("0.17.0-beta.2", "0.17.0-beta.2"), 0);
-  assert.equal(compareVersions("0.17.0-beta", "0.17.0-beta.1"), -1, "a shorter prerelease sorts first");
+  assert.equal(
+    compareVersions("0.17.0-beta", "0.17.0-beta.1"),
+    -1,
+    "a shorter prerelease sorts first",
+  );
   assert.throws(() => compareVersions("next", "0.16.1"));
 });
 
 test("a new line's betas and its first release are watched; patches are not", () => {
-  assert.deepEqual(watchedReleases({ latest: "0.16.1", beta: "0.17.0-beta.1" }, "0.16.0"), ["0.17.0-beta.1"]);
+  assert.deepEqual(watchedReleases({ latest: "0.16.1", beta: "0.17.0-beta.1" }, "0.16.0"), [
+    "0.17.0-beta.1",
+  ]);
   assert.deepEqual(watchedReleases({ latest: "0.17.0", beta: "0.17.0" }, "0.16.0"), ["0.17.0"]);
-  assert.deepEqual(watchedReleases({ latest: "0.16.2", beta: "0.16.2" }, "0.16.0"), [], "a patch is ignored");
-  assert.deepEqual(watchedReleases({ latest: "0.16.1", beta: "0.16.2-beta.1" }, "0.16.0"), [], "a patch beta is ignored");
-  assert.deepEqual(watchedReleases({ latest: "0.17.0", beta: "0.17.0" }, "0.17.0"), [], "nothing past the pin");
+  assert.deepEqual(
+    watchedReleases({ latest: "0.16.2", beta: "0.16.2" }, "0.16.0"),
+    [],
+    "a patch is ignored",
+  );
+  assert.deepEqual(
+    watchedReleases({ latest: "0.16.1", beta: "0.16.2-beta.1" }, "0.16.0"),
+    [],
+    "a patch beta is ignored",
+  );
+  assert.deepEqual(
+    watchedReleases({ latest: "0.17.0", beta: "0.17.0" }, "0.17.0"),
+    [],
+    "nothing past the pin",
+  );
   assert.deepEqual(
     watchedReleases({ latest: "0.17.0", beta: "0.17.0-beta.2" }, "0.16.0"),
     ["0.17.0"],
@@ -38,7 +60,11 @@ test("a new line's betas and its first release are watched; patches are not", ()
     ["0.17.0", "0.18.0-beta.1"],
     "lines are reported oldest first",
   );
-  assert.deepEqual(watchedReleases({ latest: "0.17.0", beta: "0.17.0" }, "0.17.0-beta.2"), ["0.17.0"], "a beta pin");
+  assert.deepEqual(
+    watchedReleases({ latest: "0.17.0", beta: "0.17.0" }, "0.17.0-beta.2"),
+    ["0.17.0"],
+    "a beta pin",
+  );
   assert.deepEqual(watchedReleases({ latest: "0.17.0" }, "0.16.0"), ["0.17.0"], "no beta tag");
 });
 
@@ -59,7 +85,11 @@ test("later versions of the line comment once on its issue, open or closed", () 
   assert.deepEqual(planActions({ latest: "0.17.0", beta: "0.17.0" }, "0.16.0", [issue]), [
     { kind: "comment", issue: 41, line: "0.17", version: "0.17.0" },
   ]);
-  assert.deepEqual(planActions({ latest: "0.16.1", beta: "0.17.0-beta.1" }, "0.16.0", [issue]), [], "already posted");
+  assert.deepEqual(
+    planActions({ latest: "0.16.1", beta: "0.17.0-beta.1" }, "0.16.0", [issue]),
+    [],
+    "already posted",
+  );
   const other: WatchIssue = { number: 40, line: "0.16", versions: ["0.16.0-beta.1", "0.16.0"] };
   assert.deepEqual(planActions({ latest: "0.16.1", beta: "0.17.0-beta.1" }, "0.16.0", [other]), [
     { kind: "open", line: "0.17", version: "0.17.0-beta.1" },
@@ -72,7 +102,11 @@ test("an issue is read back from the markers its own posts carry", () => {
   assert.match(body, /@maintainer/);
   assert.match(body, /releases\/tag\/v0\.17\.0-beta\.1/);
   assert.match(issueTitle("0.17"), /0\.17/);
-  const comments = [commentBody("0.17.0-beta.2", owner), "Looks fine on my side.", commentBody("0.17.0", undefined)];
+  const comments = [
+    commentBody("0.17.0-beta.2", owner),
+    "Looks fine on my side.",
+    commentBody("0.17.0", undefined),
+  ];
   assert.doesNotMatch(comments[2]!, /@/);
   assert.deepEqual(readIssue(41, [body, ...comments]), {
     number: 41,

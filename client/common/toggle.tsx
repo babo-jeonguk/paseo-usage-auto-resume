@@ -62,14 +62,37 @@ export function Toggle(props: {
       accessibilityLabel={props.accessibilityLabel}
       style={{ opacity: disabled ? 0.5 : 1, minHeight: 28, justifyContent: "center" }}
     >
-      <View style={{ width: TRACK_WIDTH, height: TRACK_HEIGHT, borderRadius: TRACK_HEIGHT / 2, overflow: "hidden" }}>
+      <View
+        style={{
+          width: TRACK_WIDTH,
+          height: TRACK_HEIGHT,
+          borderRadius: TRACK_HEIGHT / 2,
+          overflow: "hidden",
+        }}
+      >
         {/* Paseo's theme has no color for a switch track, which is why a translucent `foregroundMuted` stands in for
             one. */}
         <View
-          style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: theme.colors.foregroundMuted, opacity: 0.35 }}
+          style={{
+            position: "absolute",
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            backgroundColor: theme.colors.foregroundMuted,
+            opacity: 0.35,
+          }}
         />
         <Animated.View
-          style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: theme.colors.accent, opacity: progress }}
+          style={{
+            position: "absolute",
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            backgroundColor: theme.colors.accent,
+            opacity: progress,
+          }}
         />
         <Animated.View
           style={{

@@ -30,7 +30,9 @@ const row = (agentId: string) => ({
 
 test("a write announces its conversation and a no-op update does not", async () => {
   const changes: string[] = [];
-  const store = createJobStore(join(dir, "jobs.json"), (agentId) => { changes.push(agentId); });
+  const store = createJobStore(join(dir, "jobs.json"), (agentId) => {
+    changes.push(agentId);
+  });
 
   await store.update("a1", () => null);
   assert.deepEqual(changes, []);
@@ -51,20 +53,42 @@ test("a row saved before reservations had ids keeps one derived id until a chang
   const path = join(dir, "jobs.json");
   await writeFile(path, JSON.stringify({ version: 1, jobs: [row("a1"), row("a2")] }));
   const store = createJobStore(path);
-  assert.deepEqual((await store.list()).map((job) => job.id), ["a1@2026-10-06T05:02:00.000Z", "a2@2026-10-06T05:02:00.000Z"]);
+  assert.deepEqual(
+    (await store.list()).map((job) => job.id),
+    ["a1@2026-10-06T05:02:00.000Z", "a2@2026-10-06T05:02:00.000Z"],
+  );
   const next = await store.update("a1", edited({ dueAt: "2026-10-06T06:00:00.000Z" }));
   assert.equal(next?.id, "a1@2026-10-06T05:02:00.000Z");
   const saved = JSON.parse(await readFile(path, "utf8")) as { jobs: Array<{ id: string }> };
-  assert.deepEqual(saved.jobs.map((job) => job.id), ["a2@2026-10-06T05:02:00.000Z", "a1@2026-10-06T05:02:00.000Z"], "the changed row goes last");
-  assert.match((await store.update("a3", () => row("a3")))?.id ?? "", /^[0-9a-f-]{36}$/, "a new reservation gets its own");
+  assert.deepEqual(
+    saved.jobs.map((job) => job.id),
+    ["a2@2026-10-06T05:02:00.000Z", "a1@2026-10-06T05:02:00.000Z"],
+    "the changed row goes last",
+  );
+  assert.match(
+    (await store.update("a3", () => row("a3")))?.id ?? "",
+    /^[0-9a-f-]{36}$/,
+    "a new reservation gets its own",
+  );
 });
 
 test("a saved field this version cannot read is dropped or mapped alone, and reading writes nothing", async () => {
   const path = join(dir, "jobs.json");
-  const text = JSON.stringify({ version: 1, jobs: [
-    { ...row("a1"), id: "r1", waiting: "credits", note: "x".repeat(2000), addedLater: 1 },
-    { ...row("a2"), id: "r2", waiting: "weather", claimId: 7, cli: "gemini", gatewayUrl: 7, userChosenTime: false },
-  ] });
+  const text = JSON.stringify({
+    version: 1,
+    jobs: [
+      { ...row("a1"), id: "r1", waiting: "credits", note: "x".repeat(2000), addedLater: 1 },
+      {
+        ...row("a2"),
+        id: "r2",
+        waiting: "weather",
+        claimId: 7,
+        cli: "gemini",
+        gatewayUrl: 7,
+        userChosenTime: false,
+      },
+    ],
+  });
   await writeFile(path, text);
   const rows = await createJobStore(path).list();
   assert.equal(Object.hasOwn(rows[0]!, "addedLater"), false);
@@ -77,13 +101,27 @@ test("a saved field this version cannot read is dropped or mapped alone, and rea
 
 test("a settled stop is no reservation, and stays through other changes until its agent has a new one", async () => {
   const store = createJobStore(join(dir, "jobs.json"));
-  const settled = (agentId: string, through: string) => ({ state: "settled" as const, agentId, provider: "codex", through });
+  const settled = (agentId: string, through: string) => ({
+    state: "settled" as const,
+    agentId,
+    provider: "codex",
+    through,
+  });
   const first = settled("a1", "2026-10-06T05:02:00.000Z");
   await store.update("a1", () => first);
-  assert.equal(await store.update("a1", (current) => { assert.deepEqual(current, first); return undefined; }), null);
+  assert.equal(
+    await store.update("a1", (current) => {
+      assert.deepEqual(current, first);
+      return undefined;
+    }),
+    null,
+  );
   await store.update("a2", () => row("a2"));
   await store.update("a3", () => settled("a3", "2027-10-06T05:02:00.000Z"));
-  assert.deepEqual((await store.list()).map((job) => job.agentId), ["a2"]);
+  assert.deepEqual(
+    (await store.list()).map((job) => job.agentId),
+    ["a2"],
+  );
   assert.deepEqual(await createJobStore(join(dir, "jobs.json")).row("a1"), first);
 
   await store.update("a1", () => row("a1"));

@@ -17,12 +17,27 @@ function createTimeEditorStyles(theme: Theme, compact: boolean, fontScale: numbe
   // "00:00" in tabular digits is up to 2.9 times as wide as its text size; 18 is the padding and the border.
   const inputWidth = Math.max(compact ? 74 : 92, Math.ceil(inputSize * fontScale * 2.9) + 18);
   return {
-    iconButton: { width: 36, height: 36, borderRadius: 6, alignItems: "center" as const, justifyContent: "center" as const },
+    iconButton: {
+      width: 36,
+      height: 36,
+      borderRadius: 6,
+      alignItems: "center" as const,
+      justifyContent: "center" as const,
+    },
     pressed: { backgroundColor: colors.surface2 },
     disabled: { opacity: 0.4 },
     edit: { gap: 8, marginBottom: 6 },
-    editLine: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: compact ? 4 : 8 },
-    editActions: { flexDirection: "row" as const, gap: compact ? 4 : 8, marginLeft: "auto" as const },
+    editLine: {
+      flexDirection: "row" as const,
+      flexWrap: "wrap" as const,
+      alignItems: "center" as const,
+      gap: compact ? 4 : 8,
+    },
+    editActions: {
+      flexDirection: "row" as const,
+      gap: compact ? 4 : 8,
+      marginLeft: "auto" as const,
+    },
     editInput: {
       width: inputWidth,
       maxWidth: "100%" as const,
@@ -96,7 +111,9 @@ export function TimeEditor(props: {
             onPress={() => props.onChange({ ...entry, day: choice.offset })}
             style={[styles.segment, active ? styles.segmentActive : null]}
           >
-            <Text style={[styles.segmentText, active ? styles.segmentTextActive : null]}>{choice.label}</Text>
+            <Text style={[styles.segmentText, active ? styles.segmentTextActive : null]}>
+              {choice.label}
+            </Text>
           </Pressable>
         );
       })}
@@ -152,7 +169,10 @@ export function TimeEditor(props: {
           {feedback.message}
         </Text>
       ) : (
-        <SpokenText style={styles.editHint} spoken={`${job.waiting ? "Checks again" : "Continues"} ${relativeSpoken(feedback.dueAt, now)}.`}>
+        <SpokenText
+          style={styles.editHint}
+          spoken={`${job.waiting ? "Checks again" : "Continues"} ${relativeSpoken(feedback.dueAt, now)}.`}
+        >
           {job.waiting ? "Checks again" : "Continues"} {relativeLabel(feedback.dueAt, now)}.
         </SpokenText>
       )}

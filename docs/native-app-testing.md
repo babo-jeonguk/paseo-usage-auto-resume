@@ -15,11 +15,11 @@ Every platform needs its own evidence. The [platforms and checks](../tests/nativ
 
 ## What a run is made of
 
-| Real | Substituted |
-| --- | --- |
-| The released app, the Paseo daemon, Claude Code and the plugin installed from the candidate commit | The model, which answers from a local server |
-| The plugin's reservation, delivery and history | The usage reading, which comes from a file |
-| Restarting the app | The passing of time until a reservation is due |
+| Real                                                                                               | Substituted                                    |
+| -------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| The released app, the Paseo daemon, Claude Code and the plugin installed from the candidate commit | The model, which answers from a local server   |
+| The plugin's reservation, delivery and history                                                     | The usage reading, which comes from a file     |
+| Restarting the app                                                                                 | The passing of time until a reservation is due |
 
 The unmodified plugin has to load and answer before the usage reading is replaced in the installed copy. Real account checks belong to the native CLI tests.
 
@@ -74,18 +74,18 @@ Use a clean profile: a new user account on macOS, or a fresh app installation on
 2. Connect the app to that address with **Direct connection**. The host listens on its own machine only. For an Android device, first run `adb reverse tcp:<port> tcp:<port>`. An iPhone needs a port forward that you provide. Restrict it to a network you trust and remove it afterwards, because the daemon has no password.
 3. Go through the checks in this order. Type a command at the host's prompt; each one prints the reservation, the history and the number of continues sent.
 
-   | Check | Do | Expect |
-   | --- | --- | --- |
-   | `identity` | Compare the version in the app's settings with the host's | The same version |
-   | `allow` | Allow the plugin if asked | **Auto Resume** in the sidebar |
-   | `live` | Open the conversation, then type `limit` | The pill appears within a minute, without leaving the conversation |
-   | `edit` | Select **+10m** in the pill | The reservation moves by ten minutes |
-   | `blocked` | Type `used-up`, then **Resume now** and **Send** | The app says usage is used up. The reservation stays and nothing is sent |
-   | `sent` | Type `ready`, then **Resume now** and **Send** | One continue in the same conversation, and the pill goes away |
-   | `history` | Open **Auto Resume** and **Recent activity** | The continue is listed |
-   | `reopen` | Type `limit`, then quit and reopen the app | The same reservation, and nothing sent |
-   | `due` | Type `due` and wait up to three minutes | One more continue, and the pill goes away |
-   | `clean` | Type `errors` | No plugin error, and the app neither crashed nor updated itself |
+   | Check      | Do                                                        | Expect                                                                   |
+   | ---------- | --------------------------------------------------------- | ------------------------------------------------------------------------ |
+   | `identity` | Compare the version in the app's settings with the host's | The same version                                                         |
+   | `allow`    | Allow the plugin if asked                                 | **Auto Resume** in the sidebar                                           |
+   | `live`     | Open the conversation, then type `limit`                  | The pill appears within a minute, without leaving the conversation       |
+   | `edit`     | Select **+10m** in the pill                               | The reservation moves by ten minutes                                     |
+   | `blocked`  | Type `used-up`, then **Resume now** and **Send**          | The app says usage is used up. The reservation stays and nothing is sent |
+   | `sent`     | Type `ready`, then **Resume now** and **Send**            | One continue in the same conversation, and the pill goes away            |
+   | `history`  | Open **Auto Resume** and **Recent activity**              | The continue is listed                                                   |
+   | `reopen`   | Type `limit`, then quit and reopen the app                | The same reservation, and nothing sent                                   |
+   | `due`      | Type `due` and wait up to three minutes                   | One more continue, and the pill goes away                                |
+   | `clean`    | Type `errors`                                             | No plugin error, and the app neither crashed nor updated itself          |
 
 4. Type `quit` and fill in the record. Enter the version the app shows. Give every check a result and what you saw. Enter the build's file name and SHA-256, or its version and build number for iOS.
 

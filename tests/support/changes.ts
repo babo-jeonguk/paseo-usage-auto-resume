@@ -11,8 +11,17 @@ export function changes() {
   const check = (waiter: Waiter) => {
     let done: boolean;
     // A broken condition fails the waiting test, not the fake's caller.
-    try { done = waiter.done(); } catch (error) { waiting.delete(waiter); waiter.reject(error); return true; }
-    if (done) { waiting.delete(waiter); waiter.resolve(); }
+    try {
+      done = waiter.done();
+    } catch (error) {
+      waiting.delete(waiter);
+      waiter.reject(error);
+      return true;
+    }
+    if (done) {
+      waiting.delete(waiter);
+      waiter.resolve();
+    }
     return done;
   };
   return {

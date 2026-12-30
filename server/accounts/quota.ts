@@ -1,7 +1,11 @@
 import type { Waiting } from "../../shared/rpc";
 import type { UsageSource } from "../../shared/settings";
 
-export interface QuotaWindow { id: string; usedPct: number; resetAt: string | null }
+export interface QuotaWindow {
+  id: string;
+  usedPct: number;
+  resetAt: string | null;
+}
 
 export const isExhausted = (window: QuotaWindow): boolean => window.usedPct >= 100;
 
@@ -22,8 +26,12 @@ export const onGateway = (check: SubscriptionCheck): boolean => check.gateway !=
 export const unknownCheck = (): SubscriptionCheck => ({ auth: "unknown", status: "unknown" });
 
 function exhaustedReset(check: SubscriptionCheck, at: Date): Date | null {
-  const times = (check.windows ?? []).filter(isExhausted).map((w) => w.resetAt ? Date.parse(w.resetAt) : NaN);
-  return times.length && times.every((time) => Number.isFinite(time) && time > at.getTime()) ? new Date(Math.max(...times)) : null;
+  const times = (check.windows ?? [])
+    .filter(isExhausted)
+    .map((w) => (w.resetAt ? Date.parse(w.resetAt) : NaN));
+  return times.length && times.every((time) => Number.isFinite(time) && time > at.getTime())
+    ? new Date(Math.max(...times))
+    : null;
 }
 
 export type UsageHold =
@@ -53,9 +61,14 @@ export type AutoDelay =
   | { kind: "continue" }
   | { kind: "postpone"; renewsAt: Date | null; waiting: Waiting; usedUp: boolean };
 
-export function autoDelay(check: SubscriptionCheck, at: Date, storedReset: string | null | undefined): AutoDelay {
+export function autoDelay(
+  check: SubscriptionCheck,
+  at: Date,
+  storedReset: string | null | undefined,
+): AutoDelay {
   const hold = usageHold(check, at);
-  const stated = storedReset && Date.parse(storedReset) > at.getTime() ? new Date(storedReset) : null;
+  const stated =
+    storedReset && Date.parse(storedReset) > at.getTime() ? new Date(storedReset) : null;
   const renewsAt = renewalFor(hold, stated);
   if (hold.kind === "ready" && !renewsAt) return { kind: "continue" };
   return {

@@ -24,7 +24,12 @@ export function continueEvidence<Suite extends string>(run: {
   requests(): ModelRequest[];
   apis: Record<Suite, string>;
   defaultMark: string;
-  waitFor(check: () => Promise<unknown>, what: string, timeoutMs: number, everyMs: number): Promise<unknown>;
+  waitFor(
+    check: () => Promise<unknown>,
+    what: string,
+    timeoutMs: number,
+    everyMs: number,
+  ): Promise<unknown>;
   sleep(ms: number): Promise<unknown>;
   handOver(): Promise<unknown>;
 }): (suite: Suite, mark?: string) => NewContinues;

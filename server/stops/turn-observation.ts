@@ -1,7 +1,13 @@
 import type { PluginHookEvents, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import type { UsageSource } from "../../shared/settings";
 import { isConnectionClosed, throwIfConnectionClosed } from "../paseo/connection";
-import { isLater, NEW_MESSAGE, turnAction, type TurnAction, type TurnEvent } from "../reservations/decisions";
+import {
+  isLater,
+  NEW_MESSAGE,
+  turnAction,
+  type TurnAction,
+  type TurnEvent,
+} from "../reservations/decisions";
 import { detectLimitStop } from "./limit";
 import { detectOverloadStop } from "./overload";
 import type { AgentRead, Paseo } from "../paseo/paseo";
@@ -45,8 +51,7 @@ export interface LiveTurns {
 }
 
 type StopVerdict =
-  | { kind: "limit"; resetAt: Date | null }
-  | { kind: "overload"; source: UsageSource };
+  { kind: "limit"; resetAt: Date | null } | { kind: "overload"; source: UsageSource };
 
 type EndVerdict = { kind: LiveTurnView["ordinaryEnd"] } | StopVerdict;
 
@@ -104,7 +109,11 @@ function log(message: string): void {
 }
 
 function createMarkers(
-  start: { seenRow: ResumeJob | null; initialMarker: string | null | undefined; latestMarker: string | null | undefined },
+  start: {
+    seenRow: ResumeJob | null;
+    initialMarker: string | null | undefined;
+    latestMarker: string | null | undefined;
+  },
   retire: (row: ResumeJob, marker: string) => Promise<boolean>,
 ): Markers {
   const { seenRow } = start;
@@ -137,8 +146,12 @@ function createMarkers(
       return initialMarker !== undefined && isLater(latestMarker, initialMarker);
     },
     newer(): boolean {
-      return !!seenRow && seenRow.state === "pending" && typeof latestMarker === "string" &&
-        isLater(latestMarker, seenRow.baseline);
+      return (
+        !!seenRow &&
+        seenRow.state === "pending" &&
+        typeof latestMarker === "string" &&
+        isLater(latestMarker, seenRow.baseline)
+      );
     },
     async retireNewer(): Promise<void> {
       if (retiredMarker === null) return;
@@ -192,7 +205,10 @@ async function overloadCheck(
     // still cancels its reservation. A closed connection must be rethrown instead, because nothing about the turn is
     // known.
     throwIfConnectionClosed(error);
-    console.error(`[usage-auto-resume] could not check ${event.agent.id} for an overload`, String(error));
+    console.error(
+      `[usage-auto-resume] could not check ${event.agent.id} for an overload`,
+      String(error),
+    );
     return judge(null);
   }
 }
@@ -203,9 +219,14 @@ async function finalEvidence(context: TurnContext): Promise<FinalEvidence> {
   const lostIds = context.identified && !view.identified;
   const read = await context.paseo.agent(context.agentId);
   const latest = read.agent;
-  if (read.kind !== "unreadable") context.markers.observe(latest ? latest.lastUserMessageAt ?? null : null);
+  if (read.kind !== "unreadable")
+    context.markers.observe(latest ? (latest.lastUserMessageAt ?? null) : null);
   await context.markers.retireNewer();
-  const stale = view.stale || lostIds || activeTurnConflicts(latest, context.turnId) || context.markers.advanced();
+  const stale =
+    view.stale ||
+    lostIds ||
+    activeTurnConflicts(latest, context.turnId) ||
+    context.markers.advanced();
   return { read, stale };
 }
 
@@ -236,7 +257,11 @@ export function createLiveTurns(deps: {
   const admitLive = async (context: TurnContext, stop: StopSeen): Promise<LivePermit | null> => {
     const final = await finalEvidence(context);
     if (final.stale) return null;
-    const guard = context.observation.admit(stop.provider, final.read, context.identified ? "deny" : "allow");
+    const guard = context.observation.admit(
+      stop.provider,
+      final.read,
+      context.identified ? "deny" : "allow",
+    );
     if (!guard) return null;
     return {
       guard,
@@ -245,7 +270,11 @@ export function createLiveTurns(deps: {
     };
   };
 
-  async function firstPass(event: TurnEnded, paseo: Paseo, observation: Observation): Promise<void> {
+  async function firstPass(
+    event: TurnEnded,
+    paseo: Paseo,
+    observation: Observation,
+  ): Promise<void> {
     const agentId = event.agent.id;
     const subagentHook = isSubagent(event.agent);
     // The reservation and the agent's message time must be read before the timeline. A prompt sent during the timeline
@@ -291,9 +320,16 @@ export function createLiveTurns(deps: {
       const entries = await paseo.tail(agentId);
       evidence = tailEvidence(outcome, entries, turnId, observedAt);
       const judged = evidence.judge();
-      verdict = typeof judged === "function"
-        ? await overloadCheck(paseo, event, judged, overloadRetry, evidence.stale ? () => {} : noteStop)
-        : judged;
+      verdict =
+        typeof judged === "function"
+          ? await overloadCheck(
+              paseo,
+              event,
+              judged,
+              overloadRetry,
+              evidence.stale ? () => {} : noteStop,
+            )
+          : judged;
     }
     const stopVerdict = verdict.kind === "limit" || verdict.kind === "overload" ? verdict : null;
     const kind: TurnEvent = verdict.kind;
@@ -306,10 +342,17 @@ export function createLiveTurns(deps: {
         }
       : undefined;
     const markers = createMarkers({ seenRow, initialMarker, latestMarker }, (row, marker) =>
-      rows.retire(agentId, { kind: "newer", seen: row, marker }, NEW_MESSAGE));
+      rows.retire(agentId, { kind: "newer", seen: row, marker }, NEW_MESSAGE),
+    );
     const context: TurnContext = {
-      paseo, agentId, turnId, outcome, seenRow,
-      identified: evidence?.identified ?? false, markers, observation,
+      paseo,
+      agentId,
+      turnId,
+      outcome,
+      seenRow,
+      identified: evidence?.identified ?? false,
+      markers,
+      observation,
     };
     // The agent must be read again after the timeline: a new message or another running turn that appeared meanwhile
     // makes this turn end outdated.
@@ -317,18 +360,25 @@ export function createLiveTurns(deps: {
       const refreshed = await paseo.agent(agentId);
       agent = refreshed.agent;
       if (refreshed.kind !== "unreadable") {
-        markers.observe(agent ? agent.lastUserMessageAt ?? null : null);
+        markers.observe(agent ? (agent.lastUserMessageAt ?? null) : null);
         observation.bindFirst(agent);
       }
     }
     if (evidence && agent) markers.repairInitial(agent.lastUserMessageAt ?? null);
     await markers.retireNewer();
     const newer = markers.newer();
-    const activeConflict = activeTurnConflicts(initialAgent, turnId) || activeTurnConflicts(agent, turnId);
+    const activeConflict =
+      activeTurnConflicts(initialAgent, turnId) || activeTurnConflicts(agent, turnId);
     const markerAdvanced = markers.advanced();
     const stale = !!evidence?.stale || activeConflict || markerAdvanced;
     if (stale) return;
-    const action = await applyOrdinaryAction(agentId, newer ? null : seenRow, agent, kind, provider);
+    const action = await applyOrdinaryAction(
+      agentId,
+      newer ? null : seenRow,
+      agent,
+      kind,
+      provider,
+    );
     // A subagent must never get a reservation, because its parent agent decides about it. `subagentHook` is needed as
     // well: the agent read again may lack the labels that mark a subagent.
     if (subagentHook || (agent && isSubagent(agent))) return;

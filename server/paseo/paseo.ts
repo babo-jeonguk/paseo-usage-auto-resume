@@ -5,7 +5,11 @@ export interface DaemonConfig {
 }
 
 export type AgentRead =
-  | { kind: "found"; agent: PaseoAgent; project?: { projectName?: string | null; workspaceName?: string | null } | null }
+  | {
+      kind: "found";
+      agent: PaseoAgent;
+      project?: { projectName?: string | null; workspaceName?: string | null } | null;
+    }
   | { kind: "missing"; agent: null }
   | { kind: "unreadable"; agent: null; cause: unknown };
 

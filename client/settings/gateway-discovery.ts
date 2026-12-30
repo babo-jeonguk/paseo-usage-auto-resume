@@ -10,7 +10,10 @@ export const usesGateways = (provider: DiscoveredProvider): provider is GatewayP
 
 export type GatewayDiscovery = { status: "pending" | "failed" | "done"; url: string | null };
 
-export const gatewayKey = (hostId: string, { id, cli }: Pick<GatewayProvider, "id" | "cli">): string => JSON.stringify([hostId, id, cli]);
+export const gatewayKey = (
+  hostId: string,
+  { id, cli }: Pick<GatewayProvider, "id" | "cli">,
+): string => JSON.stringify([hostId, id, cli]);
 
 /** Each Codex lookup starts a Codex process on the daemon host, so only this many run at once. */
 const CODEX_LOOKUPS = 2;
@@ -34,7 +37,10 @@ function createQueue(limit: number) {
   };
 }
 
-export function useGatewayDiscovery(hostId: string, providers: readonly GatewayProvider[]): ReadonlyMap<string, GatewayDiscovery> {
+export function useGatewayDiscovery(
+  hostId: string,
+  providers: readonly GatewayProvider[],
+): ReadonlyMap<string, GatewayDiscovery> {
   const discover = useRpc(discoverGatewayRpc);
   const [codexQueue] = useState(() => createQueue(CODEX_LOOKUPS));
   const results = useQueries({
@@ -53,9 +59,11 @@ export function useGatewayDiscovery(hostId: string, providers: readonly GatewayP
       refetchOnReconnect: false,
     })),
   });
-  return new Map(providers.map((provider, index) => {
-    const result = results[index];
-    const status = !result || result.isPending ? "pending" : result.isError ? "failed" : "done";
-    return [gatewayKey(hostId, provider), { status, url: result?.data ?? null }];
-  }));
+  return new Map(
+    providers.map((provider, index) => {
+      const result = results[index];
+      const status = !result || result.isPending ? "pending" : result.isError ? "failed" : "done";
+      return [gatewayKey(hostId, provider), { status, url: result?.data ?? null }];
+    }),
+  );
 }

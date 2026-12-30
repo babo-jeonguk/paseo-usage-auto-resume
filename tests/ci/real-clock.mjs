@@ -8,7 +8,7 @@ export const realClock = {
   // limits and durations.
   now: () => performance.now(),
   setTimeout: (callback, ms) => setTimeout(callback, ms),
-  clearTimeout: handle => clearTimeout(handle),
+  clearTimeout: (handle) => clearTimeout(handle),
   setInterval: (callback, ms) => setInterval(callback, ms),
-  clearInterval: handle => clearInterval(handle),
+  clearInterval: (handle) => clearInterval(handle),
 };

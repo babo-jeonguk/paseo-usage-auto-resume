@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { QueryClient } from "@tanstack/react-query";
 import { historyQueryKey, jobsQueryKey } from "../common/query-keys";
-import { notifyScheduleChanged, onScheduleChanged, refreshOpenSchedule, type OpenSurface } from "./schedule-changes";
+import {
+  notifyScheduleChanged,
+  onScheduleChanged,
+  refreshOpenSchedule,
+  type OpenSurface,
+} from "./schedule-changes";
 
 function fixture(t: TestContext) {
   const cache = new QueryClient();
@@ -13,9 +18,14 @@ function fixture(t: TestContext) {
   }
   const asked: unknown[] = [];
   const invalidate = cache.invalidateQueries.bind(cache);
-  t.mock.method(cache, "invalidateQueries", (filters: { queryKey: unknown }) => { asked.push(filters.queryKey); return invalidate(filters as never); });
-  const stale = () => ["h1", "h2"].flatMap((host) => [jobsQueryKey(host), historyQueryKey(host)])
-    .filter((key) => cache.getQueryState(key)!.isInvalidated);
+  t.mock.method(cache, "invalidateQueries", (filters: { queryKey: unknown }) => {
+    asked.push(filters.queryKey);
+    return invalidate(filters as never);
+  });
+  const stale = () =>
+    ["h1", "h2"]
+      .flatMap((host) => [jobsQueryKey(host), historyQueryKey(host)])
+      .filter((key) => cache.getQueryState(key)!.isInvalidated);
   return { cache, asked, stale };
 }
 const KEYS: Record<OpenSurface, unknown[]> = {
@@ -25,7 +35,12 @@ const KEYS: Record<OpenSurface, unknown[]> = {
 
 test("a pushed change and every settled connection refetch what the open surface shows, on its host only", (t) => {
   for (const surface of ["list", "controls"] as const) {
-    for (const signal of ["push", { status: "live" }, { status: "closed" }, { status: "error" }] as const) {
+    for (const signal of [
+      "push",
+      { status: "live" },
+      { status: "closed" },
+      { status: "error" },
+    ] as const) {
       const f = fixture(t);
       refreshOpenSchedule(f.cache, "h1", surface, signal);
       assert.deepEqual(f.asked, KEYS[surface]);
@@ -43,7 +58,11 @@ test("a connection still being made refetches nothing", (t) => {
 test("pushes are not merged, and a push does not wake the composer", (t) => {
   const f = fixture(t);
   let woken = 0;
-  t.after(onScheduleChanged(() => { woken += 1; }));
+  t.after(
+    onScheduleChanged(() => {
+      woken += 1;
+    }),
+  );
   refreshOpenSchedule(f.cache, "h1", "controls", "push");
   refreshOpenSchedule(f.cache, "h1", "controls", "push");
   assert.equal(f.asked.length, 2);

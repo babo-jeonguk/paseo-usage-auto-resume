@@ -7,8 +7,12 @@ import { unknownCheck, type SubscriptionCheck } from "./quota";
  * one could otherwise be sent on the other. Tokens must stay out of it: a rotated one would look like another account
  * and cancel the reservation.
  */
-export const trustedGatewayIdentity = (cli: TrustedGatewayCli, url: string | null, model: string, provider?: string) =>
-  identityOf("trusted-gateway", cli, url, model, provider ?? null);
+export const trustedGatewayIdentity = (
+  cli: TrustedGatewayCli,
+  url: string | null,
+  model: string,
+  provider?: string,
+) => identityOf("trusted-gateway", cli, url, model, provider ?? null);
 
 /**
  * While planning, a gateway may only be verified when `context.observed` is true: a stop that was not seen in its own
@@ -16,11 +20,28 @@ export const trustedGatewayIdentity = (cli: TrustedGatewayCli, url: string | nul
  * reservation bound to another route.
  */
 export function gatewayCheck(
-  identity: string, agrees: boolean, { mode, uncertain, gatewayContext: context }: Pick<NativeRequest, "mode" | "uncertain" | "gatewayContext">,
+  identity: string,
+  agrees: boolean,
+  {
+    mode,
+    uncertain,
+    gatewayContext: context,
+  }: Pick<NativeRequest, "mode" | "uncertain" | "gatewayContext">,
 ): { check: SubscriptionCheck; readsUsage: boolean } {
   if (!agrees || uncertain || (context?.for === "planning" && !context.observed)) {
     return { check: { ...unknownCheck(), gateway: identity }, readsUsage: false };
   }
-  const readsUsage = mode === "usage" && (!context || context.holds()) && (context?.for !== "delivery" || context.identity === identity);
-  return { check: { auth: "subscription", status: readsUsage ? "ready" : "unknown", identity, gateway: identity }, readsUsage };
+  const readsUsage =
+    mode === "usage" &&
+    (!context || context.holds()) &&
+    (context?.for !== "delivery" || context.identity === identity);
+  return {
+    check: {
+      auth: "subscription",
+      status: readsUsage ? "ready" : "unknown",
+      identity,
+      gateway: identity,
+    },
+    readsUsage,
+  };
 }

@@ -13,10 +13,13 @@ const PROVIDER_LABELS: Record<string, string> = {
 export function providerLabel(row: { provider: string; providerLabel?: string }): string {
   const named = row.providerLabel?.trim();
   if (named) return named;
-  return Object.hasOwn(PROVIDER_LABELS, row.provider) ? PROVIDER_LABELS[row.provider]! : row.provider;
+  return Object.hasOwn(PROVIDER_LABELS, row.provider)
+    ? PROVIDER_LABELS[row.provider]!
+    : row.provider;
 }
 
-export const byDueAt = (jobs: ScheduledJob[]) => [...jobs].sort((left, right) => left.dueAt.localeCompare(right.dueAt));
+export const byDueAt = (jobs: ScheduledJob[]) =>
+  [...jobs].sort((left, right) => left.dueAt.localeCompare(right.dueAt));
 
 // COMPAT(serverPaseo): added in v0.23.0; remove once floor >= v0.23.0 and no app or daemon still runs a
 // plugin version without `editable` (they update separately).
@@ -43,38 +46,55 @@ export function groupByDay(jobs: readonly ScheduledJob[], now: number): DayGroup
 function bothLabel(checkAt: string, resumeAt: string): string {
   const checkTime = clockLabel(checkAt);
   const resumeTime = clockLabel(resumeAt);
-  const sameMinute = Math.floor(Date.parse(checkAt) / 60_000) === Math.floor(Date.parse(resumeAt) / 60_000);
+  const sameMinute =
+    Math.floor(Date.parse(checkAt) / 60_000) === Math.floor(Date.parse(resumeAt) / 60_000);
   if (sameMinute) return `Next check and resume at ${checkTime}`;
-  if (Date.parse(checkAt) < Date.parse(resumeAt)) return `Next check ${checkTime} · Next at ${resumeTime}`;
+  if (Date.parse(checkAt) < Date.parse(resumeAt))
+    return `Next check ${checkTime} · Next at ${resumeTime}`;
   return `Next at ${resumeTime} · Next check ${checkTime}`;
 }
 
-export function summaryLabels(jobs: readonly ScheduledJob[]): { title: string; detail: string | null } {
+export function summaryLabels(jobs: readonly ScheduledJob[]): {
+  title: string;
+  detail: string | null;
+} {
   const on = jobs.filter((job) => job.enabled);
   const skipped = jobs.length - on.length;
   const skippedLabel = skipped > 0 ? `${skipped} skipped` : null;
   if (on.length === 0) return { title: "All turned off", detail: null };
   const continues = on.filter((job) => !job.waiting);
   const checks = on.filter((job) => job.waiting);
-  const title = continues.length ? (continues.length === 1 ? "1 agent will continue" : `${continues.length} agents will continue`)
+  const title = continues.length
+    ? continues.length === 1
+      ? "1 agent will continue"
+      : `${continues.length} agents will continue`
     : `${checks.length} agent${checks.length === 1 ? "" : "s"} waiting for verification`;
   const check = byDueAt(checks)[0];
   const resume = byDueAt(continues)[0];
-  const next = !check ? `Next at ${clockLabel(resume!.dueAt)}`
-    : !resume ? `Next check at ${clockLabel(check.dueAt)}`
+  const next = !check
+    ? `Next at ${clockLabel(resume!.dueAt)}`
+    : !resume
+      ? `Next check at ${clockLabel(check.dueAt)}`
       : bothLabel(check.dueAt, resume.dueAt);
   return { title, detail: [next, skippedLabel].filter(Boolean).join(" · ") };
 }
 
 function waitingLabel(job: ScheduledJob): string | null {
   switch (job.waiting) {
-    case "auth": return "Waiting for account verification";
-    case "usage": return "Waiting for usage verification";
-    default: return null;
+    case "auth":
+      return "Waiting for account verification";
+    case "usage":
+      return "Waiting for usage verification";
+    default:
+      return null;
   }
 }
 
-export function reservationStateLine(surface: "list" | "controls", job: ScheduledJob, left: string): string {
+export function reservationStateLine(
+  surface: "list" | "controls",
+  job: ScheduledJob,
+  left: string,
+): string {
   if (job.sending) return "Continuing…";
   if (!job.enabled) return surface === "list" ? "Skipped" : "Off";
   const waiting = waitingLabel(job);
@@ -91,7 +111,11 @@ export function placeLabel(job: ScheduledJob): string | null {
   return [...new Set(parts)].join(" · ") || null;
 }
 
-export function bulkAction(jobs: readonly ScheduledJob[]): { enabled: boolean; label: string; shortLabel: string } {
+export function bulkAction(jobs: readonly ScheduledJob[]): {
+  enabled: boolean;
+  label: string;
+  shortLabel: string;
+} {
   const anyOn = jobs.some((job) => job.enabled && !job.sending);
   return anyOn
     ? { enabled: false, label: "Turn all off", shortLabel: "All off" }

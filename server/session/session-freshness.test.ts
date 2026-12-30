@@ -1,19 +1,49 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSessionFreshness, eligibleFor } from "./session-freshness";
-import { captureLaunch, captureTokens, NATIVE_ROUTE, routed, type LaunchContext, type RouteReading } from "./session-launch";
+import {
+  captureLaunch,
+  captureTokens,
+  NATIVE_ROUTE,
+  routed,
+  type LaunchContext,
+  type RouteReading,
+} from "./session-launch";
 import type { AgentRead } from "../paseo/paseo";
 import type { PaseoAgent } from "../paseo/paseo-types";
 
-const open = (fields: { agentId?: string; provider?: string; purpose?: string; env?: Record<string, string>; labels?: Record<string, string> | null } = {}) => ({
-  agentId: "a1", provider: "codex", purpose: "interactive", env: { CODEX_HOME: "/codex" }, ...fields,
-}) as Parameters<ReturnType<typeof createSessionFreshness>["opened"]>[0];
+const open = (
+  fields: {
+    agentId?: string;
+    provider?: string;
+    purpose?: string;
+    env?: Record<string, string>;
+    labels?: Record<string, string> | null;
+  } = {},
+) =>
+  ({
+    agentId: "a1",
+    provider: "codex",
+    purpose: "interactive",
+    env: { CODEX_HOME: "/codex" },
+    ...fields,
+  }) as Parameters<ReturnType<typeof createSessionFreshness>["opened"]>[0];
 const agent = (fields: Partial<PaseoAgent> & { sessionId?: string | null } = {}): PaseoAgent => {
   const { sessionId, ...rest } = fields;
-  return { id: "a1", provider: "codex", archivedAt: null, runtimeInfo: sessionId === undefined ? undefined : { sessionId }, ...rest } as unknown as PaseoAgent;
+  return {
+    id: "a1",
+    provider: "codex",
+    archivedAt: null,
+    runtimeInfo: sessionId === undefined ? undefined : { sessionId },
+    ...rest,
+  } as unknown as PaseoAgent;
 };
 const found = (value: PaseoAgent): AgentRead => ({ kind: "found", agent: value });
-const saved = (fields: { provider?: string; launch?: LaunchContext }) => ({ provider: "codex", launch: { env: { CODEX_HOME: "/saved" }, authEnv: {} }, ...fields });
+const saved = (fields: { provider?: string; launch?: LaunchContext }) => ({
+  provider: "codex",
+  launch: { env: { CODEX_HOME: "/saved" }, authEnv: {} },
+  ...fields,
+});
 
 test("only a same-agent interactive, non-subagent open invalidates an operation", () => {
   const fresh = createSessionFreshness();
@@ -46,11 +76,23 @@ test("the route prefers the session opened on the asked provider, then that prov
   const request = open({ env: { CODEX_HOME: "/codex", CODEX_ACCESS_TOKEN: "synthetic-token" } });
   fresh.opened(request);
   assert.deepEqual(captureTokens(request), { CODEX_ACCESS_TOKEN: "synthetic-token" });
-  assert.deepEqual(fresh.begin("a1").route("codex", saved({})), { launch: captureLaunch(request), tokens: { CODEX_ACCESS_TOKEN: "synthetic-token" } });
+  assert.deepEqual(fresh.begin("a1").route("codex", saved({})), {
+    launch: captureLaunch(request),
+    tokens: { CODEX_ACCESS_TOKEN: "synthetic-token" },
+  });
   const other = saved({});
-  assert.deepEqual(fresh.begin("a1").route("claude", saved({ provider: "claude", launch: other.launch })), { launch: other.launch, tokens: undefined });
-  assert.deepEqual(fresh.begin("a1").route("claude", other), { launch: undefined, tokens: undefined });
-  assert.deepEqual(fresh.begin("a1").route("claude", null), { launch: undefined, tokens: undefined });
+  assert.deepEqual(
+    fresh.begin("a1").route("claude", saved({ provider: "claude", launch: other.launch })),
+    { launch: other.launch, tokens: undefined },
+  );
+  assert.deepEqual(fresh.begin("a1").route("claude", other), {
+    launch: undefined,
+    tokens: undefined,
+  });
+  assert.deepEqual(fresh.begin("a1").route("claude", null), {
+    launch: undefined,
+    tokens: undefined,
+  });
 });
 
 test("a close keeps the captured route for a reopen; a forget drops it", () => {
@@ -60,21 +102,34 @@ test("a close keeps the captured route for a reopen; a forget drops it", () => {
   fresh.closed("a1");
   assert.deepEqual(fresh.begin("a1").route("codex", null).launch, captureLaunch(request));
   fresh.forgotten("a1");
-  assert.deepEqual(fresh.begin("a1").route("codex", null), { launch: undefined, tokens: undefined });
+  assert.deepEqual(fresh.begin("a1").route("codex", null), {
+    launch: undefined,
+    tokens: undefined,
+  });
 });
 
 test("a session's gateway route joins the launch it was opened with, and a read that finds none adds nothing", async () => {
   const fresh = createSessionFreshness();
-  const first = open(), second = open({ env: { CODEX_HOME: "/second" } });
+  const first = open(),
+    second = open({ env: { CODEX_HOME: "/second" } });
   let settle!: (read: RouteReading) => void;
-  fresh.opened(first, new Promise((resolve) => { settle = resolve; }));
+  fresh.opened(
+    first,
+    new Promise((resolve) => {
+      settle = resolve;
+    }),
+  );
   const op = fresh.begin("a1");
   fresh.opened(second, Promise.resolve({ route: undefined, cli: undefined }));
   assert.deepEqual(op.route("codex", null).launch, captureLaunch(first));
   settle({ route: "route-a", cli: undefined });
   await new Promise((done) => setImmediate(done));
   assert.deepEqual(op.route("codex", null).launch, routed(captureLaunch(first), "route-a"));
-  assert.deepEqual(fresh.begin("a1").route("codex", null).launch, captureLaunch(second), "a late answer never reaches the next session");
+  assert.deepEqual(
+    fresh.begin("a1").route("codex", null).launch,
+    captureLaunch(second),
+    "a late answer never reaches the next session",
+  );
 });
 
 test("a session's login proves nothing while a refresh is still reading its route", async (t) => {
@@ -82,7 +137,12 @@ test("a session's login proves nothing while a refresh is still reading its rout
   const fresh = createSessionFreshness();
   await fresh.opened(open(), Promise.resolve({ route: NATIVE_ROUTE, cli: "codex" }));
   let settle!: (read: RouteReading) => void;
-  const refresh = fresh.opened({ ...open(), reason: "refresh" }, new Promise((resolve) => { settle = resolve; }));
+  const refresh = fresh.opened(
+    { ...open(), reason: "refresh" },
+    new Promise((resolve) => {
+      settle = resolve;
+    }),
+  );
   const assessed = async () => {
     const route = fresh.begin("a1").settledRoute("codex", null, "codex");
     t.mock.timers.tick(2_000);
@@ -158,10 +218,26 @@ test("admission refuses a missing, archived or switched agent and treats unreada
   const fresh = createSessionFreshness();
   const op = fresh.begin("a1");
   assert.equal(op.admit("codex", { kind: "missing", agent: null }, "allow"), null);
-  assert.equal(op.admit("codex", found(agent({ archivedAt: "2026-10-06T00:00:00.000Z" } as Partial<PaseoAgent>)), "allow"), null);
-  assert.equal(op.admit("codex", found(agent({ provider: "claude" } as Partial<PaseoAgent>)), "allow"), null);
-  assert.equal(op.admit("codex", { kind: "unreadable", agent: null, cause: new Error("x") }, "deny"), null);
-  assert.equal(typeof op.admit("codex", { kind: "unreadable", agent: null, cause: new Error("x") }, "allow"), "function");
+  assert.equal(
+    op.admit(
+      "codex",
+      found(agent({ archivedAt: "2026-10-06T00:00:00.000Z" } as Partial<PaseoAgent>)),
+      "allow",
+    ),
+    null,
+  );
+  assert.equal(
+    op.admit("codex", found(agent({ provider: "claude" } as Partial<PaseoAgent>)), "allow"),
+    null,
+  );
+  assert.equal(
+    op.admit("codex", { kind: "unreadable", agent: null, cause: new Error("x") }, "deny"),
+    null,
+  );
+  assert.equal(
+    typeof op.admit("codex", { kind: "unreadable", agent: null, cause: new Error("x") }, "allow"),
+    "function",
+  );
   assert.equal(typeof op.admit("codex", found(agent()), "deny"), "function");
 });
 
@@ -181,7 +257,10 @@ test("admission refuses stale evidence, and its guard rechecks the epoch and ses
 test("an early result reads nothing when the epoch is stale or no ID was bound", async () => {
   const fresh = createSessionFreshness();
   let reads = 0;
-  const read = async (): Promise<AgentRead> => { reads += 1; return found(agent()); };
+  const read = async (): Promise<AgentRead> => {
+    reads += 1;
+    return found(agent());
+  };
   const unbound = fresh.begin("a1");
   unbound.bindFirst(agent());
   assert.equal(await unbound.beforeEarlyResult("codex", read), true);
@@ -198,7 +277,12 @@ test("with a bound ID, an early result rereads once and needs a readable, eligib
     [found(agent({ sessionId: null })), true],
     [found(agent({ sessionId: "s2" })), false],
     [found(agent({ sessionId: "s1", provider: "claude" } as Partial<PaseoAgent>)), false],
-    [found(agent({ sessionId: "s1", archivedAt: "2026-10-06T00:00:00.000Z" } as Partial<PaseoAgent>)), false],
+    [
+      found(
+        agent({ sessionId: "s1", archivedAt: "2026-10-06T00:00:00.000Z" } as Partial<PaseoAgent>),
+      ),
+      false,
+    ],
     [{ kind: "missing", agent: null }, false],
     [{ kind: "unreadable", agent: null, cause: new Error("x") }, false],
   ];
@@ -207,17 +291,33 @@ test("with a bound ID, an early result rereads once and needs a readable, eligib
     const op = fresh.begin("a1");
     op.bindFirst(agent({ sessionId: "s1" }));
     let reads = 0;
-    assert.equal(await op.beforeEarlyResult("codex", async () => { reads += 1; return result; }), expected, JSON.stringify(result));
+    assert.equal(
+      await op.beforeEarlyResult("codex", async () => {
+        reads += 1;
+        return result;
+      }),
+      expected,
+      JSON.stringify(result),
+    );
     assert.equal(reads, 1);
   }
 });
 
 test("a same-agent close during the early reread defeats it; another agent's does not", async () => {
-  for (const [closing, expected] of [["a1", false], ["a2", true]] as const) {
+  for (const [closing, expected] of [
+    ["a1", false],
+    ["a2", true],
+  ] as const) {
     const fresh = createSessionFreshness();
     const op = fresh.begin("a1");
     op.bindFirst(agent({ sessionId: "s1" }));
-    assert.equal(await op.beforeEarlyResult("codex", async () => { fresh.closed(closing); return found(agent({ sessionId: "s1" })); }), expected);
+    assert.equal(
+      await op.beforeEarlyResult("codex", async () => {
+        fresh.closed(closing);
+        return found(agent({ sessionId: "s1" }));
+      }),
+      expected,
+    );
   }
 });
 
@@ -226,12 +326,20 @@ test("a closed connection during the early reread propagates", async () => {
   const op = fresh.begin("a1");
   op.bindFirst(agent({ sessionId: "s1" }));
   const error = Object.assign(new Error("lost"), { name: "DaemonConnectionError" });
-  await assert.rejects(op.beforeEarlyResult("codex", async () => { throw error; }), (thrown) => thrown === error);
+  await assert.rejects(
+    op.beforeEarlyResult("codex", async () => {
+      throw error;
+    }),
+    (thrown) => thrown === error,
+  );
 });
 
 test("eligibility is presence, not archived, and the same provider", () => {
   assert.equal(eligibleFor(agent(), "codex"), true);
   assert.equal(eligibleFor(null, "codex"), false);
   assert.equal(eligibleFor(agent({ provider: "claude" } as Partial<PaseoAgent>), "codex"), false);
-  assert.equal(eligibleFor(agent({ archivedAt: "2026-10-06T00:00:00.000Z" } as Partial<PaseoAgent>), "codex"), false);
+  assert.equal(
+    eligibleFor(agent({ archivedAt: "2026-10-06T00:00:00.000Z" } as Partial<PaseoAgent>), "codex"),
+    false,
+  );
 });

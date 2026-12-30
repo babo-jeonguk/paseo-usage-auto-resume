@@ -11,7 +11,13 @@ export function refreshOpenSchedule(
   surface: OpenSurface,
   signal: "push" | { status: string },
 ): void {
-  if (signal !== "push" && signal.status !== "live" && signal.status !== "closed" && signal.status !== "error") return;
+  if (
+    signal !== "push" &&
+    signal.status !== "live" &&
+    signal.status !== "closed" &&
+    signal.status !== "error"
+  )
+    return;
   void cache.invalidateQueries({ queryKey: jobsQueryKey(hostId) });
   if (surface === "list") void cache.invalidateQueries({ queryKey: historyQueryKey(hostId) });
 }
@@ -22,5 +28,7 @@ export function notifyScheduleChanged() {
 
 export function onScheduleChanged(listener: () => void) {
   listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return () => {
+    listeners.delete(listener);
+  };
 }

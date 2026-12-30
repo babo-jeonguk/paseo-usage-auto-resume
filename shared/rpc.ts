@@ -9,11 +9,11 @@ export const changesSubscription = defineSubscription({
   event: z.object({ revision: z.number().int().nonnegative() }),
 });
 
-export const WaitingSchema = z.enum(["auth", "usage"]);
+const WaitingSchema = z.enum(["auth", "usage"]);
 
 export type Waiting = z.infer<typeof WaitingSchema>;
 
-export const ScheduledJobSchema = z.object({
+const ScheduledJobSchema = z.object({
   kind: z.literal("overload").optional(),
   id: z.string(),
   agentId: z.string(),
@@ -49,7 +49,7 @@ export const setEnabledRpc = defineRpc({
   output: z.object({ changed: z.boolean() }),
 });
 
-export const RescheduleResultSchema = z.discriminatedUnion("changed", [
+const RescheduleResultSchema = z.discriminatedUnion("changed", [
   z.object({ changed: z.literal(true), dueAt: z.string() }),
   z.object({
     changed: z.literal(false),
@@ -62,11 +62,16 @@ export type RescheduleResult = z.infer<typeof RescheduleResultSchema>;
 
 export const rescheduleRpc = defineRpc({
   name: "auto-resume.reschedule",
-  input: z.object({ agentId: z.string(), id: z.string(), dueAt: z.string(), newDueAt: z.iso.datetime() }),
+  input: z.object({
+    agentId: z.string(),
+    id: z.string(),
+    dueAt: z.string(),
+    newDueAt: z.iso.datetime(),
+  }),
   output: RescheduleResultSchema,
 });
 
-export const SetNoteResultSchema = z.discriminatedUnion("changed", [
+const SetNoteResultSchema = z.discriminatedUnion("changed", [
   z.object({ changed: z.literal(true) }),
   z.object({ changed: z.literal(false), reason: z.enum(["changed", "sending"]) }),
 ]);
@@ -81,11 +86,14 @@ export const setNoteRpc = defineRpc({
 
 export const setAllEnabledRpc = defineRpc({
   name: "auto-resume.set-all-enabled",
-  input: z.object({ enabled: z.boolean(), jobs: z.array(z.object({ agentId: z.string(), id: z.string(), dueAt: z.string() })) }),
+  input: z.object({
+    enabled: z.boolean(),
+    jobs: z.array(z.object({ agentId: z.string(), id: z.string(), dueAt: z.string() })),
+  }),
   output: z.object({ changed: z.number().int().nonnegative() }),
 });
 
-export const HistoryOutcomeSchema = z.enum([
+const HistoryOutcomeSchema = z.enum([
   "continued",
   "send_failed",
   "skipped",
@@ -97,16 +105,30 @@ export const HistoryOutcomeSchema = z.enum([
 export type HistoryOutcome = z.infer<typeof HistoryOutcomeSchema>;
 
 export const HistoryReasonSchema = z.enum([
-  "turn_started", "new_message", "turn_finished", "agent_missing", "archived",
-  "provider_changed", "model_changed", "agent_busy", "permission",
-  "account_changed", "api_route", "provider_off", "background_off", "unsupported_cli", "overload_off",
+  "turn_started",
+  "new_message",
+  "turn_finished",
+  "agent_missing",
+  "archived",
+  "provider_changed",
+  "model_changed",
+  "agent_busy",
+  "permission",
+  "account_changed",
+  "api_route",
+  "provider_off",
+  "background_off",
+  "unsupported_cli",
+  "overload_off",
   "subagent",
-  "attempts", "retries", "overload_retries",
+  "attempts",
+  "retries",
+  "overload_retries",
 ]);
 
 export type HistoryReason = z.infer<typeof HistoryReasonSchema>;
 
-export const ResumeNowResultSchema = z.discriminatedUnion("result", [
+const ResumeNowResultSchema = z.discriminatedUnion("result", [
   z.object({ result: z.literal("sent") }),
   z.object({ result: z.literal("used_up"), until: z.string().nullable() }),
   z.object({ result: z.literal("unverified"), waiting: WaitingSchema }),
@@ -140,7 +162,7 @@ export const HistoryEntrySchema = z.object({
 
 export type HistoryEntry = z.infer<typeof HistoryEntrySchema>;
 
-export const HistoryRowSchema = HistoryEntrySchema.extend({
+const HistoryRowSchema = HistoryEntrySchema.extend({
   providerLabel: z.string().optional(),
   workspaceId: z.string().nullable(),
   archived: z.boolean(),
@@ -155,7 +177,7 @@ export const listHistoryRpc = defineRpc({
   output: z.object({ entries: z.array(HistoryRowSchema) }),
 });
 
-export const DiscoveredProviderSchema = z.object({
+const DiscoveredProviderSchema = z.object({
   id: z.string(),
   label: z.string(),
   cli: z.enum(USAGE_SOURCES),

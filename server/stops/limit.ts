@@ -24,9 +24,11 @@ const NOT_A_LIMIT = [
   /credit_balance_exhausted|prepaid|prepay|payment[_ ]required|insufficient (?:funds|credits)/i,
 ];
 
-const TEMPORARY_SERVER_THROTTLE = /\bserver\s+is\s+temporarily\s+limiting\s+requests\s*\(\s*not\s+your\s+usage\s+limit\s*\)/i;
+const TEMPORARY_SERVER_THROTTLE =
+  /\bserver\s+is\s+temporarily\s+limiting\s+requests\s*\(\s*not\s+your\s+usage\s+limit\s*\)/i;
 
-const CREDIT_NOTICE = /your workspace is out of credits|you(?:'|’)?re out of usage credits|your AI credits balance is too low|(?:you hit|you(?:'|’)?ve (?:hit|reached)) your .{0,60}(?:spend(?:ing)? (?:cap|limit)|budget)|(?:spend(?:ing)? (?:cap|limit)|shared budget) (?:has been )?(?:reached|exceeded|exhausted)/i;
+const CREDIT_NOTICE =
+  /your workspace is out of credits|you(?:'|’)?re out of usage credits|your AI credits balance is too low|(?:you hit|you(?:'|’)?ve (?:hit|reached)) your .{0,60}(?:spend(?:ing)? (?:cap|limit)|budget)|(?:spend(?:ing)? (?:cap|limit)|shared budget) (?:has been )?(?:reached|exceeded|exhausted)/i;
 
 /** Provider notices are short. Longer text that merely mentions a limit is ordinary output. */
 const NOTICE_MAX_CHARS = 800;
@@ -35,14 +37,19 @@ const NOTICE_MAX_CHARS = 800;
  * Only codes that name a limit that renews. A generic HTTP 429 must stay out, because it can also mean a billing stop.
  */
 const LIMIT_CODES = new Set([
-  "rate_limit", "rate_limit_exceeded", "rate_limit_error", "usage_limit_reached", "usage_limit_exceeded", "usagelimitexceeded",
+  "rate_limit",
+  "rate_limit_exceeded",
+  "rate_limit_error",
+  "usage_limit_reached",
+  "usage_limit_exceeded",
+  "usagelimitexceeded",
 ]);
 
 export interface LimitStop {
   resetAt: Date | null;
 }
 
-export function isLimitNotice(text: string): boolean {
+function isLimitNotice(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > NOTICE_MAX_CHARS) return false;
   if (TEMPORARY_SERVER_THROTTLE.test(trimmed)) return false;
@@ -53,14 +60,28 @@ export function isLimitNotice(text: string): boolean {
 export function detectLimitStop(turn: TurnEvidence, observedAt: Date): LimitStop | null {
   const { outcome, notices, closing } = turn;
   if (outcome.kind === "canceled") return null;
-  if (outcome.kind === "failed" && /insufficient_quota|credit_balance_exhausted|billing_error|payment_required|context_length_exceeded/i.test(outcome.error.code ?? "")) return null;
-  if (outcome.kind === "failed" && TEMPORARY_SERVER_THROTTLE.test(outcome.error.message)) return null;
+  if (
+    outcome.kind === "failed" &&
+    /insufficient_quota|credit_balance_exhausted|billing_error|payment_required|context_length_exceeded/i.test(
+      outcome.error.code ?? "",
+    )
+  )
+    return null;
+  if (outcome.kind === "failed" && TEMPORARY_SERVER_THROTTLE.test(outcome.error.message))
+    return null;
   const timelineTexts = [...notices, closing];
   const outcomeText = outcome.kind === "failed" ? outcome.error.message : null;
   const texts = outcomeText !== null ? [outcomeText, ...timelineTexts] : timelineTexts;
-  const creditNotices = texts.filter((text) => text.trim().length <= NOTICE_MAX_CHARS && CREDIT_NOTICE.test(text));
+  const creditNotices = texts.filter(
+    (text) => text.trim().length <= NOTICE_MAX_CHARS && CREDIT_NOTICE.test(text),
+  );
   if (creditNotices.length) {
-    return { resetAt: creditNotices.map((text) => parseResetAt(text, observedAt)).find((resetAt) => resetAt !== null) ?? null };
+    return {
+      resetAt:
+        creditNotices
+          .map((text) => parseResetAt(text, observedAt))
+          .find((resetAt) => resetAt !== null) ?? null,
+    };
   }
   if (outcome.kind === "failed" && LIMIT_CODES.has(outcome.error.code?.toLowerCase() ?? "")) {
     // The billing and context patterns must be checked even when the provider's code means a limit: a provider can send
@@ -102,18 +123,29 @@ const UNIT_MS: Record<string, number> = {
 };
 
 const UNIT = "(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|[smh])";
-const DURATION = new RegExp("^(?:\\s*(?:,|and)?\\s*\\d+(?:\\.\\d+)?\\s*" + UNIT + "(?![a-z]))+", "i");
+const DURATION = new RegExp(
+  "^(?:\\s*(?:,|and)?\\s*\\d+(?:\\.\\d+)?\\s*" + UNIT + "(?![a-z]))+",
+  "i",
+);
 
-const ISO_INSTANT = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})\b/i;
+const ISO_INSTANT =
+  /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})\b/i;
 const CLOCK_TIME = /(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b(?:\s*\(([^)]+)\))?/i;
 const STATED_ISO_INSTANT = new RegExp("^" + ISO_INSTANT.source, "i");
 const STATED_CLOCK_TIME = new RegExp("^" + CLOCK_TIME.source, "i");
-const STATED_DATE = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*|\s+)\d{4}(?:\s+\d{1,2}:\d{2}(?:\s*[ap]m)?)?\b/i;
+const STATED_DATE =
+  /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*|\s+)\d{4}(?:\s+\d{1,2}:\d{2}(?:\s*[ap]m)?)?\b/i;
 const RENEWAL_CUE_SOURCE = "(?:resets?|renews?|try again|available again)";
-const CLOCK_RESET = new RegExp(`${RENEWAL_CUE_SOURCE}(?:\\s+(?:at|after|until))?\\s+` + CLOCK_TIME.source, "i");
+const CLOCK_RESET = new RegExp(
+  `${RENEWAL_CUE_SOURCE}(?:\\s+(?:at|after|until))?\\s+` + CLOCK_TIME.source,
+  "i",
+);
 const RENEWAL_CUE = new RegExp(`\\b(${RENEWAL_CUE_SOURCE}|retry)\\b(?:\\s*:\\s*|\\s+)`, "gi");
 const RELATIVE_RESET = new RegExp(`(?:${RENEWAL_CUE_SOURCE}|retry)\\s+(?:in|after)\\s+`, "i");
-const DATED_RESET = new RegExp(`${RENEWAL_CUE_SOURCE}(?:\\s+(?:at|on|after))?\\s+([^\\n.(]{4,80})`, "i");
+const DATED_RESET = new RegExp(
+  `${RENEWAL_CUE_SOURCE}(?:\\s+(?:at|on|after))?\\s+([^\\n.(]{4,80})`,
+  "i",
+);
 const REPEATED_CUE = new RegExp("^" + RENEWAL_CUE.source, "i");
 const CLOSING_PARENTHESES = /^(?:[ \t]*\))+/;
 const RENEWAL_ALTERNATIVE = /^[ \t]+or[ \t]+/i;
@@ -158,13 +190,23 @@ function* renewalTimes(text: string, observedAt: Date): Generator<Date | null> {
       const next = rest.slice(alternative[0].length);
       const cue = REPEATED_CUE.exec(next);
       if (cue) allowAbsolute = cue[1]!.toLowerCase() !== "retry";
-      time = renewalValue(next.slice(cue?.[0].length ?? 0), observedAt, allowAbsolute, !cue && time.relative);
+      time = renewalValue(
+        next.slice(cue?.[0].length ?? 0),
+        observedAt,
+        allowAbsolute,
+        !cue && time.relative,
+      );
       if (!time) yield null;
     }
   }
 }
 
-function renewalValue(text: string, observedAt: Date, allowAbsolute: boolean, inheritDuration: boolean) {
+function renewalValue(
+  text: string,
+  observedAt: Date,
+  allowAbsolute: boolean,
+  inheritDuration: boolean,
+) {
   const relative = /^(in|after)\s+/i.exec(text);
   const durationText = relative ? text.slice(relative[0].length) : text;
   if (relative || inheritDuration) {
@@ -179,11 +221,16 @@ function renewalValue(text: string, observedAt: Date, allowAbsolute: boolean, in
   if (clock) {
     const hour = Number(clock[1]);
     const zone = clock[4];
-    const instant = hour >= 1 && hour <= 12 && (!zone || isValidTimeZone(zone.trim())) ? clockInstant(clock, observedAt) : null;
+    const instant =
+      hour >= 1 && hour <= 12 && (!zone || isValidTimeZone(zone.trim()))
+        ? clockInstant(clock, observedAt)
+        : null;
     return { instant, rest: value.slice(clock[0].length), relative: false };
   }
   const date = STATED_DATE.exec(value);
-  return date ? { instant: datedInstant(date[0]), rest: value.slice(date[0].length), relative: false } : null;
+  return date
+    ? { instant: datedInstant(date[0]), rest: value.slice(date[0].length), relative: false }
+    : null;
 }
 
 /**
@@ -191,7 +238,9 @@ function renewalValue(text: string, observedAt: Date, allowAbsolute: boolean, in
  * the reset.
  */
 export function parseResetAt(text: string, observedAt: Date): Date | null {
-  return epochResetAt(text) ?? relativeResetAt(text, observedAt) ?? absoluteResetAt(text, observedAt);
+  return (
+    epochResetAt(text) ?? relativeResetAt(text, observedAt) ?? absoluteResetAt(text, observedAt)
+  );
 }
 
 /** Claude's legacy `Claude AI usage limit reached|1759300000`. */
@@ -206,15 +255,22 @@ function epochInstant(value: number): Date {
 
 function relativeResetAt(text: string, observedAt: Date): Date | null {
   const marker = RELATIVE_RESET.exec(text);
-  const duration = marker ? durationPrefix(text.slice(marker.index + marker[0].length), observedAt) : null;
+  const duration = marker
+    ? durationPrefix(text.slice(marker.index + marker[0].length), observedAt)
+    : null;
   return duration ? duration.instant : null;
 }
 
 // Only the duration right after the marker may be read ("2 hours 13 minutes", "6h53m44s"): later digits can be
 // something else, such as a request ID.
-function durationPrefix(text: string, observedAt: Date): { instant: Date | null; rest: string } | null {
+function durationPrefix(
+  text: string,
+  observedAt: Date,
+): { instant: Date | null; rest: string } | null {
   const duration = DURATION.exec(text);
-  return duration ? { instant: durationInstant(duration[0], observedAt), rest: text.slice(duration[0].length) } : null;
+  return duration
+    ? { instant: durationInstant(duration[0], observedAt), rest: text.slice(duration[0].length) }
+    : null;
 }
 
 function durationInstant(duration: string, observedAt: Date): Date | null {
@@ -256,7 +312,8 @@ function clockInstant(clock: RegExpExecArray, observedAt: Date): Date | null {
   const minute = Number(clock[2] ?? 0);
   if (hour > 23 || minute > 59) return null;
   const timeZone = clock[4]?.trim();
-  if (timeZone && isValidTimeZone(timeZone)) return nextClockInTimeZone(observedAt, hour, minute, timeZone);
+  if (timeZone && isValidTimeZone(timeZone))
+    return nextClockInTimeZone(observedAt, hour, minute, timeZone);
   const candidate = new Date(observedAt);
   candidate.setHours(hour, minute, 0, 0);
   if (candidate.getTime() <= observedAt.getTime()) candidate.setDate(candidate.getDate() + 1);
@@ -291,17 +348,32 @@ function partsInTimeZone(date: Date, timeZone: string) {
   return parts;
 }
 
-function zonedDate(timeZone: string, year: number, month: number, day: number, hour: number, minute: number): Date {
+function zonedDate(
+  timeZone: string,
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+): Date {
   const utcGuess = Date.UTC(year, month - 1, day, hour, minute, 0);
   const offsetMs = (date: Date) => {
     const parts = partsInTimeZone(date, timeZone);
-    return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second) - date.getTime();
+    return (
+      Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second) -
+      date.getTime()
+    );
   };
   const corrected = utcGuess - offsetMs(new Date(utcGuess));
   return new Date(utcGuess - offsetMs(new Date(corrected)));
 }
 
-function nextClockInTimeZone(observedAt: Date, hour: number, minute: number, timeZone: string): Date {
+function nextClockInTimeZone(
+  observedAt: Date,
+  hour: number,
+  minute: number,
+  timeZone: string,
+): Date {
   const today = partsInTimeZone(observedAt, timeZone);
   const candidate = zonedDate(timeZone, today.year, today.month, today.day, hour, minute);
   if (candidate.getTime() > observedAt.getTime()) return candidate;

@@ -12,8 +12,19 @@ export function normalizeGatewayUrl(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
   let url: URL;
-  try { url = new URL(trimmed); } catch { return null; }
-  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || url.search || url.hash) return null;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  )
+    return null;
   const path = url.pathname.replace(/\/+$/, "");
   return `${url.protocol}//${url.host}${path}`;
 }
@@ -21,13 +32,27 @@ export function normalizeGatewayUrl(value: string): string | null {
 export const MAX_TRUSTED_GATEWAYS = 32;
 export const GATEWAY_URL_MAX_CHARS = 2048;
 
-const TrustedGatewayUrlSchema = z.string().trim().max(GATEWAY_URL_MAX_CHARS)
-  .refine((value) => normalizeGatewayUrl(value) !== null, "Enter an http(s) base URL without credentials, query or fragment")
+const TrustedGatewayUrlSchema = z
+  .string()
+  .trim()
+  .max(GATEWAY_URL_MAX_CHARS)
+  .refine(
+    (value) => normalizeGatewayUrl(value) !== null,
+    "Enter an http(s) base URL without credentials, query or fragment",
+  )
   .transform((value) => normalizeGatewayUrl(value)!);
-const TrustedGatewaysSchema = z.record(z.string().min(1), z.object({
-  cli: z.enum(TRUSTED_GATEWAY_CLIS),
-  urls: z.array(TrustedGatewayUrlSchema).max(MAX_TRUSTED_GATEWAYS).refine((urls) => new Set(urls).size === urls.length, "Duplicate trusted gateway URL"),
-})).default({});
+const TrustedGatewaysSchema = z
+  .record(
+    z.string().min(1),
+    z.object({
+      cli: z.enum(TRUSTED_GATEWAY_CLIS),
+      urls: z
+        .array(TrustedGatewayUrlSchema)
+        .max(MAX_TRUSTED_GATEWAYS)
+        .refine((urls) => new Set(urls).size === urls.length, "Duplicate trusted gateway URL"),
+    }),
+  )
+  .default({});
 
 export const ProviderSettingsSchema = z.object({
   disabledProviders: z.array(z.string().min(1)).default([]),
@@ -38,14 +63,20 @@ export const ProviderSettingsSchema = z.object({
 export type ProviderSettings = z.output<typeof ProviderSettingsSchema>;
 export const DEFAULT_PROVIDER_SETTINGS = ProviderSettingsSchema.parse({});
 
-const LegacyProviderId = z.string().trim().regex(/^[a-z][a-z0-9-]*$/);
+const LegacyProviderId = z
+  .string()
+  .trim()
+  .regex(/^[a-z][a-z0-9-]*$/);
 const ProviderSettingsV1Schema = z
   .object({
     claudeProvider: LegacyProviderId.default("claude"),
     codexProvider: LegacyProviderId.default("codex"),
     antigravityProvider: LegacyProviderId.default("antigravity"),
   })
-  .refine((values) => new Set([values.claudeProvider, values.codexProvider, values.antigravityProvider]).size === 3);
+  .refine(
+    (values) =>
+      new Set([values.claudeProvider, values.codexProvider, values.antigravityProvider]).size === 3,
+  );
 
 export const providerSettings = defineSettings({
   id: "providers",
@@ -65,7 +96,11 @@ export function isProviderOn(provider: string, settings: ProviderSettings): bool
   return !settings.disabledProviders.includes(provider);
 }
 
-export function trustedUrls(gateways: TrustedGateways | undefined, provider: string, cli: UsageSource): readonly string[] {
+export function trustedUrls(
+  gateways: TrustedGateways | undefined,
+  provider: string,
+  cli: UsageSource,
+): readonly string[] {
   const entry = gateways && Object.hasOwn(gateways, provider) ? gateways[provider] : undefined;
   return entry?.cli === cli ? entry.urls : [];
 }
@@ -80,4 +115,9 @@ export const ResumeSettingsSchema = z.object({
 export type ResumeSettings = z.output<typeof ResumeSettingsSchema>;
 export const DEFAULT_RESUME_SETTINGS = ResumeSettingsSchema.parse({});
 
-export const resumeSettings = defineSettings({ id: "resume", scope: "host", version: 1, schema: ResumeSettingsSchema });
+export const resumeSettings = defineSettings({
+  id: "resume",
+  scope: "host",
+  version: 1,
+  schema: ResumeSettingsSchema,
+});

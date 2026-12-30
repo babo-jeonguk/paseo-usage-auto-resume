@@ -5,9 +5,5 @@
   "requirements": {
     "paseo": ">=0.18.2"
   },
-  "media": [
-    "assets/auto-resume.png",
-    "assets/composer.png",
-    "assets/settings.png"
-  ]
+  "media": ["assets/auto-resume.png", "assets/composer.png", "assets/settings.png"]
 }

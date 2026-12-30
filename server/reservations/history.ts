@@ -9,12 +9,14 @@ export const HISTORY_MAX_ENTRIES = 200;
 
 export type HistoryRecord = Omit<HistoryEntry, "id" | "at">;
 
-export function defaultHistoryPath(): string {
+function defaultHistoryPath(): string {
   return join(paseoHome(process.env), "plugin-data", "usage-auto-resume", "history.json");
 }
 
 /** The history must stay out of `jobs.json`, so that a failed write of the history never affects a reservation. */
-export function createHistoryStore(options: { path?: string; now?: () => Date; onChange?: (agentId: string) => void } = {}): {
+export function createHistoryStore(
+  options: { path?: string; now?: () => Date; onChange?: (agentId: string) => void } = {},
+): {
   list(): Promise<HistoryEntry[]>;
   append(record: HistoryRecord): Promise<void>;
 } {
@@ -39,7 +41,10 @@ export function createHistoryStore(options: { path?: string; now?: () => Date; o
     list: async () => recent(await file.list()).reverse(),
     append: (record: HistoryRecord) => {
       const entry: HistoryEntry = { id: randomUUID(), at: now().toISOString(), ...record };
-      return file.edit((rows) => ({ rows: recent([...rows, entry]), result: undefined }), () => options.onChange?.(record.agentId));
+      return file.edit(
+        (rows) => ({ rows: recent([...rows, entry]), result: undefined }),
+        () => options.onChange?.(record.agentId),
+      );
     },
   };
 }

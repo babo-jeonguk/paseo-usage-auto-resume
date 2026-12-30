@@ -5,7 +5,9 @@ import { changesSubscription } from "../../shared/rpc";
 import { refreshOpenSchedule, type OpenSurface } from "./schedule-changes";
 
 export function useScheduleChanges(cache: QueryClient, hostId: string, surface: OpenSurface): void {
-  const state = useSubscription(changesSubscription, {}, () => refreshOpenSchedule(cache, hostId, surface, "push"));
+  const state = useSubscription(changesSubscription, {}, () =>
+    refreshOpenSchedule(cache, hostId, surface, "push"),
+  );
   useEffect(() => {
     refreshOpenSchedule(cache, hostId, surface, { status: state.status });
   }, [state.status]);

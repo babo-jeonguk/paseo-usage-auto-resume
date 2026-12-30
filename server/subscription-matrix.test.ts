@@ -27,9 +27,19 @@ const API_ROUTES = [
   ["claude", ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]],
   ["antigravity", ["GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_GEMINI_BASE_URL"]],
 ] as const;
-const REPORTED = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
-  "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
-const cleanAuthEnv = Object.fromEntries([...REPORTED, ...API_ROUTES.flatMap(([, keys]) => [...keys])].map((key) => [key, ""]));
+const REPORTED = [
+  "OPENAI_API_KEY",
+  "CODEX_API_KEY",
+  "CODEX_ACCESS_TOKEN",
+  "ANTHROPIC_API_KEY",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+];
+const cleanAuthEnv = Object.fromEntries(
+  [...REPORTED, ...API_ROUTES.flatMap(([, keys]) => [...keys])].map((key) => [key, ""]),
+);
 const SETUP_TOKEN = "sk-ant-oat01-fixture-setup-token";
 const ACCESS_TOKEN = "at-fixture-access-token";
 const switchedOn = (value: string | undefined) => !!value && value !== "0" && value !== "false";
@@ -44,34 +54,74 @@ async function harness(t: TestContext, source: UsageSource, plan: string) {
   const provider = `${source}-${plan}`;
   const token = "fixture-only-access-token";
   const authPath = join(home, source === "codex" ? "auth.json" : ".credentials.json");
-  const credentials = JSON.stringify(source === "codex"
-    ? { auth_mode: "chatgpt", tokens: { access_token: token, account_id: "workspace-a" } }
-    : { claudeAiOauth: { accessToken: token, expiresAt: Date.parse(WEEK) + 86_400_000 } });
+  const credentials = JSON.stringify(
+    source === "codex"
+      ? { auth_mode: "chatgpt", tokens: { access_token: token, account_id: "workspace-a" } }
+      : { claudeAiOauth: { accessToken: token, expiresAt: Date.parse(WEEK) + 86_400_000 } },
+  );
   await writeFile(authPath, credentials);
   let clock = new Date(START);
   const state = {
-    ready: false, outage: false, changed: false, nativeOrgId: true, fetches: 0, usageFetches: 0, accountType: "chatgpt",
-    codexAuth: "chatgpt", userId: "user-a",
-    reportUnreadable: false, revoked: false, probes: 0,
+    ready: false,
+    outage: false,
+    changed: false,
+    nativeOrgId: true,
+    fetches: 0,
+    usageFetches: 0,
+    accountType: "chatgpt",
+    codexAuth: "chatgpt",
+    userId: "user-a",
+    reportUnreadable: false,
+    revoked: false,
+    probes: 0,
   };
-  const providerEnv: Record<string, string> = { ...cleanAuthEnv, CODEX_HOME: home, CLAUDE_CONFIG_DIR: home, CLAUDE_SECURESTORAGE_CONFIG_DIR: home };
+  const providerEnv: Record<string, string> = {
+    ...cleanAuthEnv,
+    CODEX_HOME: home,
+    CLAUDE_CONFIG_DIR: home,
+    CLAUDE_SECURESTORAGE_CONFIG_DIR: home,
+  };
   const sent: Array<{ agentId: string; text: string }> = [];
   const agent = {
-    id: "same-agent", provider, cwd: dir, model, status: "idle", updatedAt: START,
-    lastUserMessageAt: START, activeTurn: null, pendingPermissions: [], attentionReason: null, archivedAt: null,
+    id: "same-agent",
+    provider,
+    cwd: dir,
+    model,
+    status: "idle",
+    updatedAt: START,
+    lastUserMessageAt: START,
+    activeTurn: null,
+    pendingPermissions: [],
+    attentionReason: null,
+    archivedAt: null,
   } as unknown as PaseoAgent;
   const api = createPaseoBinder()({
     workspaces: { ref: () => ({ refresh: async () => null }) },
-    config: { get: async () => ({ config: { providers: {
-      [provider]: { extends: `${source}-base` },
-      [`${source}-base`]: { extends: source, env: providerEnv },
-    } } }) },
+    config: {
+      get: async () => ({
+        config: {
+          providers: {
+            [provider]: { extends: `${source}-base` },
+            [`${source}-base`]: { extends: source, env: providerEnv },
+          },
+        },
+      }),
+    },
     agents: {
       list: async () => ({ entries: [], pageInfo: { hasMore: false } }),
       ref: (id: string) => ({
         refresh: async () => ({ agent, project: null }),
-        send: async (text: string) => { sent.push({ agentId: id, text }); },
-        timeline: { refetch: async () => ({ error: null, entries: [{ item: { type: "user_message", text: "Continue the fixture task" }, seqStart: 0 }] }) },
+        send: async (text: string) => {
+          sent.push({ agentId: id, text });
+        },
+        timeline: {
+          refetch: async () => ({
+            error: null,
+            entries: [
+              { item: { type: "user_message", text: "Continue the fixture task" }, seqStart: 0 },
+            ],
+          }),
+        },
       }),
     },
   } as unknown as RawPaseo);
@@ -82,21 +132,37 @@ async function harness(t: TestContext, source: UsageSource, plan: string) {
       const envToken = options.env.CODEX_ACCESS_TOKEN;
       // Like Codex, an environment token masks the saved login, and one that cannot load leaves no account.
       if (envToken && !envToken.startsWith("at-fixture") && !envToken.startsWith("agent-fixture")) {
-        return { account: { account: null, requiresOpenaiAuth: true }, config: { config: { model_provider: "openai" } },
-          authStatus: { authMethod: null, authToken: null } };
+        return {
+          account: { account: null, requiresOpenaiAuth: true },
+          config: { config: { model_provider: "openai" } },
+          authStatus: { authMethod: null, authToken: null },
+        };
       }
-      const accessToken = state.codexAuth === "personalAccessToken" || state.codexAuth === "agentIdentity";
+      const accessToken =
+        state.codexAuth === "personalAccessToken" || state.codexAuth === "agentIdentity";
       const { session, week } = usedNow();
       return {
-        account: { account: { type: state.accountType, planType: plan }, userId: state.userId,
-          workspaceRouting: state.codexAuth === "personalAccessToken" ? { chatgptAccountId: "workspace-a" } : null },
+        account: {
+          account: { type: state.accountType, planType: plan },
+          userId: state.userId,
+          workspaceRouting:
+            state.codexAuth === "personalAccessToken" ? { chatgptAccountId: "workspace-a" } : null,
+        },
         config: { config: { model_provider: "openai" } },
         authStatus: { authMethod: state.codexAuth, authToken: null },
-        rateLimits: accessToken && !state.outage ? {
-          accountId: state.changed ? "workspace-b" : "workspace-a", ordinaryUsageAllowed: null,
-          rateLimits: { limitId: "codex", primary: { usedPercent: session, resetsAt: epoch(SESSION) }, secondary: { usedPercent: week, resetsAt: epoch(WEEK) } },
-          rateLimitsByLimitId: {},
-        } : undefined,
+        rateLimits:
+          accessToken && !state.outage
+            ? {
+                accountId: state.changed ? "workspace-b" : "workspace-a",
+                ordinaryUsageAllowed: null,
+                rateLimits: {
+                  limitId: "codex",
+                  primary: { usedPercent: session, resetsAt: epoch(SESSION) },
+                  secondary: { usedPercent: week, resetsAt: epoch(WEEK) },
+                },
+                rateLimitsByLimitId: {},
+              }
+            : undefined,
       };
     },
     run: async (_command, args, options) => {
@@ -105,12 +171,31 @@ async function harness(t: TestContext, source: UsageSource, plan: string) {
       if (state.reportUnreadable) throw new Error("CLI exited with 1");
       // Claude's own precedence: cloud switches, then an API key, then a setup token, then a saved login.
       const env = options.env;
-      const cloud = (["BEDROCK", "VERTEX", "FOUNDRY"] as const).find((name) => switchedOn(env[`CLAUDE_CODE_USE_${name}`]));
-      if (cloud) return JSON.stringify({ loggedIn: true, authMethod: "third_party", apiProvider: cloud.toLowerCase() });
-      if (env.ANTHROPIC_API_KEY) return JSON.stringify({ loggedIn: true, authMethod: "api_key", apiProvider: "firstParty" });
-      if (env.CLAUDE_CODE_OAUTH_TOKEN) return JSON.stringify({ loggedIn: true, authMethod: "oauth_token", apiProvider: "firstParty", loginExpiresAt: null });
-      return JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty",
-        subscriptionType: plan, email: "fixture@example.invalid", ...(state.nativeOrgId ? { orgId: state.changed ? "org-b" : "org-a" } : {}),
+      const cloud = (["BEDROCK", "VERTEX", "FOUNDRY"] as const).find((name) =>
+        switchedOn(env[`CLAUDE_CODE_USE_${name}`]),
+      );
+      if (cloud)
+        return JSON.stringify({
+          loggedIn: true,
+          authMethod: "third_party",
+          apiProvider: cloud.toLowerCase(),
+        });
+      if (env.ANTHROPIC_API_KEY)
+        return JSON.stringify({ loggedIn: true, authMethod: "api_key", apiProvider: "firstParty" });
+      if (env.CLAUDE_CODE_OAUTH_TOKEN)
+        return JSON.stringify({
+          loggedIn: true,
+          authMethod: "oauth_token",
+          apiProvider: "firstParty",
+          loginExpiresAt: null,
+        });
+      return JSON.stringify({
+        loggedIn: true,
+        authMethod: "claude.ai",
+        apiProvider: "firstParty",
+        subscriptionType: plan,
+        email: "fixture@example.invalid",
+        ...(state.nativeOrgId ? { orgId: state.changed ? "org-b" : "org-a" } : {}),
       });
     },
     fetch: async (url, options) => {
@@ -122,27 +207,43 @@ async function harness(t: TestContext, source: UsageSource, plan: string) {
         // Measured: a setup token is valid for model requests but may not read the profile.
         assert.ok(String(url).endsWith("/profile"), "a setup token only checks the profile");
         if (state.revoked || !authorization.startsWith("Bearer sk-ant-oat01-fixture")) {
-          return new Response(JSON.stringify({ type: "error", error: { type: "authentication_error" } }), { status: 401 });
+          return new Response(
+            JSON.stringify({ type: "error", error: { type: "authentication_error" } }),
+            { status: 401 },
+          );
         }
-        return new Response(JSON.stringify({ type: "error", error: { type: "permission_error",
-          details: { error_code: "oauth_scope_insufficient" } } }), { status: 403 });
+        return new Response(
+          JSON.stringify({
+            type: "error",
+            error: {
+              type: "permission_error",
+              details: { error_code: "oauth_scope_insufficient" },
+            },
+          }),
+          { status: 403 },
+        );
       }
       assert.equal(authorization, `Bearer ${token}`);
       if (state.outage) return new Response("unavailable", { status: 503 });
       const { session: sessionUsed, week: used } = usedNow();
       let payload: unknown;
       if (source === "codex") {
-        payload = { account_id: state.changed ? "workspace-b" : "workspace-a", plan_type: plan,
+        payload = {
+          account_id: state.changed ? "workspace-b" : "workspace-a",
+          plan_type: plan,
           rate_limit: {
             primary_window: { used_percent: sessionUsed, reset_at: epoch(SESSION) },
             secondary_window: { used_percent: used, reset_at: epoch(WEEK) },
           },
         };
       } else if (String(url).endsWith("/profile")) {
-        payload = { account: { uuid: "account-a", email: "fixture@example.invalid" },
-          organization: { uuid: state.changed ? "org-b" : "org-a" } };
+        payload = {
+          account: { uuid: "account-a", email: "fixture@example.invalid" },
+          organization: { uuid: state.changed ? "org-b" : "org-a" },
+        };
       } else {
-        payload = { five_hour: { utilization: sessionUsed, resets_at: SESSION },
+        payload = {
+          five_hour: { utilization: sessionUsed, resets_at: SESSION },
           seven_day: { utilization: used, resets_at: WEEK },
           seven_day_sonnet: { utilization: 100, resets_at: WEEK },
         };
@@ -156,28 +257,70 @@ async function harness(t: TestContext, source: UsageSource, plan: string) {
   }
   const storePath = join(dir, "jobs.json");
   const store = createJobStore(storePath);
-  const makeResumer = () => createResumer({ store: createJobStore(storePath), now: () => clock, readSubscription: read });
+  const makeResumer = () =>
+    createResumer({ store: createJobStore(storePath), now: () => clock, readSubscription: read });
   const resumer = makeResumer();
   const event: PluginHookEvents["agent.turn.after"] = {
-    agent: { id: agent.id, provider, workspaceId: null, parentAgentId: null, cwd: dir, title: null, metadata: {}, background: false },
-    turnId: "fixture-turn", outcome: { kind: "failed", error: { message: source === "antigravity"
-      ? "Individual quota reached. Resets in 120h." : "Usage limit reached" } },
+    agent: {
+      id: agent.id,
+      provider,
+      workspaceId: null,
+      parentAgentId: null,
+      cwd: dir,
+      title: null,
+      metadata: {},
+      background: false,
+    },
+    turnId: "fixture-turn",
+    outcome: {
+      kind: "failed",
+      error: {
+        message:
+          source === "antigravity"
+            ? "Individual quota reached. Resets in 120h."
+            : "Usage limit reached",
+      },
+    },
   };
-  return { state, agent, api, store, storePath, resumer, makeResumer, sent, event, authPath, credentials, providerEnv,
-    setTime: (value: string) => { clock = new Date(value); },
+  return {
+    state,
+    agent,
+    api,
+    store,
+    storePath,
+    resumer,
+    makeResumer,
+    sent,
+    event,
+    authPath,
+    credentials,
+    providerEnv,
+    setTime: (value: string) => {
+      clock = new Date(value);
+    },
   };
 }
 
 for (const source of ["codex", "claude"] as const) {
   test(`${source}: a stated reset skips initial usage, then verifies weekly recovery before one continue`, async (t) => {
     const h = await harness(t, source, "stated-reset");
-    h.event.outcome = { kind: "failed", error: { message: source === "codex"
-      ? "Your workspace is out of credits. Try again in 5 hours."
-      : "Usage limit reached. Try again in 5 hours." } };
+    h.event.outcome = {
+      kind: "failed",
+      error: {
+        message:
+          source === "codex"
+            ? "Your workspace is out of credits. Try again in 5 hours."
+            : "Usage limit reached. Try again in 5 hours.",
+      },
+    };
     await h.resumer.attach(h.api);
     await h.resumer.onTurnEnded(h.event, h.api);
     const [job] = await h.store.list();
-    assert.equal(job?.dueAt, "2026-10-18T05:02:00.000Z", "the notice wins over an unread weekly window");
+    assert.equal(
+      job?.dueAt,
+      "2026-10-18T05:02:00.000Z",
+      "the notice wins over an unread weekly window",
+    );
     assert.equal(job?.waiting, undefined);
     assert.ok(job?.identity, "account/model binding does not require a usage fetch");
     assert.equal(h.state.usageFetches, 0);
@@ -186,7 +329,11 @@ for (const source of ["codex", "claude"] as const) {
     await h.resumer.tick();
     assert.equal(h.state.usageFetches, 1);
     assert.deepEqual(h.sent, []);
-    assert.equal((await h.store.list())[0]?.dueAt, DUE, "pre-send usage discovers the exhausted weekly window");
+    assert.equal(
+      (await h.store.list())[0]?.dueAt,
+      DUE,
+      "pre-send usage discovers the exhausted weekly window",
+    );
 
     const restarted = h.makeResumer();
     h.state.outage = true;
@@ -202,33 +349,53 @@ for (const source of ["codex", "claude"] as const) {
     assert.deepEqual(h.sent, [{ agentId: h.agent.id, text: DEFAULT_CONTINUE_PROMPT }]);
   });
 
-  for (const changed of ["model", "account"] as const) test(`${source}: a stated-reset reservation cancels a changed ${changed} after restart`, async (t) => {
-    const h = await harness(t, source, "stated-account");
-    if (changed === "model") {
-      h.state.accountType = "";
-      h.state.nativeOrgId = false;
-    }
-    h.event.outcome = { kind: "failed", error: { message: "Usage limit reached. Try again in 5 hours." } };
-    await h.resumer.onTurnEnded(h.event, h.api);
-    assert.equal(h.state.usageFetches, 0);
-    if (changed === "model") {
-      assert.equal((await h.store.list())[0]?.identity, undefined, "model binding survives unavailable authentication");
-      h.agent.model = "different-model";
-    } else {
-      h.state.changed = true;
-      if (source === "codex") await writeFile(h.authPath, JSON.stringify({ auth_mode: "chatgpt", tokens: {
-        access_token: "fixture-only-access-token", account_id: "workspace-b",
-      } }));
-    }
-    h.setTime("2026-10-18T05:02:00.000Z");
-    await h.makeResumer().attach(h.api);
-    assert.deepEqual(h.sent, []);
-    assert.deepEqual(await h.store.list(), []);
-    if (changed === "model") assert.equal(h.state.usageFetches, 0, "a changed model is rejected before probing");
-  });
+  for (const changed of ["model", "account"] as const)
+    test(`${source}: a stated-reset reservation cancels a changed ${changed} after restart`, async (t) => {
+      const h = await harness(t, source, "stated-account");
+      if (changed === "model") {
+        h.state.accountType = "";
+        h.state.nativeOrgId = false;
+      }
+      h.event.outcome = {
+        kind: "failed",
+        error: { message: "Usage limit reached. Try again in 5 hours." },
+      };
+      await h.resumer.onTurnEnded(h.event, h.api);
+      assert.equal(h.state.usageFetches, 0);
+      if (changed === "model") {
+        assert.equal(
+          (await h.store.list())[0]?.identity,
+          undefined,
+          "model binding survives unavailable authentication",
+        );
+        h.agent.model = "different-model";
+      } else {
+        h.state.changed = true;
+        if (source === "codex")
+          await writeFile(
+            h.authPath,
+            JSON.stringify({
+              auth_mode: "chatgpt",
+              tokens: {
+                access_token: "fixture-only-access-token",
+                account_id: "workspace-b",
+              },
+            }),
+          );
+      }
+      h.setTime("2026-10-18T05:02:00.000Z");
+      await h.makeResumer().attach(h.api);
+      assert.deepEqual(h.sent, []);
+      assert.deepEqual(await h.store.list(), []);
+      if (changed === "model")
+        assert.equal(h.state.usageFetches, 0, "a changed model is rejected before probing");
+    });
 }
 
-for (const [source, plan] of [["codex", "plus"], ["claude", "max"]] as const) {
+for (const [source, plan] of [
+  ["codex", "plus"],
+  ["claude", "max"],
+] as const) {
   test(`${source}/${plan} synthetic: auth → weekly reset → durable restart → fresh recovery → one continue`, async (t) => {
     const h = await harness(t, source, plan);
     await h.resumer.attach(h.api);
@@ -259,19 +426,32 @@ for (const [source, plan] of [["codex", "plus"], ["claude", "max"]] as const) {
     await restarted.tick();
     assert.deepEqual(h.sent, [{ agentId: "same-agent", text: DEFAULT_CONTINUE_PROMPT }]);
     assert.equal((await h.store.list())[0]?.state, "sent");
-    assert.equal(await readFile(h.authPath, "utf8"), h.credentials, "credentials are never rewritten");
+    assert.equal(
+      await readFile(h.authPath, "utf8"),
+      h.credentials,
+      "credentials are never rewritten",
+    );
   });
 }
 
-for (const [source, keys] of API_ROUTES) for (const key of keys) {
-  test(`${source} synthetic: ${key} excludes subscription resume before any probe`, async () => {
-    const fail = async (): Promise<never> => { throw new Error("probe must not run"); };
-    const read = createSubscriptionReader({ run: fail, codex: fail, fetch: fail });
-    const paseo = scriptedPaseo({ configuration: [{ config: { providers: {} } }] });
-    const check = await read({ paseo, agent: { provider: source, cwd: nowhere } as PaseoAgent, source, at: new Date(START), session: { launch: captureLaunch({ env: { [key]: "fixture" } }), tokens: undefined } });
-    assert.deepEqual(check, { auth: "api", status: "unknown" });
-  });
-}
+for (const [source, keys] of API_ROUTES)
+  for (const key of keys) {
+    test(`${source} synthetic: ${key} excludes subscription resume before any probe`, async () => {
+      const fail = async (): Promise<never> => {
+        throw new Error("probe must not run");
+      };
+      const read = createSubscriptionReader({ run: fail, codex: fail, fetch: fail });
+      const paseo = scriptedPaseo({ configuration: [{ config: { providers: {} } }] });
+      const check = await read({
+        paseo,
+        agent: { provider: source, cwd: nowhere } as PaseoAgent,
+        source,
+        at: new Date(START),
+        session: { launch: captureLaunch({ env: { [key]: "fixture" } }), tokens: undefined },
+      });
+      assert.deepEqual(check, { auth: "api", status: "unknown" });
+    });
+  }
 
 test("Antigravity synthetic: the notice survives restart and delivers once without account or plan verification", async (t) => {
   const h = await harness(t, "antigravity", "unverified-plan");
@@ -298,7 +478,9 @@ test("Claude synthetic: a native status without orgId stays in auth verification
 
 test("Claude synthetic: an expired Pro token waits without refreshing credentials or calling usage", async (t) => {
   const h = await harness(t, "claude", "pro");
-  const expired = JSON.stringify({ claudeAiOauth: { accessToken: "expired-fixture-token", expiresAt: Date.parse(START) - 1 } });
+  const expired = JSON.stringify({
+    claudeAiOauth: { accessToken: "expired-fixture-token", expiresAt: Date.parse(START) - 1 },
+  });
   await writeFile(h.authPath, expired);
   await h.resumer.attach(h.api);
   await h.resumer.onTurnEnded(h.event, h.api);
@@ -312,9 +494,17 @@ test("Claude synthetic: an expired Pro token waits without refreshing credential
 
 test("Codex synthetic: native account selection disambiguates OPENAI_API_KEY and removes a job on API login", async (t) => {
   const h = await harness(t, "codex", "plus");
-  h.resumer.rememberSession({ agentId: h.agent.id, provider: h.agent.provider, purpose: "interactive", env: { OPENAI_API_KEY: "unused-fixture-key" } });
+  h.resumer.rememberSession({
+    agentId: h.agent.id,
+    provider: h.agent.provider,
+    purpose: "interactive",
+    env: { OPENAI_API_KEY: "unused-fixture-key" },
+  });
   await h.resumer.onTurnEnded(h.event, h.api);
-  assert.ok((await h.store.list())[0]?.identity, "native ChatGPT auth, rather than key presence, selects the subscription route");
+  assert.ok(
+    (await h.store.list())[0]?.identity,
+    "native ChatGPT auth, rather than key presence, selects the subscription route",
+  );
   const fetches = h.state.fetches;
   h.state.accountType = "apiKey";
   await h.resumer.onTurnEnded(h.event, h.api);
@@ -324,11 +514,22 @@ test("Codex synthetic: native account selection disambiguates OPENAI_API_KEY and
 
 const RESET = "2026-10-18T05:00:00.000Z";
 const AFTER_RESET = "2026-10-18T05:02:00.000Z";
-const statedNotice = { kind: "failed", error: { message: "Usage limit reached. Try again in 5 hours." } } as const;
+const statedNotice = {
+  kind: "failed",
+  error: { message: "Usage limit reached. Try again in 5 hours." },
+} as const;
 const open = (h: Awaited<ReturnType<typeof harness>>, env: Record<string, string>) =>
-  h.resumer.rememberSession({ agentId: h.agent.id, provider: h.agent.provider, purpose: "interactive", env });
+  h.resumer.rememberSession({
+    agentId: h.agent.id,
+    provider: h.agent.provider,
+    purpose: "interactive",
+    env,
+  });
 const tokenFree = async (h: Awaited<ReturnType<typeof harness>>) =>
-  assert.doesNotMatch(await readFile(h.storePath, "utf8"), /fixture-setup-token|fixture-access-token|fixture-rotated|agent-fixture/);
+  assert.doesNotMatch(
+    await readFile(h.storePath, "utf8"),
+    /fixture-setup-token|fixture-access-token|fixture-rotated|agent-fixture/,
+  );
 
 test("Claude setup token: a stated reset continues once after it, through a restart that finds the same token", async (t) => {
   const h = await harness(t, "claude", "team");
@@ -381,7 +582,11 @@ test("Claude setup token: Resume now sends at once, and a token revoked by due t
   const [waiting] = await h.store.list();
   assert.equal(waiting?.waiting, "auth");
   h.state.revoked = false;
-  assert.equal((await h.resumer.resumeNow(h.api, h.agent.id, await pinOf(h.store, h.agent.id, waiting!.dueAt))).result, "sent");
+  assert.equal(
+    (await h.resumer.resumeNow(h.api, h.agent.id, await pinOf(h.store, h.agent.id, waiting!.dueAt)))
+      .result,
+    "sent",
+  );
   assert.equal(h.sent.length, 1);
 });
 
@@ -414,8 +619,11 @@ test("Claude setup token with an API key: API billing from the report, and an un
 });
 
 for (const [name, value, route] of [
-  ["CLAUDE_CODE_USE_BEDROCK", "1", "api"], ["CLAUDE_CODE_USE_VERTEX", "1", "api"], ["CLAUDE_CODE_USE_FOUNDRY", "true", "api"],
-  ["CLAUDE_CODE_USE_BEDROCK", "0", "setup token"], ["CLAUDE_CODE_USE_VERTEX", "false", "setup token"],
+  ["CLAUDE_CODE_USE_BEDROCK", "1", "api"],
+  ["CLAUDE_CODE_USE_VERTEX", "1", "api"],
+  ["CLAUDE_CODE_USE_FOUNDRY", "true", "api"],
+  ["CLAUDE_CODE_USE_BEDROCK", "0", "setup token"],
+  ["CLAUDE_CODE_USE_VERTEX", "false", "setup token"],
 ] as const) {
   test(`Claude ${name}=${value} with a setup token is the ${route} route, as the report says`, async (t) => {
     const h = await harness(t, "claude", "team");
@@ -437,7 +645,11 @@ test("Claude ANTHROPIC_AUTH_TOKEN with a setup token is API billing before any p
 });
 
 for (const [label, codexAuth, env] of [
-  ["environment personal access token", "personalAccessToken", { CODEX_ACCESS_TOKEN: ACCESS_TOKEN }],
+  [
+    "environment personal access token",
+    "personalAccessToken",
+    { CODEX_ACCESS_TOKEN: ACCESS_TOKEN },
+  ],
   ["persisted personal access token", "personalAccessToken", {}],
   ["legacy agent identity", "agentIdentity", { CODEX_ACCESS_TOKEN: "agent-fixture-identity" }],
 ] as const) {
@@ -477,7 +689,11 @@ test("Codex access token: rotation for the same seat keeps the reservation, anot
   open(h, { CODEX_ACCESS_TOKEN: "at-fixture-rotated" });
   h.setTime(DUE);
   await h.resumer.tick();
-  assert.equal((await h.store.list())[0]?.waiting, "usage", "kept, still waiting for renewed usage");
+  assert.equal(
+    (await h.store.list())[0]?.waiting,
+    "usage",
+    "kept, still waiting for renewed usage",
+  );
   h.state.userId = "user-b";
   h.state.ready = true;
   h.setTime("2026-10-23T00:17:00.000Z");
@@ -502,8 +718,14 @@ test("Codex ChatGPT login with CODEX_API_KEY in the environment resumes; a repor
 for (const source of ["claude", "codex"] as const) {
   test(`${source} automation token: a restart without the matching token waits for verification`, async (t) => {
     const h = await harness(t, source, "team");
-    if (source === "codex") { h.state.codexAuth = "personalAccessToken"; h.state.ready = true; }
-    const [name, value] = source === "codex" ? ["CODEX_ACCESS_TOKEN", ACCESS_TOKEN] : ["CLAUDE_CODE_OAUTH_TOKEN", SETUP_TOKEN];
+    if (source === "codex") {
+      h.state.codexAuth = "personalAccessToken";
+      h.state.ready = true;
+    }
+    const [name, value] =
+      source === "codex"
+        ? ["CODEX_ACCESS_TOKEN", ACCESS_TOKEN]
+        : ["CLAUDE_CODE_OAUTH_TOKEN", SETUP_TOKEN];
     open(h, { [name]: value });
     h.event.outcome = statedNotice;
     await h.resumer.attach(h.api);
@@ -538,7 +760,11 @@ test("Codex access token: a token rotated for the same seat survives a restart t
   await restarted.attach(h.api);
   await restarted.tick();
   await restarted.tick();
-  assert.deepEqual(h.sent, [{ agentId: h.agent.id, text: DEFAULT_CONTINUE_PROMPT }], "the verified seat's latest token is what a restart looks for");
+  assert.deepEqual(
+    h.sent,
+    [{ agentId: h.agent.id, text: DEFAULT_CONTINUE_PROMPT }],
+    "the verified seat's latest token is what a restart looks for",
+  );
   await tokenFree(h);
 });
 
@@ -550,7 +776,11 @@ test("Codex access token: a blocked Resume now still saves the rotated token for
   await h.resumer.onTurnEnded(h.event, h.api);
   const [job] = await h.store.list();
   open(h, { CODEX_ACCESS_TOKEN: "at-fixture-rotated" });
-  assert.equal((await h.resumer.resumeNow(h.api, h.agent.id, await pinOf(h.store, h.agent.id, job!.dueAt))).result, "used_up");
+  assert.equal(
+    (await h.resumer.resumeNow(h.api, h.agent.id, await pinOf(h.store, h.agent.id, job!.dueAt)))
+      .result,
+    "used_up",
+  );
   const [blocked] = await h.store.list();
   assert.equal(blocked?.dueAt, job?.dueAt, "a blocked Resume now leaves the time alone");
   h.providerEnv.CODEX_ACCESS_TOKEN = "at-fixture-rotated";

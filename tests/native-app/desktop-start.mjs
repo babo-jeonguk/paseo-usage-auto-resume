@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID } from "node:crypto";
 
 export class AppNotReady extends Error {
-  name = 'AppNotReady';
+  name = "AppNotReady";
 
   constructor(retries) {
     super(`The desktop app did not become ready after ${retries} retries`);
@@ -36,15 +36,27 @@ export async function awaitDesktopReady(screen, { retries, errors, until }) {
 function lookAt({ click, fresh }) {
   const { document, XPathResult } = window;
   const shown = (path) => {
-    const found = document.evaluate(path, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-    for (let i = 0; i < found.snapshotLength; i++) if (found.snapshotItem(i).checkVisibility({ visibilityProperty: true })) return found.snapshotItem(i);
+    const found = document.evaluate(
+      path,
+      document,
+      null,
+      XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,
+      null,
+    );
+    for (let i = 0; i < found.snapshotLength; i++)
+      if (found.snapshotItem(i).checkVisibility({ visibilityProperty: true }))
+        return found.snapshotItem(i);
     return null;
   };
   // An app that was used before opens its last conversation instead of a new workspace.
-  if (shown('//body//*[text()[normalize-space()="New workspace"]]') || shown('//body//*[@data-testid="message-input-root"]')) return { ready: true };
+  if (
+    shown('//body//*[text()[normalize-space()="New workspace"]]') ||
+    shown('//body//*[@data-testid="message-input-root"]')
+  )
+    return { ready: true };
   const button = shown('//body//*[@role="button" or self::button][normalize-space()="Retry"]');
   if (!button) return {};
-  const names = window[Symbol.for('startup errors seen')] ??= new WeakMap();
+  const names = (window[Symbol.for("startup errors seen")] ??= new WeakMap());
   if (!names.has(button)) names.set(button, fresh);
   const error = names.get(button);
   if (error !== click) return { error };

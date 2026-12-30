@@ -16,7 +16,10 @@ export function createRowFile<T>(options: {
   strict?: boolean;
 }): {
   list(): Promise<T[]>;
-  edit<R>(change: (rows: T[]) => { rows?: readonly T[]; result: R }, stored?: () => void): Promise<R>;
+  edit<R>(
+    change: (rows: T[]) => { rows?: readonly T[]; result: R },
+    stored?: () => void,
+  ): Promise<R>;
 } {
   const { path, noun, field, decode, strict } = options;
   // Hooks and the tick change the same file in one process, so every read and change must go through this queue: of two
@@ -81,7 +84,8 @@ export function createRowFile<T>(options: {
       return decoded === null ? [] : [decoded];
     });
     if (strict && rows.length < storedRows.length) throw damaged();
-    if (rows.length < storedRows.length) report(`skipped ${noun} rows this version does not recognize`);
+    if (rows.length < storedRows.length)
+      report(`skipped ${noun} rows this version does not recognize`);
     return rows;
   }
 

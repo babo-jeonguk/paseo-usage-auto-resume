@@ -26,15 +26,26 @@ function envAnyCase(env: NodeJS.ProcessEnv, name: string): string | undefined {
 }
 
 function isFile(path: string): boolean {
-  try { return statSync(path).isFile(); } catch { return false; }
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
 }
 
-function resolveWindows(command: string, options: CliOptions, exists: (path: string) => boolean): string | null {
-  const extensions = (envAnyCase(options.env, "PATHEXT") ?? DEFAULT_PATHEXT).split(";").filter(Boolean);
+function resolveWindows(
+  command: string,
+  options: CliOptions,
+  exists: (path: string) => boolean,
+): string | null {
+  const extensions = (envAnyCase(options.env, "PATHEXT") ?? DEFAULT_PATHEXT)
+    .split(";")
+    .filter(Boolean);
   const lower = command.toLowerCase();
   // An npm prefix also holds an extensionless POSIX script next to the `.cmd`; never pick it.
   const names = extensions.some((extension) => lower.endsWith(extension.toLowerCase()))
-    ? [command] : extensions.map((extension) => command + extension.toLowerCase());
+    ? [command]
+    : extensions.map((extension) => command + extension.toLowerCase());
   const directories = /[\\/]/.test(command)
     ? [win32.isAbsolute(command) ? "" : options.cwd]
     : (envAnyCase(options.env, "PATH") ?? "").split(";").filter(Boolean);
@@ -48,7 +59,9 @@ function resolveWindows(command: string, options: CliOptions, exists: (path: str
 }
 
 export class UnsafeShimError extends Error {
-  constructor() { super("The CLI path cannot be passed to cmd.exe safely"); }
+  constructor() {
+    super("The CLI path cannot be passed to cmd.exe safely");
+  }
 }
 
 /**
@@ -81,8 +94,11 @@ type StartedCli = ChildProcessByStdio<Writable, Readable, null>;
 function spawnCli(command: string, args: string[], options: CliOptions): StartedCli {
   const launch = cliLaunch(command, args, options);
   return spawn(launch.file, launch.args, {
-    cwd: options.cwd, env: options.env, windowsVerbatimArguments: launch.windowsVerbatimArguments,
-    windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+    cwd: options.cwd,
+    env: options.env,
+    windowsVerbatimArguments: launch.windowsVerbatimArguments,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "ignore"],
   });
 }
 
@@ -92,18 +108,31 @@ interface CliRun<T> {
   timedOut: string;
   tooLarge: string;
   serves: boolean;
-  drive(child: StartedCli, end: (result: T) => void, fail: (error: unknown) => void): (chunk: string) => void;
+  drive(
+    child: StartedCli,
+    end: (result: T) => void,
+    fail: (error: unknown) => void,
+  ): (chunk: string) => void;
 }
 
-function superviseCli<T>(command: string, args: string[], options: BoundedCli, run: CliRun<T>): Promise<T> {
+function superviseCli<T>(
+  command: string,
+  args: string[],
+  options: BoundedCli,
+  run: CliRun<T>,
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const child = spawnCli(command, args, options);
-    let bytes = 0, settled = false;
+    let bytes = 0,
+      settled = false;
     const settle = (answer: () => void, stop: boolean) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (!stop) { answer(); return; }
+      if (!stop) {
+        answer();
+        return;
+      }
       if (run.serves) child.stdin.end();
       void stopProcessTree(child, run.serves ? CLI_STOP_GRACE_MS : 0).then(answer);
     };
@@ -121,42 +150,71 @@ function superviseCli<T>(command: string, args: string[], options: BoundedCli, r
 
 export function runCli(command: string, args: string[], options: BoundedCli): Promise<string> {
   return superviseCli<string>(command, args, options, {
-    timedOut: "CLI timed out", tooLarge: "CLI output too large", serves: false,
+    timedOut: "CLI timed out",
+    tooLarge: "CLI output too large",
+    serves: false,
     drive(child, end, fail) {
       let output = "";
       child.stdin.end();
       child.on("error", fail);
-      child.on("close", (code) => { if (code === 0) end(output); else fail(new Error(`CLI exited with ${code}`)); });
-      return (chunk) => { output += chunk; };
+      child.on("close", (code) => {
+        if (code === 0) end(output);
+        else fail(new Error(`CLI exited with ${code}`));
+      });
+      return (chunk) => {
+        output += chunk;
+      };
     },
   });
 }
 
 export function talkToCli<T extends object>(
-  command: string, args: string[], options: BoundedCli,
+  command: string,
+  args: string[],
+  options: BoundedCli,
   first: unknown,
   onFrame: (frame: Record<string, unknown>, send: (frame: unknown) => void) => T | undefined,
 ): Promise<T> {
   return superviseCli<T>(command, args, options, {
-    timedOut: "Status timeout", tooLarge: "Status too large", serves: true,
+    timedOut: "Status timeout",
+    tooLarge: "Status too large",
+    serves: true,
     drive(child, end, fail) {
       let buffer = "";
-      const send = (frame: unknown) => { child.stdin.write(JSON.stringify(frame) + "\n"); };
+      const send = (frame: unknown) => {
+        child.stdin.write(JSON.stringify(frame) + "\n");
+      };
       child.on("error", () => fail(new Error("Status unavailable")));
       child.stdin.on("error", () => fail(new Error("Status input closed")));
       child.on("exit", () => fail(new Error("Status closed")));
-      try { send(first); } catch (error) { fail(error); }
+      try {
+        send(first);
+      } catch (error) {
+        fail(error);
+      }
       return (chunk) => {
         buffer += chunk;
         for (let at; (at = buffer.indexOf("\n")) >= 0;) {
           const line = buffer.slice(0, at);
           buffer = buffer.slice(at + 1);
           let frame: unknown;
-          try { frame = JSON.parse(line); } catch { continue; }
+          try {
+            frame = JSON.parse(line);
+          } catch {
+            continue;
+          }
           if (!frame || typeof frame !== "object" || Array.isArray(frame)) continue;
           let result: T | undefined;
-          try { result = onFrame(frame as Record<string, unknown>, send); } catch (error) { fail(error); return; }
-          if (result) { end(result); return; }
+          try {
+            result = onFrame(frame as Record<string, unknown>, send);
+          } catch (error) {
+            fail(error);
+            return;
+          }
+          if (result) {
+            end(result);
+            return;
+          }
         }
       };
     },
@@ -175,7 +233,10 @@ async function stopProcessTree(child: ChildProcess, graceMs: number): Promise<vo
   if (windows && graceMs && !exited(child)) {
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, graceMs);
-      child.once("exit", () => { clearTimeout(timer); resolve(); });
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
     });
   }
   // The ID of an exited process may already belong to another process, which `taskkill` would then end.
@@ -185,12 +246,21 @@ async function stopProcessTree(child: ChildProcess, graceMs: number): Promise<vo
     return;
   }
   await new Promise<void>((resolve) => {
-    const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
-    killer.on("error", () => { child.kill(); resolve(); });
+    const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    killer.on("error", () => {
+      child.kill();
+      resolve();
+    });
     killer.on("exit", () => resolve());
   });
 }
 
-export function cliHome(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string {
+export function cliHome(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): string {
   return (platform === "win32" ? envAnyCase(env, "USERPROFILE") : env.HOME) || homedir();
 }

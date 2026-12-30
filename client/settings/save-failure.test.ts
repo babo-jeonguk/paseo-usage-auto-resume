@@ -4,7 +4,10 @@ import { saveFailure } from "./save-failure";
 
 test("a provider switch that could not be turned off names the provider", () => {
   assert.deepEqual(
-    saveFailure("Request failed: EACCES: permission denied, open '/tmp/x/providers.json.0b1c-uuid.tmp' requestType=plugin.rpc.invoke.request code=handler_error", { kind: "switch", label: "Claude Sub", on: false }),
+    saveFailure(
+      "Request failed: EACCES: permission denied, open '/tmp/x/providers.json.0b1c-uuid.tmp' requestType=plugin.rpc.invoke.request code=handler_error",
+      { kind: "switch", label: "Claude Sub", on: false },
+    ),
     { message: "Couldn’t turn off Claude Sub. Try again.", reload: false },
   );
 });
@@ -41,15 +44,23 @@ test("a revision conflict asks for a reload whatever was being saved", () => {
     { kind: "unknown" },
   ] as const;
   for (const target of targets) {
-    assert.deepEqual(saveFailure("Settings changed on another client. Reload before saving again.", target), {
+    assert.deepEqual(
+      saveFailure("Settings changed on another client. Reload before saving again.", target),
+      {
+        message: "Settings changed elsewhere. Reload and try again.",
+        reload: true,
+      },
+    );
+  }
+  assert.deepEqual(
+    saveFailure("Reload or reset settings before saving a different schema version", {
+      kind: "unknown",
+    }),
+    {
       message: "Settings changed elsewhere. Reload and try again.",
       reload: true,
-    });
-  }
-  assert.deepEqual(saveFailure("Reload or reset settings before saving a different schema version", { kind: "unknown" }), {
-    message: "Settings changed elsewhere. Reload and try again.",
-    reload: true,
-  });
+    },
+  );
 });
 
 test("an error that merely mentions reloading is not a conflict", () => {

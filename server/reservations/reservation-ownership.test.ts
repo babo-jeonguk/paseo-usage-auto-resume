@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { claimEligible, finishClaim, retirement, scanWaits, turnOwns, type Retire } from "./reservation";
+import {
+  claimEligible,
+  finishClaim,
+  retirement,
+  scanWaits,
+  turnOwns,
+  type Retire,
+} from "./reservation";
 import type { ResumeJob } from "./reservation-row";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings } from "../../shared/settings";
 
@@ -10,23 +17,43 @@ const T2 = "2026-10-06T02:00:00.000Z";
 const T0 = "2026-10-06T00:00:00.000Z";
 
 const job = (fields: Partial<ResumeJob> = {}): ResumeJob => ({
-  id: "A", agentId: "a1", provider: "codex", resetAt: null, dueAt: "2026-10-06T05:02:00.000Z", baseline: T1,
-  stoppedAt: "2026-10-06T01:30:00.000Z", attempts: 0, retries: 0, state: "pending", enabled: true, ...fields,
+  id: "A",
+  agentId: "a1",
+  provider: "codex",
+  resetAt: null,
+  dueAt: "2026-10-06T05:02:00.000Z",
+  baseline: T1,
+  stoppedAt: "2026-10-06T01:30:00.000Z",
+  attempts: 0,
+  retries: 0,
+  state: "pending",
+  enabled: true,
+  ...fields,
 });
-const off = (...providers: string[]): ProviderSettings => ({ ...DEFAULT_PROVIDER_SETTINGS, disabledProviders: providers });
+const off = (...providers: string[]): ProviderSettings => ({
+  ...DEFAULT_PROVIDER_SETTINGS,
+  disabledProviders: providers,
+});
 const bgOff: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: false };
 const bgOn: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: true };
 const of = (current: ResumeJob | null, request: Retire) => retirement(current, request);
 
 test("nothing is retired from an empty slot", () => {
   for (const request of [
-    { kind: "archived" }, { kind: "interrupted" }, { kind: "checked", checked: job() }, { kind: "turnPending", seen: job() },
-  ] as Retire[]) assert.equal(of(null, request), "kept");
+    { kind: "archived" },
+    { kind: "interrupted" },
+    { kind: "checked", checked: job() },
+    { kind: "turnPending", seen: job() },
+  ] as Retire[])
+    assert.equal(of(null, request), "kept");
 });
 
 test("an ordinary finish follows the seen reservation only with its baseline and the expected state", () => {
   const seen = job();
-  assert.equal(of(job({ dueAt: "2026-10-06T09:00:00.000Z" }), { kind: "turnPending", seen }), "removed");
+  assert.equal(
+    of(job({ dueAt: "2026-10-06T09:00:00.000Z" }), { kind: "turnPending", seen }),
+    "removed",
+  );
   assert.equal(of(job({ baseline: T0 }), { kind: "turnPending", seen }), "kept");
   assert.equal(of(job({ baseline: T2 }), { kind: "turnPending", seen }), "kept");
   assert.equal(of(job({ id: "B" }), { kind: "turnPending", seen }), "kept");
@@ -46,13 +73,25 @@ test("a finished turn clears its seen sent record quietly, and nothing else", ()
 
 test("a newer message judges the row as it is now, against the current baseline", () => {
   const seen = job();
-  assert.equal(of(job({ baseline: "2026-10-06T01:30:00.000Z" }), { kind: "newer", seen, marker: T2 }), "removed");
+  assert.equal(
+    of(job({ baseline: "2026-10-06T01:30:00.000Z" }), { kind: "newer", seen, marker: T2 }),
+    "removed",
+  );
   assert.equal(of(job({ baseline: null }), { kind: "newer", seen, marker: T2 }), "removed");
   assert.equal(of(job({ baseline: T2 }), { kind: "newer", seen, marker: T2 }), "kept");
-  assert.equal(of(job({ baseline: "2026-10-06T03:00:00.000Z" }), { kind: "newer", seen, marker: T2 }), "kept");
+  assert.equal(
+    of(job({ baseline: "2026-10-06T03:00:00.000Z" }), { kind: "newer", seen, marker: T2 }),
+    "kept",
+  );
   assert.equal(of(job({ id: "B", baseline: T0 }), { kind: "newer", seen, marker: T2 }), "kept");
-  assert.equal(of(job({ state: "sending", baseline: T0 }), { kind: "newer", seen, marker: T2 }), "kept");
-  assert.equal(of(job({ state: "sent", baseline: T0 }), { kind: "newer", seen, marker: T2 }), "kept");
+  assert.equal(
+    of(job({ state: "sending", baseline: T0 }), { kind: "newer", seen, marker: T2 }),
+    "kept",
+  );
+  assert.equal(
+    of(job({ state: "sent", baseline: T0 }), { kind: "newer", seen, marker: T2 }),
+    "kept",
+  );
 });
 
 test("an API billing stop from a turn removes its seen pending row and clears its seen sent record, on its provider only", () => {
@@ -68,7 +107,10 @@ test("an API billing stop from a turn removes its seen pending row and clears it
   assert.equal(of(job({ state: "sending" }), api()), "kept");
   assert.equal(of(job({ provider: "claude" }), api()), "kept");
   assert.equal(of(job({ provider: "claude", state: "sent" }), api()), "kept");
-  assert.equal(of(job(), { kind: "api", provider: "codex", seen: { row: null, initialMarker: null } }), "kept");
+  assert.equal(
+    of(job(), { kind: "api", provider: "codex", seen: { row: null, initialMarker: null } }),
+    "kept",
+  );
 });
 
 test("an API billing stop found by the startup scan acts on its provider's row whatever its id", () => {
@@ -81,11 +123,23 @@ test("an API billing stop found by the startup scan acts on its provider's row w
 
 test("a due-time cancel acts only on the row it checked, ignoring the switch and the note", () => {
   const checked = job();
-  assert.equal(of(job({ enabled: false, note: "keep going" }), { kind: "checked", checked }), "removed");
+  assert.equal(
+    of(job({ enabled: false, note: "keep going" }), { kind: "checked", checked }),
+    "removed",
+  );
   for (const change of [
-    { id: "B" }, { state: "sending" as const }, { dueAt: "2026-10-06T09:00:00.000Z" }, { resetAt: T2 }, { identity: "x" },
-    { model: "m" }, { kind: "overload" as const }, { overloadStep: 1 }, { retries: 1 }, { waiting: "usage" as const },
-    { baseline: T2 }, { stoppedAt: T2 },
+    { id: "B" },
+    { state: "sending" as const },
+    { dueAt: "2026-10-06T09:00:00.000Z" },
+    { resetAt: T2 },
+    { identity: "x" },
+    { model: "m" },
+    { kind: "overload" as const },
+    { overloadStep: 1 },
+    { retries: 1 },
+    { waiting: "usage" as const },
+    { baseline: T2 },
+    { stoppedAt: T2 },
   ] as Partial<ResumeJob>[]) {
     assert.equal(of(job(change), { kind: "checked", checked }), "kept", JSON.stringify(change));
   }
@@ -95,7 +149,13 @@ test("a skip needs the checked row still turned off, so turning it back on wins"
   const checked = job({ enabled: false });
   assert.equal(of(job({ enabled: false }), { kind: "checkedSkip", checked }), "removed");
   assert.equal(of(job({ enabled: true }), { kind: "checkedSkip", checked }), "kept");
-  assert.equal(of(job({ enabled: false, dueAt: "2026-10-06T09:00:00.000Z" }), { kind: "checkedSkip", checked }), "kept");
+  assert.equal(
+    of(job({ enabled: false, dueAt: "2026-10-06T09:00:00.000Z" }), {
+      kind: "checkedSkip",
+      checked,
+    }),
+    "kept",
+  );
 });
 
 test("archiving removes any pending reservation, clears a sent record quietly, and lets a send finish", () => {
@@ -120,29 +180,60 @@ test("turning a provider off sweeps pending rows of a disabled provider; with an
   assert.equal(of(job({ id: "B" }), { kind: "providerOff", settings: off("codex") }), "removed");
   assert.equal(of(job(), { kind: "providerOff", settings: off("claude") }), "kept");
   assert.equal(of(job({ state: "sent" }), { kind: "providerOff", settings: off("codex") }), "kept");
-  assert.equal(of(job({ state: "sending" }), { kind: "providerOff", settings: off("codex") }), "kept");
+  assert.equal(
+    of(job({ state: "sending" }), { kind: "providerOff", settings: off("codex") }),
+    "kept",
+  );
   assert.equal(of(job(), { kind: "providerOff", settings: off("codex"), id: "A" }), "removed");
-  assert.equal(of(job({ id: "B" }), { kind: "providerOff", settings: off("codex"), id: "A" }), "kept");
+  assert.equal(
+    of(job({ id: "B" }), { kind: "providerOff", settings: off("codex"), id: "A" }),
+    "kept",
+  );
 });
 
 test("after a plan, the background switch already read as off retires the named background reservation without reading it again", () => {
   assert.equal(of(job({ background: true }), { kind: "backgroundOff", id: "A" }), "removed");
   assert.equal(of(job({ background: true, id: "B" }), { kind: "backgroundOff", id: "A" }), "kept");
   assert.equal(of(job({ background: false }), { kind: "backgroundOff", id: "A" }), "kept");
-  assert.equal(of(job({ background: true, state: "sending" }), { kind: "backgroundOff", id: "A" }), "kept");
+  assert.equal(
+    of(job({ background: true, state: "sending" }), { kind: "backgroundOff", id: "A" }),
+    "kept",
+  );
 });
 
 test("reconciliation retires only the named background reservation while the latest settings it read keep the switch off", () => {
-  assert.equal(of(job({ background: true }), { kind: "backgroundOff", settings: bgOff, id: "A" }), "removed");
-  assert.equal(of(job({ background: true, id: "B" }), { kind: "backgroundOff", settings: bgOff, id: "A" }), "kept");
-  assert.equal(of(job({ background: false }), { kind: "backgroundOff", settings: bgOff, id: "A" }), "kept");
+  assert.equal(
+    of(job({ background: true }), { kind: "backgroundOff", settings: bgOff, id: "A" }),
+    "removed",
+  );
+  assert.equal(
+    of(job({ background: true, id: "B" }), { kind: "backgroundOff", settings: bgOff, id: "A" }),
+    "kept",
+  );
+  assert.equal(
+    of(job({ background: false }), { kind: "backgroundOff", settings: bgOff, id: "A" }),
+    "kept",
+  );
   assert.equal(of(job({}), { kind: "backgroundOff", settings: bgOff, id: "A" }), "kept");
-  assert.equal(of(job({ background: true }), { kind: "backgroundOff", settings: bgOn, id: "A" }), "kept");
-  assert.equal(of(job({ background: true, state: "sending" }), { kind: "backgroundOff", settings: bgOff, id: "A" }), "kept");
+  assert.equal(
+    of(job({ background: true }), { kind: "backgroundOff", settings: bgOn, id: "A" }),
+    "kept",
+  );
+  assert.equal(
+    of(job({ background: true, state: "sending" }), {
+      kind: "backgroundOff",
+      settings: bgOff,
+      id: "A",
+    }),
+    "kept",
+  );
 });
 
 test("turning Labs off sweeps pending overload retries, even turned-off ones; with an id, only that reservation", () => {
-  assert.equal(of(job({ kind: "overload", id: "B", enabled: false }), { kind: "overloadOff" }), "removed");
+  assert.equal(
+    of(job({ kind: "overload", id: "B", enabled: false }), { kind: "overloadOff" }),
+    "removed",
+  );
   assert.equal(of(job({ kind: undefined }), { kind: "overloadOff" }), "kept");
   assert.equal(of(job({ kind: "overload", state: "sending" }), { kind: "overloadOff" }), "kept");
   assert.equal(of(job({ kind: "overload" }), { kind: "overloadOff", id: "A" }), "removed");
@@ -197,7 +288,14 @@ test("only the winning send can restore, remove or finish its claim", () => {
   assert.equal(done?.state, "sent");
   assert.equal(done?.claimId, undefined);
   assert.equal(done?.note, undefined);
-  for (const other of [job({ state: "sending", claimId: "c2" }), job({ state: "sending", claimId: "c1", id: "B" }), job({ state: "sent", claimId: "c1" }), job(), null]) {
-    for (const action of ["restore", "failed", "sent"] as const) assert.equal(finishClaim(other, ticket, action), undefined);
+  for (const other of [
+    job({ state: "sending", claimId: "c2" }),
+    job({ state: "sending", claimId: "c1", id: "B" }),
+    job({ state: "sent", claimId: "c1" }),
+    job(),
+    null,
+  ]) {
+    for (const action of ["restore", "failed", "sent"] as const)
+      assert.equal(finishClaim(other, ticket, action), undefined);
   }
 });

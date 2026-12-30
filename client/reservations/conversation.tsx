@@ -15,7 +15,14 @@ import { granted, isDenied, NO_ACCESS, READ_ONLY, readOrDenied } from "../common
 import { jobsQueryKey } from "../common/query-keys";
 import { controlsEdits, resumeConfirmKey } from "./reservation-edits";
 import { useScheduleChanges } from "./use-changes";
-import { accentText, bodyText, chipText, clockText, headingText, mutedText } from "../common/text-styles";
+import {
+  accentText,
+  bodyText,
+  chipText,
+  clockText,
+  headingText,
+  mutedText,
+} from "../common/text-styles";
 import { filled, outlined, pressFeedback } from "../common/button-styles";
 import { TimeEditor } from "./time-editor";
 import { useEditSession } from "./use-edit-session";
@@ -27,7 +34,13 @@ export function ConversationControls(props: PluginButtonContentProps) {
   return props.context === "agent" ? <AgentControls {...props} agentId={props.agentId} /> : null;
 }
 
-function AgentControls({ agentId, theme, host, layout, close }: PluginButtonContentProps & { agentId: string }) {
+function AgentControls({
+  agentId,
+  theme,
+  host,
+  layout,
+  close,
+}: PluginButtonContentProps & { agentId: string }) {
   const list = useRpc(listScheduledRpc);
   const setEnabled = useRpc(setEnabledRpc);
   const reschedule = useRpc(rescheduleRpc);
@@ -77,125 +90,230 @@ function AgentControls({ agentId, theme, host, layout, close }: PluginButtonCont
   const preview = job?.note ? notePreview(job.note, 200) : undefined;
   const button = (label: string, onPress: () => void, icon: string, unavailable = disabled) => (
     <Pressable
-      accessibilityRole="button" accessibilityLabel={label}
-      disabled={unavailable} onPress={onPress} style={({ pressed }) => outlined(colors, pressed, unavailable)}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={unavailable}
+      onPress={onPress}
+      style={({ pressed }) => outlined(colors, pressed, unavailable)}
     >
-      <Icon name={icon} size={16} color={colors.foreground} /><Text style={{ ...text, flexShrink: 1 }}>{label}</Text>
+      <Icon name={icon} size={16} color={colors.foreground} />
+      <Text style={{ ...text, flexShrink: 1 }}>{label}</Text>
     </Pressable>
   );
   return (
     <PopoverBody>
-      <View testID={`resume-conversation-${agentId}`} style={{ padding: 16, gap: 16, width: "100%", maxWidth: 360 }}>
+      <View
+        testID={`resume-conversation-${agentId}`}
+        style={{ padding: 16, gap: 16, width: "100%", maxWidth: 360 }}
+      >
         {!layout.compact ? (
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8 }}>
-            <Text accessibilityRole="header" style={headingText(theme)}>Auto Resume</Text>
+          <View
+            style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8 }}
+          >
+            <Text accessibilityRole="header" style={headingText(theme)}>
+              Auto Resume
+            </Text>
             {job?.background ? <Text style={muted}>Background</Text> : null}
           </View>
         ) : job?.background ? (
           <Text style={muted}>Background</Text>
         ) : null}
-        {query.isError && granted(query.data) ? <View style={{ gap: 8 }}>
-          <Text accessibilityRole="alert" style={muted}>Couldn’t refresh this reservation.</Text>
-          {button("Refresh status", () => void query.refetch(), "RefreshCw", query.isFetching)}
-        </View> : null}
-        {query.isPending ? <ActivityIndicator color={colors.foregroundMuted} /> : isDenied(query.data) ? <>
-          <Text accessibilityRole="alert" style={muted}>{NO_ACCESS}</Text>
-          {button("Close", close, "X", false)}
-        </> : !query.data ? <>
-          <Text accessibilityRole="alert" style={muted}>Couldn’t load this reservation.</Text>
-          {button("Refresh status", () => void query.refetch(), "RefreshCw", query.isFetching)}
-        </> : !job ? <>
-          <Text style={muted}>Nothing scheduled for this conversation.</Text>
-          {button("Close", close, "X", false)}
-        </> : <>
-          {changeable ? null : <Text style={muted}>{READ_ONLY}</Text>}
-          {editing === "time" && !busy && session?.time ? <TimeEditor key={job.dueAt} job={job} now={now} compact stackDays theme={theme} locked={disabled}
-            time={session.time} onChange={(entry) => dispatch({ type: "set-time", entry })}
-            onSave={(dueAt) => action.mutate({ kind: "move", job, dueAt })} onCancel={() => dispatch({ type: "cancel" })} /> : (
-            <View style={{ gap: 4 }}>
-              <Text style={muted}>{dayLabel(job.dueAt, now)}</Text>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                <Text style={clockText(theme)}>{clockLabel(job.dueAt)}</Text>
+        {query.isError && granted(query.data) ? (
+          <View style={{ gap: 8 }}>
+            <Text accessibilityRole="alert" style={muted}>
+              Couldn’t refresh this reservation.
+            </Text>
+            {button("Refresh status", () => void query.refetch(), "RefreshCw", query.isFetching)}
+          </View>
+        ) : null}
+        {query.isPending ? (
+          <ActivityIndicator color={colors.foregroundMuted} />
+        ) : isDenied(query.data) ? (
+          <>
+            <Text accessibilityRole="alert" style={muted}>
+              {NO_ACCESS}
+            </Text>
+            {button("Close", close, "X", false)}
+          </>
+        ) : !query.data ? (
+          <>
+            <Text accessibilityRole="alert" style={muted}>
+              Couldn’t load this reservation.
+            </Text>
+            {button("Refresh status", () => void query.refetch(), "RefreshCw", query.isFetching)}
+          </>
+        ) : !job ? (
+          <>
+            <Text style={muted}>Nothing scheduled for this conversation.</Text>
+            {button("Close", close, "X", false)}
+          </>
+        ) : (
+          <>
+            {changeable ? null : <Text style={muted}>{READ_ONLY}</Text>}
+            {editing === "time" && !busy && session?.time ? (
+              <TimeEditor
+                key={job.dueAt}
+                job={job}
+                now={now}
+                compact
+                stackDays
+                theme={theme}
+                locked={disabled}
+                time={session.time}
+                onChange={(entry) => dispatch({ type: "set-time", entry })}
+                onSave={(dueAt) => action.mutate({ kind: "move", job, dueAt })}
+                onCancel={() => dispatch({ type: "cancel" })}
+              />
+            ) : (
+              <View style={{ gap: 4 }}>
+                <Text style={muted}>{dayLabel(job.dueAt, now)}</Text>
+                <View
+                  style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}
+                >
+                  <Text style={clockText(theme)}>{clockLabel(job.dueAt)}</Text>
+                  {changeable ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Change time"
+                      disabled={changeLocked}
+                      hitSlop={6}
+                      onPress={() => dispatch(openEditor("time", job))}
+                      style={({ pressed }) => ({
+                        ...pressFeedback(colors, pressed, changeLocked),
+                        width: 32,
+                        height: 32,
+                        borderRadius: 6,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      })}
+                    >
+                      <Icon name="Pencil" size={16} color={colors.foregroundMuted} />
+                    </Pressable>
+                  ) : null}
+                </View>
+                <SpokenText
+                  style={muted}
+                  spoken={reservationStateLine("controls", job, relativeSpoken(job.dueAt, now))}
+                >
+                  {reservationStateLine("controls", job, relativeLabel(job.dueAt, now))}
+                </SpokenText>
+                {job.waiting ? (
+                  <SpokenText style={muted} spoken={`Next check ${relativeSpoken(job.dueAt, now)}`}>
+                    Next check {relativeLabel(job.dueAt, now)}
+                  </SpokenText>
+                ) : null}
                 {changeable ? (
-                  <Pressable
-                    accessibilityRole="button" accessibilityLabel="Change time"
-                    disabled={changeLocked} hitSlop={6} onPress={() => dispatch(openEditor("time", job))}
-                    style={({ pressed }) => ({ ...pressFeedback(colors, pressed, changeLocked), width: 32, height: 32, borderRadius: 6, alignItems: "center", justifyContent: "center" })}
-                  >
-                    <Icon name="Pencil" size={16} color={colors.foregroundMuted} />
-                  </Pressable>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                    {delayChoices(job, now).map((choice) => {
+                      const unavailable = changeLocked || !!choice.problem;
+                      return (
+                        <Pressable
+                          key={choice.label}
+                          accessibilityRole="button"
+                          accessibilityLabel={choice.spoken}
+                          accessibilityHint={choice.problem ?? undefined}
+                          disabled={unavailable}
+                          hitSlop={{ top: 8, bottom: 8 }}
+                          onPress={() => action.mutate({ kind: "move", job, dueAt: choice.dueAt })}
+                          style={({ pressed }) => ({
+                            ...outlined(colors, pressed, unavailable),
+                            paddingVertical: 4,
+                            paddingHorizontal: 10,
+                            borderRadius: 999,
+                          })}
+                        >
+                          <Text style={chipText(theme)}>{choice.label}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
                 ) : null}
               </View>
-              <SpokenText style={muted} spoken={reservationStateLine("controls", job, relativeSpoken(job.dueAt, now))}>
-                {reservationStateLine("controls", job, relativeLabel(job.dueAt, now))}
-              </SpokenText>
-              {job.waiting ? (
-                <SpokenText style={muted} spoken={`Next check ${relativeSpoken(job.dueAt, now)}`}>
-                  Next check {relativeLabel(job.dueAt, now)}
-                </SpokenText>
-              ) : null}
-              {changeable ? (
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
-                  {delayChoices(job, now).map((choice) => {
-                    const unavailable = changeLocked || !!choice.problem;
-                    return (
-                      <Pressable
-                        key={choice.label} accessibilityRole="button" accessibilityLabel={choice.spoken}
-                        accessibilityHint={choice.problem ?? undefined}
-                        disabled={unavailable} hitSlop={{ top: 8, bottom: 8 }}
-                        onPress={() => action.mutate({ kind: "move", job, dueAt: choice.dueAt })}
-                        style={({ pressed }) => ({ ...outlined(colors, pressed, unavailable), paddingVertical: 4, paddingHorizontal: 10, borderRadius: 999 })}
-                      >
-                        <Text style={chipText(theme)}>{choice.label}</Text>
-                      </Pressable>
-                    );
+            )}
+            {changeable ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                <Text style={{ ...text, flex: 1 }}>Resume this reservation</Text>
+                <Toggle
+                  theme={theme}
+                  value={job.enabled}
+                  disabled={disabled}
+                  accessibilityLabel="Resume this reservation"
+                  onValueChange={(enabled) => action.mutate({ kind: "toggle", job, enabled })}
+                />
+              </View>
+            ) : null}
+            {changeable ? (
+              session?.kind === "note" ? (
+                <NoteEditor
+                  job={job}
+                  session={session}
+                  dispatch={dispatch}
+                  hostId={host.id}
+                  theme={theme}
+                  locked={disabled}
+                />
+              ) : preview ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Edit extra instructions"
+                  accessibilityHint={preview}
+                  disabled={noteLocked}
+                  onPress={() => dispatch(openEditor("note", job))}
+                  style={({ pressed }) => ({
+                    ...pressFeedback(colors, pressed, noteLocked),
+                    flexDirection: "row",
+                    alignItems: "flex-start",
+                    gap: 8,
+                    padding: 10,
+                    borderRadius: 6,
+                    borderWidth: 1,
+                    borderColor: colors.border,
                   })}
-                </View>
-              ) : null}
-            </View>
-          )}
-          {changeable ? (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <Text style={{ ...text, flex: 1 }}>Resume this reservation</Text>
-              <Toggle theme={theme} value={job.enabled} disabled={disabled}
-                accessibilityLabel="Resume this reservation"
-                onValueChange={(enabled) => action.mutate({ kind: "toggle", job, enabled })} />
-            </View>
-          ) : null}
-          {changeable ? (
-            session?.kind === "note" ? (
-              <NoteEditor job={job} session={session} dispatch={dispatch} hostId={host.id} theme={theme} locked={disabled} />
+                >
+                  <Icon name="NotebookPen" size={16} color={colors.foregroundMuted} />
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={muted}>Extra instructions</Text>
+                    <Text style={text} numberOfLines={2}>
+                      {preview}
+                    </Text>
+                  </View>
+                  <Icon name="Pencil" size={16} color={colors.foregroundMuted} />
+                </Pressable>
+              ) : (
+                button(
+                  "Add extra instructions",
+                  () => dispatch(openEditor("note", job)),
+                  "NotebookPen",
+                  noteLocked,
+                )
+              )
             ) : preview ? (
-              <Pressable
-                accessibilityRole="button" accessibilityLabel="Edit extra instructions" accessibilityHint={preview}
-                disabled={noteLocked} onPress={() => dispatch(openEditor("note", job))}
-                style={({ pressed }) => ({ ...pressFeedback(colors, pressed, noteLocked), flexDirection: "row", alignItems: "flex-start", gap: 8, padding: 10, borderRadius: 6, borderWidth: 1, borderColor: colors.border })}
-              >
-                <Icon name="NotebookPen" size={16} color={colors.foregroundMuted} />
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={muted}>Extra instructions</Text>
-                  <Text style={text} numberOfLines={2}>{preview}</Text>
-                </View>
-                <Icon name="Pencil" size={16} color={colors.foregroundMuted} />
-              </Pressable>
-            ) : button("Add extra instructions", () => dispatch(openEditor("note", job)), "NotebookPen", noteLocked)
-          ) : preview ? (
-            <View style={{ gap: 2 }}>
-              <Text style={muted}>Extra instructions</Text>
-              <Text style={text} numberOfLines={2}>{preview}</Text>
-            </View>
-          ) : null}
-          {changeable ? (
-            <>
-              {/* `job.dueAt` alone must not be the key: a question opened for one reservation would stay open for
+              <View style={{ gap: 2 }}>
+                <Text style={muted}>Extra instructions</Text>
+                <Text style={text} numberOfLines={2}>
+                  {preview}
+                </Text>
+              </View>
+            ) : null}
+            {changeable ? (
+              <>
+                {/* `job.dueAt` alone must not be the key: a question opened for one reservation would stay open for
                   another that replaced it at the same time, and Send would continue that one. TimeEditor, a sibling,
                   already has `job.dueAt` as its key. */}
-              <ResumeNow key={resumeConfirmKey(job)} theme={theme} disabled={changeLocked} pending={resume.isPending}
-                onSend={() => resume.mutate(job)} />
-              {action.isPending ? <ActivityIndicator size="small" color={colors.foregroundMuted} /> : null}
-            </>
-          ) : null}
-        </>}
+                <ResumeNow
+                  key={resumeConfirmKey(job)}
+                  theme={theme}
+                  disabled={changeLocked}
+                  pending={resume.isPending}
+                  onSend={() => resume.mutate(job)}
+                />
+                {action.isPending ? (
+                  <ActivityIndicator size="small" color={colors.foregroundMuted} />
+                ) : null}
+              </>
+            ) : null}
+          </>
+        )}
       </View>
     </PopoverBody>
   );
@@ -210,13 +328,20 @@ function PopoverBody({ children }: { children: ReactNode }) {
   if (appScrollsPopover) return <>{children}</>;
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
-      <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">{children}</ScrollView>
+      <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
+        {children}
+      </ScrollView>
     </View>
   );
 }
 
 /** Resume now must ask for a confirmation, because a sent continue cannot be taken back. */
-function ResumeNow({ theme, disabled, pending, onSend }: {
+function ResumeNow({
+  theme,
+  disabled,
+  pending,
+  onSend,
+}: {
   theme: PluginButtonContentProps["theme"];
   disabled: boolean;
   pending: boolean;
@@ -228,14 +353,25 @@ function ResumeNow({ theme, disabled, pending, onSend }: {
   const shared = { flexGrow: 1, flexShrink: 1, flexBasis: text.fontSize * 8 };
   const primary = (label: string, onPress: () => void, icon?: string) => (
     <Pressable
-      accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress}
-      style={({ pressed }) => ({ ...filled(colors, pressed, disabled), ...(confirming ? shared : null) })}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        ...filled(colors, pressed, disabled),
+        ...(confirming ? shared : null),
+      })}
     >
       {icon ? <Icon name={icon} size={16} color={colors.accentForeground} /> : null}
       <Text style={{ ...accentText(theme), flexShrink: 1 }}>{label}</Text>
     </Pressable>
   );
-  if (pending) return <View style={outlined(colors, false)}><ActivityIndicator size="small" color={colors.foregroundMuted} /></View>;
+  if (pending)
+    return (
+      <View style={outlined(colors, false)}>
+        <ActivityIndicator size="small" color={colors.foregroundMuted} />
+      </View>
+    );
   if (!confirming) return primary("Resume now", () => setConfirming(true), "Play");
   return (
     <View style={{ gap: 8 }}>
@@ -244,12 +380,17 @@ function ResumeNow({ theme, disabled, pending, onSend }: {
       </Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <Pressable
-          accessibilityRole="button" accessibilityLabel="Cancel" onPress={() => setConfirming(false)}
+          accessibilityRole="button"
+          accessibilityLabel="Cancel"
+          onPress={() => setConfirming(false)}
           style={({ pressed }) => ({ ...outlined(colors, pressed), ...shared })}
         >
           <Text style={text}>Cancel</Text>
         </Pressable>
-        {primary("Send", () => { setConfirming(false); onSend(); })}
+        {primary("Send", () => {
+          setConfirming(false);
+          onSend();
+        })}
       </View>
     </View>
   );

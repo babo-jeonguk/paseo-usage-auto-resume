@@ -1,5 +1,10 @@
 import type { ComponentType } from "react";
-import type { PluginButtonContentProps, PluginButtonRegistration, PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
+import type {
+  PluginButtonContentProps,
+  PluginButtonRegistration,
+  PluginClientContext,
+  PluginSubscriptionHandle,
+} from "@getpaseo/plugin/client";
 import { changesSubscription, listScheduledRpc, type ScheduledJob } from "../../shared/rpc";
 import { accessDenied } from "../../shared/access";
 import { clockLabel, shortDay } from "./local-time";
@@ -11,11 +16,15 @@ function composerLabel(job: ScheduledJob, now: number): string {
   if (!job.enabled) return "Resume off";
   const time = clockLabel(job.dueAt);
   if (job.waiting) return `Check ${time}`;
-  if (job.kind === "overload") return `Retry ${[shortDay(job.dueAt, now), time].filter(Boolean).join(" ")}`;
+  if (job.kind === "overload")
+    return `Retry ${[shortDay(job.dueAt, now), time].filter(Boolean).join(" ")}`;
   return `${shortDay(job.dueAt, now) ?? "Resume"} ${time}`;
 }
 
-export function installConversationControls(client: PluginClientContext, Content: ComponentType<PluginButtonContentProps>) {
+export function installConversationControls(
+  client: PluginClientContext,
+  Content: ComponentType<PluginButtonContentProps>,
+) {
   type Registration = { workspaceId: string; label: string; button: PluginButtonRegistration };
   const registrations = new Map<string, Registration>();
   let stopped = false;
@@ -35,7 +44,10 @@ export function installConversationControls(client: PluginClientContext, Content
 
   async function refresh(invalidate = false) {
     if (stopped) return;
-    if (loading) { requested ||= invalidate; return; }
+    if (loading) {
+      requested ||= invalidate;
+      return;
+    }
     loading = true;
     try {
       const { jobs } = await client.rpc(listScheduledRpc, {});
@@ -55,16 +67,22 @@ export function installConversationControls(client: PluginClientContext, Content
         }
         const label = composerLabel(job, Date.now());
         if (current) updateLabel(current, label);
-        else registrations.set(job.agentId, {
-          workspaceId: job.workspaceId,
-          label,
-          button: client.addComposerPill({
-            id: `resume-${job.agentId}`,
-            agentId: job.agentId,
+        else
+          registrations.set(job.agentId, {
             workspaceId: job.workspaceId,
-            button: { title: "Auto Resume", label, icon: "AlarmClock", behavior: { kind: "popover", Content } },
-          }),
-        });
+            label,
+            button: client.addComposerPill({
+              id: `resume-${job.agentId}`,
+              agentId: job.agentId,
+              workspaceId: job.workspaceId,
+              button: {
+                title: "Auto Resume",
+                label,
+                icon: "AlarmClock",
+                behavior: { kind: "popover", Content },
+              },
+            }),
+          });
       }
       for (const [id, entry] of registrations) {
         if (seen.has(id)) continue;
@@ -79,7 +97,10 @@ export function installConversationControls(client: PluginClientContext, Content
       }
     } finally {
       loading = false;
-      if (requested && !stopped) { requested = false; void refresh(); }
+      if (requested && !stopped) {
+        requested = false;
+        void refresh();
+      }
     }
   }
 
@@ -91,10 +112,15 @@ export function installConversationControls(client: PluginClientContext, Content
 
   function resubscribe(refused = false) {
     if (stopped || retry) return;
-    const step = refused ? RETRY_DELAYS_MS.length - 1 : Math.min(attempt, RETRY_DELAYS_MS.length - 1);
+    const step = refused
+      ? RETRY_DELAYS_MS.length - 1
+      : Math.min(attempt, RETRY_DELAYS_MS.length - 1);
     const delay = RETRY_DELAYS_MS[step]!;
     attempt += 1;
-    retry = setTimeout(() => { retry = null; listen(); }, delay);
+    retry = setTimeout(() => {
+      retry = null;
+      listen();
+    }, delay);
     (retry as { unref?: () => void }).unref?.();
   }
 
@@ -103,11 +129,17 @@ export function installConversationControls(client: PluginClientContext, Content
     const next = client.subscribe(changesSubscription, {}, () => void refresh(true), {
       // Paseo's daemon closes a subscription when its handler fails or the plugin stops, and does not open it again, so
       // it must be opened again here.
-      onClosed: ({ error }) => { void refresh(true); resubscribe(accessDenied(error)); },
+      onClosed: ({ error }) => {
+        void refresh(true);
+        resubscribe(accessDenied(error));
+      },
     });
     subscription = next;
     next.ready.then(
-      () => { attempt = 0; if (!stopped) void refresh(true); },
+      () => {
+        attempt = 0;
+        if (!stopped) void refresh(true);
+      },
       (error) => resubscribe(accessDenied(error)),
     );
   }

@@ -3,7 +3,13 @@ import { useState, type ReactElement, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { DiscoveredProvider } from "../../shared/rpc";
 import { TRUSTED_GATEWAY_CLIS, trustedUrls, type ProviderSettings } from "../../shared/settings";
-import { gatewayKey, useGatewayDiscovery, usesGateways, type GatewayDiscovery, type GatewayProvider } from "./gateway-discovery";
+import {
+  gatewayKey,
+  useGatewayDiscovery,
+  usesGateways,
+  type GatewayDiscovery,
+  type GatewayProvider,
+} from "./gateway-discovery";
 import { GatewaySettings } from "./gateway-settings";
 import { SaveFailureNote } from "./save-failure-note";
 import type { ProviderEdits } from "./settings-edits";
@@ -16,7 +22,15 @@ type Ready = {
 };
 type GatewayControl = ReturnType<Ready["edits"]["trustedGateways"]>;
 
-function Disclosure({ title, detail, name, open, onToggle, theme, children }: {
+function Disclosure({
+  title,
+  detail,
+  name,
+  open,
+  onToggle,
+  theme,
+  children,
+}: {
   title: ReactNode;
   detail?: string;
   name: string;
@@ -33,9 +47,21 @@ function Disclosure({ title, detail, name, open, onToggle, theme, children }: {
         aria-expanded={open}
         onPress={onToggle}
         hitSlop={6}
-        style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 6, minHeight: 28, maxWidth: "100%", opacity: pressed ? 0.7 : 1 })}
+        style={({ pressed }) => ({
+          flexDirection: "row",
+          alignItems: "center",
+          alignSelf: "flex-start",
+          gap: 6,
+          minHeight: 28,
+          maxWidth: "100%",
+          opacity: pressed ? 0.7 : 1,
+        })}
       >
-        <Icon name={open ? "ChevronDown" : "ChevronRight"} size={14} color={theme.colors.foregroundMuted} />
+        <Icon
+          name={open ? "ChevronDown" : "ChevronRight"}
+          size={14}
+          color={theme.colors.foregroundMuted}
+        />
         <View style={{ flexShrink: 1 }}>
           {title}
           {detail ? <Text style={mutedText(theme)}>{detail}</Text> : null}
@@ -66,16 +92,28 @@ function useGateways(hostId: string, providers: readonly GatewayProvider[]): Gat
   // by itself.
   if (managed !== null && !discovery.has(managed)) manage(null);
   return {
-    hostId, discovery, advanced, managed, manage, drafts,
+    hostId,
+    discovery,
+    advanced,
+    managed,
+    manage,
+    drafts,
     showAdvanced: (open) => {
       setAdvanced(open);
       if (!open) manage(null);
     },
-    setDraft: (key, update) => setDrafts((current) => ({ ...current, [key]: update(current[key] ?? "") })),
+    setDraft: (key, update) =>
+      setDrafts((current) => ({ ...current, [key]: update(current[key] ?? "") })),
   };
 }
 
-type GatewayPanelProps = { provider: GatewayProvider; gateways: Gateways; settings: Ready["settings"]; control: GatewayControl; theme: Theme };
+type GatewayPanelProps = {
+  provider: GatewayProvider;
+  gateways: Gateways;
+  settings: Ready["settings"];
+  control: GatewayControl;
+  theme: Theme;
+};
 
 function GatewayPanel({ provider, gateways, settings, control, theme }: GatewayPanelProps) {
   const key = gatewayKey(gateways.hostId, provider);
@@ -101,7 +139,9 @@ function TrustedGateways(props: GatewayPanelProps) {
   // The panel must be closed here, not only hidden while `managed`: closing it under Advanced would otherwise open it
   // again in this place.
   if (managed && open) setOpen(false);
-  const label = trustedGatewaysLabel(trustedUrls(settings.values.trustedGateways, provider.id, provider.cli).length);
+  const label = trustedGatewaysLabel(
+    trustedUrls(settings.values.trustedGateways, provider.id, provider.cli).length,
+  );
   return (
     <View style={{ gap: 10, paddingHorizontal: 16, paddingBottom: 12 }}>
       <Disclosure
@@ -121,7 +161,13 @@ function TrustedGateways(props: GatewayPanelProps) {
   );
 }
 
-function AdvancedGateways({ providers, gateways, settings, edits, theme }: {
+function AdvancedGateways({
+  providers,
+  gateways,
+  settings,
+  edits,
+  theme,
+}: {
   providers: readonly GatewayProvider[];
   gateways: Gateways;
   settings: Ready["settings"];
@@ -131,7 +177,9 @@ function AdvancedGateways({ providers, gateways, settings, edits, theme }: {
   const open = gateways.advanced;
   return (
     <View style={{ gap: 8 }}>
-      <Text accessibilityRole="header" style={headingText(theme)}>Advanced</Text>
+      <Text accessibilityRole="header" style={headingText(theme)}>
+        Advanced
+      </Text>
       <SettingsCard>
         <View style={{ paddingVertical: 12, paddingHorizontal: 16 }}>
           <Disclosure
@@ -143,8 +191,14 @@ function AdvancedGateways({ providers, gateways, settings, edits, theme }: {
           >
             {open ? (
               <View style={{ gap: 12 }}>
-                <Text style={mutedText(theme)}>Choose a provider to add a gateway that its settings don't show.</Text>
-                {TRUSTED_GATEWAY_CLIS.flatMap((cli) => sortProviders(providers.filter((provider) => provider.cli === cli)).filter(usesGateways)).map((provider) => {
+                <Text style={mutedText(theme)}>
+                  Choose a provider to add a gateway that its settings don't show.
+                </Text>
+                {TRUSTED_GATEWAY_CLIS.flatMap((cli) =>
+                  sortProviders(providers.filter((provider) => provider.cli === cli)).filter(
+                    usesGateways,
+                  ),
+                ).map((provider) => {
                   const key = gatewayKey(gateways.hostId, provider);
                   const chosen = gateways.managed === key;
                   const control = edits.trustedGateways(provider);
@@ -160,7 +214,13 @@ function AdvancedGateways({ providers, gateways, settings, edits, theme }: {
                     >
                       {chosen ? (
                         <View style={{ gap: 10, paddingLeft: 20 }}>
-                          <GatewayPanel provider={provider} gateways={gateways} settings={settings} control={control} theme={theme} />
+                          <GatewayPanel
+                            provider={provider}
+                            gateways={gateways}
+                            settings={settings}
+                            control={control}
+                            theme={theme}
+                          />
                           <SaveFailureNote note={control.note} theme={theme} />
                         </View>
                       ) : null}
@@ -176,7 +236,12 @@ function AdvancedGateways({ providers, gateways, settings, edits, theme }: {
   );
 }
 
-export function useGatewayPanels(hostId: string, providers: readonly DiscoveredProvider[], ready: Ready | null, theme: Theme): {
+export function useGatewayPanels(
+  hostId: string,
+  providers: readonly DiscoveredProvider[],
+  ready: Ready | null,
+  theme: Theme,
+): {
   under(provider: DiscoveredProvider): ReactElement | null;
   advanced: ReactElement | null;
 } {
@@ -187,9 +252,22 @@ export function useGatewayPanels(hostId: string, providers: readonly DiscoveredP
     under(provider) {
       if (!usesGateways(provider)) return null;
       const key = gatewayKey(hostId, provider);
-      const named = gateways.discovery.get(key)?.url || trustedUrls(ready.settings.values.trustedGateways, provider.id, provider.cli).length;
-      return named ? <TrustedGateways key={key} provider={provider} gateways={gateways} settings={ready.settings} control={ready.edits.trustedGateways(provider)} theme={theme} /> : null;
+      const named =
+        gateways.discovery.get(key)?.url ||
+        trustedUrls(ready.settings.values.trustedGateways, provider.id, provider.cli).length;
+      return named ? (
+        <TrustedGateways
+          key={key}
+          provider={provider}
+          gateways={gateways}
+          settings={ready.settings}
+          control={ready.edits.trustedGateways(provider)}
+          theme={theme}
+        />
+      ) : null;
     },
-    advanced: able.length ? <AdvancedGateways providers={able} gateways={gateways} {...ready} theme={theme} /> : null,
+    advanced: able.length ? (
+      <AdvancedGateways providers={able} gateways={gateways} {...ready} theme={theme} />
+    ) : null,
   };
 }

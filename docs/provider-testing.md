@@ -23,11 +23,11 @@ The [catalog](../tests/providers/catalog.mjs) lists the installs. `--root` must 
 
 ## How far each install is checked
 
-| Check | Installs | Shows |
-| --- | --- | --- |
-| Account | `claude-native`, `claude-npm`, `codex-npm` | The plugin reads a ready subscription from a fixture login. |
-| Handshake | `codex-npm-current` | Codex starts its server and an unanswered login is given up on. It does not show that an account can be read. |
-| Launch | `antigravity-github`, `opencode-npm` | The CLI starts and reports its version. Their account checks have no real-CLI coverage. |
+| Check     | Installs                                   | Shows                                                                                                         |
+| --------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| Account   | `claude-native`, `claude-npm`, `codex-npm` | The plugin reads a ready subscription from a fixture login.                                                   |
+| Handshake | `codex-npm-current`                        | Codex starts its server and an unanswered login is given up on. It does not show that an account can be read. |
+| Launch    | `antigravity-github`, `opencode-npm`       | The CLI starts and reports its version. Their account checks have no real-CLI coverage.                       |
 
 `codex-npm` is held at the release whose fixture login still works. The weekly update never moves it.
 
@@ -35,12 +35,12 @@ The [catalog](../tests/providers/catalog.mjs) lists the installs. `--root` must 
 
 [Provider update](../.github/workflows/provider-update.yml) runs on Monday and by hand. It picks the newest stable release that has been out for three days. Each install the release changes is checked on Linux with the oldest and newest pinned Paseo, and on Windows with the newest.
 
-| Outcome | Result |
-| --- | --- |
-| Every lane passed | One pull request for that release, on a new branch from the commit the lanes ran on. It contains the exact pins they installed. An older proposal stays open for a maintainer to close. |
-| Installation, account check or simulation failed | One issue per provider, naming the lanes and the stage. Later failures are added as comments. |
-| Any lane was cancelled, missing or failed elsewhere, even if another failed because of the release | The run fails. Nothing is proposed or reported for that provider, and the next run checks it again. |
-| `main` moved during the checks | The run fails and publishes nothing. Start it again. |
+| Outcome                                                                                            | Result                                                                                                                                                                                  |
+| -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Every lane passed                                                                                  | One pull request for that release, on a new branch from the commit the lanes ran on. It contains the exact pins they installed. An older proposal stays open for a maintainer to close. |
+| Installation, account check or simulation failed                                                   | One issue per provider, naming the lanes and the stage. Later failures are added as comments.                                                                                           |
+| Any lane was cancelled, missing or failed elsewhere, even if another failed because of the release | The run fails. Nothing is proposed or reported for that provider, and the next run checks it again.                                                                                     |
+| `main` moved during the checks                                                                     | The run fails and publishes nothing. Start it again.                                                                                                                                    |
 
 The update never force-pushes and never writes to a branch that exists.
 

@@ -58,37 +58,61 @@ export function editSession(state: EditSession | null, event: EditEvent): EditSe
     case "open": {
       const { kind, job, now } = event;
       if (job.sending || (state && (kind === "note" || state.kind === "note"))) return state;
-      const note = kind === "note" ? job.note ?? "" : "";
+      const note = kind === "note" ? (job.note ?? "") : "";
       const start = timeEditorStart(job, now);
-      const time: TimeDraft | null = kind === "time" ? { start, entry: { text: start.text, day: start.day } } : null;
-      return { opened: {}, agentId: job.agentId, reservation: job.id, kind, pin: job.dueAt, draft: note, initial: note, time, saving: false, problem: null };
+      const time: TimeDraft | null =
+        kind === "time" ? { start, entry: { text: start.text, day: start.day } } : null;
+      return {
+        opened: {},
+        agentId: job.agentId,
+        reservation: job.id,
+        kind,
+        pin: job.dueAt,
+        draft: note,
+        initial: note,
+        time,
+        saving: false,
+        problem: null,
+      };
     }
     case "type":
       return state?.kind === "note" && !state.saving ? { ...state, draft: event.text } : state;
     case "set-time":
-      return state?.kind === "time" && state.time ? { ...state, time: { ...state.time, entry: event.entry } } : state;
+      return state?.kind === "time" && state.time
+        ? { ...state, time: { ...state.time, entry: event.entry } }
+        : state;
     case "save":
       return state?.kind === "note" ? { ...state, saving: true, problem: null } : state;
     case "saved":
       return ownSave(state, event.opened) ? null : state;
     case "refused":
-      return ownSave(state, event.opened) ? { ...state!, saving: false, problem: event.problem } : state;
+      return ownSave(state, event.opened)
+        ? { ...state!, saving: false, problem: event.problem }
+        : state;
     case "failed":
-      return ownSave(state, event.opened) ? { ...state!, saving: false, problem: event.problem } : state;
+      return ownSave(state, event.opened)
+        ? { ...state!, saving: false, problem: event.problem }
+        : state;
     case "cancel":
       return state?.saving ? state : null;
     case "moved":
       return state?.kind === "time" && state.reservation === event.reservation ? null : state;
     case "escape":
-      return state?.kind === "note" && !state.saving && state.draft.trim() === state.initial ? null : state;
+      return state?.kind === "note" && !state.saving && state.draft.trim() === state.initial
+        ? null
+        : state;
     case "sync":
       return synced(state, event.jobs);
   }
 }
 
-const ownSave = (state: EditSession | null, opened: object) => state?.kind === "note" && state.saving && state.opened === opened;
+const ownSave = (state: EditSession | null, opened: object) =>
+  state?.kind === "note" && state.saving && state.opened === opened;
 
-export function synced(state: EditSession | null, jobs: readonly ScheduledJob[]): EditSession | null {
+export function synced(
+  state: EditSession | null,
+  jobs: readonly ScheduledJob[],
+): EditSession | null {
   if (!state) return state;
   const job = jobs.find((entry) => entry.agentId === state.agentId);
   if (!job || job.id !== state.reservation) return null;
@@ -126,7 +150,11 @@ function timeOnDay(hours: number, minutes: number, offset: number, openedAt: num
 }
 
 function timeEditorStart(job: ScheduledJob, now: number): TimeEntry & { openedAt: number } {
-  return { text: clockLabel(job.dueAt), day: Math.max(0, dayOffset(job.dueAt, now)), openedAt: now };
+  return {
+    text: clockLabel(job.dueAt),
+    day: Math.max(0, dayOffset(job.dueAt, now)),
+    openedAt: now,
+  };
 }
 
 type EntryCheck =
@@ -142,7 +170,12 @@ function checkTime(time: TimeDraft, job: ScheduledJob, now: number): EntryCheck 
   const typed = parseTime(time.entry.text);
   if (!typed) return { kind: "problem", message: "Enter a time like 07:30." };
   const opened = parseTime(time.start.text);
-  if (opened && time.entry.day === time.start.day && typed.hours === opened.hours && typed.minutes === opened.minutes) {
+  if (
+    opened &&
+    time.entry.day === time.start.day &&
+    typed.hours === opened.hours &&
+    typed.minutes === opened.minutes
+  ) {
     return { kind: "unchanged", dueAt: job.dueAt };
   }
   const dueAt = timeOnDay(typed.hours, typed.minutes, time.entry.day, time.start.openedAt);
@@ -152,9 +185,10 @@ function checkTime(time: TimeDraft, job: ScheduledJob, now: number): EntryCheck 
 
 export function readTimeField(time: TimeDraft, job: ScheduledJob, locked: boolean): TimeField {
   const check = checkTime(time, job, Date.now());
-  const feedback: TimeField["feedback"] = check.kind === "problem"
-    ? { kind: "problem", message: check.message }
-    : { kind: "time", dueAt: check.dueAt };
+  const feedback: TimeField["feedback"] =
+    check.kind === "problem"
+      ? { kind: "problem", message: check.message }
+      : { kind: "time", dueAt: check.dueAt };
   const disabled = locked || check.kind === "problem";
   return {
     choices: dayChoices(job.dueAt, time.start.openedAt),

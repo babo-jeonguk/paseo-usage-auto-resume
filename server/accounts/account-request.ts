@@ -17,9 +17,7 @@ type DeliveryPurpose = {
   identity: string | undefined;
   stopSelection?: string;
 } & UsageSelection;
-type GatewayPurpose =
-  | { for: "planning"; observed: boolean }
-  | DeliveryPurpose;
+type GatewayPurpose = { for: "planning"; observed: boolean } | DeliveryPurpose;
 export type GatewayContext = GatewayPurpose & { holds: () => boolean };
 
 export interface AccountRequest {
@@ -34,7 +32,11 @@ export interface AccountRequest {
 }
 export type SubscriptionReader = (request: AccountRequest) => Promise<AccountReading>;
 
-export function forGatewayCheck(read: ProviderTrust, session: AssessedRoute, purpose: GatewayPurpose): {
+export function forGatewayCheck(
+  read: ProviderTrust,
+  session: AssessedRoute,
+  purpose: GatewayPurpose,
+): {
   session: AssessedRoute;
   trustedGateways: ProviderSettings["trustedGateways"];
   gatewayContext: GatewayContext;
@@ -57,7 +59,9 @@ type Change = "cli_changed" | "api_route" | "account_changed";
 type FinalVerdict = Change | "same" | "unverified";
 
 export function accountChange(
-  saved: DeliveryBinding, reading: SubscriptionCheck, trust: ProviderTrust,
+  saved: DeliveryBinding,
+  reading: SubscriptionCheck,
+  trust: ProviderTrust,
 ): Change | null {
   if (reading.cliChanged) return "cli_changed";
   if (reading.auth === "api" || trust.removedAtRead(saved)) return "api_route";
@@ -68,7 +72,10 @@ export function accountChange(
 
 interface DeliveryUsage {
   check: SubscriptionCheck;
-  final?: (agent: PaseoAgent, trust: ProviderTrust) => Promise<(confirmed: ProviderTrust) => FinalVerdict>;
+  final?: (
+    agent: PaseoAgent,
+    trust: ProviderTrust,
+  ) => Promise<(confirmed: ProviderTrust) => FinalVerdict>;
 }
 
 export async function readDeliveryUsage(
@@ -79,19 +86,30 @@ export async function readDeliveryUsage(
   session: AssessedRoute,
 ): Promise<DeliveryUsage> {
   const purpose: DeliveryPurpose = {
-    for: "delivery", identity: saved.identity, stopSelection: saved.stopSelection,
+    for: "delivery",
+    identity: saved.identity,
+    stopSelection: saved.stopSelection,
   };
   const check = await read({ ...request, ...forGatewayCheck(first, session, purpose) });
   // A gateway's trust and an added account's selection may change without a session event.
   if (!onGateway(check) && check.selection === undefined) return { check };
 
-  const compare = check.selection === undefined ? purpose : { ...purpose, selection: check.selection };
+  const compare =
+    check.selection === undefined ? purpose : { ...purpose, selection: check.selection };
   return {
     check,
     final: async (agent, trust) => {
-      const latest = await read({ ...request, agent, mode: "identity", ...forGatewayCheck(trust, session, compare) });
-      return confirmed => accountChange(saved, latest, confirmed) ??
-        (latest.identity && latest.identity === (saved.identity ?? check.identity) ? "same" : "unverified");
+      const latest = await read({
+        ...request,
+        agent,
+        mode: "identity",
+        ...forGatewayCheck(trust, session, compare),
+      });
+      return (confirmed) =>
+        accountChange(saved, latest, confirmed) ??
+        (latest.identity && latest.identity === (saved.identity ?? check.identity)
+          ? "same"
+          : "unverified");
     },
   };
 }

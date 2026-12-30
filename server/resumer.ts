@@ -1,15 +1,32 @@
 import { forGatewayCheck, type SubscriptionReader } from "./accounts/account-request";
 import type { CallerPaseo } from "./paseo/access";
 import type { Paseo } from "./paseo/paseo";
-import { subscriptionModel, titleOf, type AgentTimelineEntry, type AgentTimelineItem, type PaseoAgent } from "./paseo/paseo-types";
+import {
+  subscriptionModel,
+  titleOf,
+  type AgentTimelineEntry,
+  type AgentTimelineItem,
+  type PaseoAgent,
+} from "./paseo/paseo-types";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { API_ROUTE, canceled, NEW_MESSAGE, turnAction } from "./reservations/decisions";
-import { evidenceAtStop, pinned, planFor, type Pin, type Plan, type Retire } from "./reservations/reservation";
+import {
+  evidenceAtStop,
+  pinned,
+  planFor,
+  type Pin,
+  type Plan,
+  type Retire,
+} from "./reservations/reservation";
 import { createReservationDelivery } from "./reservations/reservation-delivery";
 import { createSettingsRetirement } from "./reservations/settings-retirement";
 import { createStoredReservations } from "./reservations/stored-reservations";
-import { createLiveTurns, type LivePermit, type LiveStopOpportunity } from "./stops/turn-observation";
+import {
+  createLiveTurns,
+  type LivePermit,
+  type LiveStopOpportunity,
+} from "./stops/turn-observation";
 import { detectLimitStop } from "./stops/limit";
 import { latestPromptEvidence } from "./stops/timeline";
 import type { ResumeNowResult } from "../shared/rpc";
@@ -17,12 +34,24 @@ import type { HistoryStore } from "./reservations/history";
 import type { ResumeJob } from "./reservations/reservation-row";
 import type { JobStore } from "./reservations/store";
 import { createSubscriptionReader } from "./accounts/subscription";
-import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../shared/settings";
+import {
+  DEFAULT_PROVIDER_SETTINGS,
+  DEFAULT_RESUME_SETTINGS,
+  isProviderOn,
+  type ProviderSettings,
+  type ResumeSettings,
+  type UsageSource,
+} from "../shared/settings";
 import { cliFor, hasAccountSettings } from "./accounts/provider-config";
 import { createGatewayTrust } from "./accounts/gateway-trust";
 import type { CodexConfigReader } from "./accounts/codex-route";
 import { readOpenedRoute } from "./accounts/opened-route";
-import { PLAIN_SELECTION, UNCLASSIFIED_SELECTION, UNREAD_ROUTE, UNREAD_SELECTION } from "./session/session-launch";
+import {
+  PLAIN_SELECTION,
+  UNCLASSIFIED_SELECTION,
+  UNREAD_ROUTE,
+  UNREAD_SELECTION,
+} from "./session/session-launch";
 import { unknownCheck } from "./accounts/quota";
 import { isConnectionClosed, throwIfConnectionClosed } from "./paseo/connection";
 import { isSubagent } from "./paseo/subagent";
@@ -39,7 +68,8 @@ type StopOrigin =
 
 type Admitted = LivePermit | (Pick<LivePermit, "guard" | "baseline"> & { readonly seen: null });
 
-const itemsOf = (entries: readonly AgentTimelineEntry[]): AgentTimelineItem[] => entries.map((entry) => entry.item);
+const itemsOf = (entries: readonly AgentTimelineEntry[]): AgentTimelineItem[] =>
+  entries.map((entry) => entry.item);
 
 function log(message: string): void {
   console.log(`[usage-auto-resume] ${message}`);
@@ -68,24 +98,34 @@ export function createResumer(options: {
 }) {
   const history: HistoryStore = options.history ?? { list: async () => [], append: async () => {} };
   const now = options.now ?? (() => new Date());
-  const readHostSettings = (): Promise<ProviderSettings | null> => options.readSettings?.() ?? Promise.resolve(DEFAULT_PROVIDER_SETTINGS);
+  const readHostSettings = (): Promise<ProviderSettings | null> =>
+    options.readSettings?.() ?? Promise.resolve(DEFAULT_PROVIDER_SETTINGS);
   const trust = createGatewayTrust(readHostSettings);
   const readSettings = (): Promise<ProviderSettings | null> => trust.read();
   const readResumeSettings = async (): Promise<ResumeSettings | null> => {
-    try { return await (options.readResumeSettings?.() ?? DEFAULT_RESUME_SETTINGS); }
-    catch { return null; }
+    try {
+      return await (options.readResumeSettings?.() ?? DEFAULT_RESUME_SETTINGS);
+    } catch {
+      return null;
+    }
   };
   const overloadRetry = async () => (await readResumeSettings())?.overloadRetry ?? null;
   const random = options.random ?? Math.random;
   const rows = createStoredReservations({ store: options.store, history, random, now });
   let attached: Paseo | null = null;
-  const settingsRetirement = createSettingsRetirement({ rows, readSettings, overloadRetry, currentPaseo: () => attached });
+  const settingsRetirement = createSettingsRetirement({
+    rows,
+    readSettings,
+    overloadRetry,
+    currentPaseo: () => attached,
+  });
   let ticking = false;
   const sessions = createSessionFreshness(options.store.conflicts, rows.reroute);
   const readAccount = options.readSubscription ?? createSubscriptionReader();
   const readSubscription: SubscriptionReader = async (request) => {
-    try { return await readAccount(request); }
-    catch (error) {
+    try {
+      return await readAccount(request);
+    } catch (error) {
       throwIfConnectionClosed(error);
       return unknownCheck();
     }
@@ -99,8 +139,20 @@ export function createResumer(options: {
     trust.observe(settings);
   }
 
-  const delivery = createReservationDelivery({ rows, sessions, trust, readResumeSettings, readSubscription });
-  const liveTurns = createLiveTurns({ rows, sessions, now, overloadRetry, consider: considerLiveStop });
+  const delivery = createReservationDelivery({
+    rows,
+    sessions,
+    trust,
+    readResumeSettings,
+    readSubscription,
+  });
+  const liveTurns = createLiveTurns({
+    rows,
+    sessions,
+    now,
+    overloadRetry,
+    consider: considerLiveStop,
+  });
   const lists = createReservationLists({ rows, history });
 
   function sessionClosed(agentId: string): void {
@@ -113,7 +165,11 @@ export function createResumer(options: {
    * separately.
    */
   function rememberSession(
-    request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & { reason?: PluginSessionOpenRequest["reason"]; cwd?: string; labels?: PluginSessionOpenRequest["labels"] | null },
+    request: Pick<PluginSessionOpenRequest, "agentId" | "provider" | "purpose" | "env"> & {
+      reason?: PluginSessionOpenRequest["reason"];
+      cwd?: string;
+      labels?: PluginSessionOpenRequest["labels"] | null;
+    },
     paseo?: Pick<Paseo, "configuration"> & Partial<Pick<Paseo, "providers">>,
   ): Promise<void> {
     const readConfig = async () => {
@@ -124,22 +180,38 @@ export function createResumer(options: {
       if (request.reason === "refresh" && sessions.awaitsSaved(request.agentId)) await recall();
       if (!paseo || cwd === undefined) return undefined;
       const { config } = await paseo.configuration();
-      return { config, cli: cliFor(config, request.provider) ?? undefined, request: { ...request, cwd }, paseo };
+      return {
+        config,
+        cli: cliFor(config, request.provider) ?? undefined,
+        request: { ...request, cwd },
+        paseo,
+      };
     };
     const reading = readConfig();
     // A route that cannot be read must be saved as `UNREAD_ROUTE`, not left out: without a route the check of a Codex
     // session finds no contradiction to any trusted gateway.
-    return sessions.opened(request, readOpenedRoute(reading, readSettings, options.readCodexConfig).catch(async () => {
-      const found = await reading.catch(() => undefined);
-      return {
-        cli: found?.cli, route: UNREAD_ROUTE,
-        selection: !found?.cli ? UNCLASSIFIED_SELECTION
-          : hasAccountSettings(found.config, request.provider, found.cli) ? UNREAD_SELECTION : PLAIN_SELECTION,
-      };
-    }));
+    return sessions.opened(
+      request,
+      readOpenedRoute(reading, readSettings, options.readCodexConfig).catch(async () => {
+        const found = await reading.catch(() => undefined);
+        return {
+          cli: found?.cli,
+          route: UNREAD_ROUTE,
+          selection: !found?.cli
+            ? UNCLASSIFIED_SELECTION
+            : hasAccountSettings(found.config, request.provider, found.cli)
+              ? UNREAD_SELECTION
+              : PLAIN_SELECTION,
+        };
+      }),
+    );
   }
 
-  async function resumableSource(paseo: Paseo, provider: string, settings: ProviderSettings): Promise<UsageSource | null | undefined> {
+  async function resumableSource(
+    paseo: Paseo,
+    provider: string,
+    settings: ProviderSettings,
+  ): Promise<UsageSource | null | undefined> {
     if (!isProviderOn(provider, settings)) return undefined;
     return cliFor((await paseo.configuration()).config, provider);
   }
@@ -153,7 +225,8 @@ export function createResumer(options: {
       if (action.cancel) await retireNewer(agent.id, row, loaded?.lastUserMessageAt ?? null);
     };
     return start().catch((error) => {
-      if (isConnectionClosed(error)) return log(`turn start of ${agent.id} stopped: the daemon connection closed`);
+      if (isConnectionClosed(error))
+        return log(`turn start of ${agent.id} stopped: the daemon connection closed`);
       throw error;
     });
   }
@@ -199,7 +272,10 @@ export function createResumer(options: {
     if (!observation.against(agent)()) return;
     // Only a live stop seen in its own session shows which gateway it happened on. A stop found by a scan may come from
     // an earlier session.
-    const purpose = { for: "planning" as const, observed: origin.kind === "live" && observation.saw(seen.provider) };
+    const purpose = {
+      for: "planning" as const,
+      observed: origin.kind === "live" && observation.saw(seen.provider),
+    };
     const at = now();
     const read = await trust.read(seen.provider);
     // Without the settings a trusted gateway would look like API billing, and its reservation would be canceled.
@@ -208,7 +284,11 @@ export function createResumer(options: {
     // A notice with a reset time, or an overload, already decides when to continue. The check then only has to identify
     // the account, so `mode` must be `identity`.
     const check = await readSubscription({
-      paseo, agent, source, at, mode: stated || overload ? "identity" : "usage",
+      paseo,
+      agent,
+      source,
+      at,
+      mode: stated || overload ? "identity" : "usage",
       ...forGatewayCheck(read, session, purpose),
     });
     // The provider was switched to another CLI during the check, so nothing may be planned: the reservation would name
@@ -226,7 +306,12 @@ export function createResumer(options: {
       const request: Exclude<Retire, { kind: "turnSent" }> = admitted.seen
         ? { kind: "api", provider: seen.provider, seen: admitted.seen }
         : { kind: "api", provider: seen.provider };
-      await rows.retire(agent.id, request, { ...API_ROUTE, title: titleOf(agent) }, () => admitted.guard() && read.unchanged());
+      await rows.retire(
+        agent.id,
+        request,
+        { ...API_ROUTE, title: titleOf(agent) },
+        () => admitted.guard() && read.unchanged(),
+      );
       return;
     }
     if (!isProviderOn(agent.provider, settings)) return;
@@ -245,12 +330,21 @@ export function createResumer(options: {
     const plan = (): Plan | null => {
       const allowed = read.useForRow(check, { cli: source, gatewayUrl: evidence.fresh.gatewayUrl });
       if (allowed === "none") return null;
-      return stated ? { kind: "reset", resetAt: stated } : planFor(allowed === "current" ? check : { auth: check.auth, status: "unknown" }, at);
+      return stated
+        ? { kind: "reset", resetAt: stated }
+        : planFor(allowed === "current" ? check : { auth: check.auth, status: "unknown" }, at);
     };
     const stop = {
       id: randomUUID(),
-      agentId: agent.id, provider: seen.provider, plan, at: overload ? observedAt : at, baseline: admitted.baseline,
-      stoppedAt: observedAt.toISOString(), cli: source, evidence, background,
+      agentId: agent.id,
+      provider: seen.provider,
+      plan,
+      at: overload ? observedAt : at,
+      baseline: admitted.baseline,
+      stoppedAt: observedAt.toISOString(),
+      cli: source,
+      evidence,
+      background,
     };
     const written = await rows.plan(
       stop,
@@ -269,12 +363,17 @@ export function createResumer(options: {
     if (source === undefined) return;
     // The stop must be noted before `schedule` reads anything, also when `source` is null and nothing is planned: a
     // continue being sent at this moment must see a stop that contradicts its route.
-    if (offer.agent.provider === offer.stop.provider) void offer.session.stopped(offer.stop.provider, source);
+    if (offer.agent.provider === offer.stop.provider)
+      void offer.session.stopped(offer.stop.provider, source);
     if (!source) return;
     await schedule(paseo, offer.agent, source, offer.stop, { kind: "live", offer });
   }
 
-  async function retireNewer(agentId: string, row: ResumeJob | null, marker: string | null): Promise<boolean> {
+  async function retireNewer(
+    agentId: string,
+    row: ResumeJob | null,
+    marker: string | null,
+  ): Promise<boolean> {
     if (!row || row.state !== "pending" || !marker) return false;
     return rows.retire(agentId, { kind: "newer", seen: row, marker }, NEW_MESSAGE);
   }
@@ -295,19 +394,38 @@ export function createResumer(options: {
       if (Date.parse(agent.updatedAt) < since) continue;
       // Paseo also moves a closed agent's `updatedAt` when the agent is renamed, labeled or marked read, so an old
       // error would look recent. Only the time of the last prompt shows whether the failed turn is.
-      if (agent.status === "closed" && !(Date.parse(agent.lastUserMessageAt ?? "") >= since)) continue;
-      if (agent.activeTurn || agent.pendingPermissions.length > 0 || agent.attentionReason === "permission") continue;
+      if (agent.status === "closed" && !(Date.parse(agent.lastUserMessageAt ?? "") >= since))
+        continue;
+      if (
+        agent.activeTurn ||
+        agent.pendingPermissions.length > 0 ||
+        agent.attentionReason === "permission"
+      )
+        continue;
       if (!settings.resumeBackground && (await paseo.isBackground(agent))) continue;
       // The stop's time must be `updatedAt`, which Paseo moves when a turn ends, not the current time: delivery cancels
       // for a prompt recorded after the stop's time, and could otherwise miss one recorded between the two.
       const observedAt = new Date(agent.updatedAt);
       let stop = null;
       if (agent.status !== "idle" && agent.lastError) {
-        stop = detectLimitStop(latestPromptEvidence({ kind: "failed", error: { message: agent.lastError } }), observedAt);
+        stop = detectLimitStop(
+          latestPromptEvidence({ kind: "failed", error: { message: agent.lastError } }),
+          observedAt,
+        );
       } else if (agent.status !== "closed" && endsLimitedTurnAsCompleted(source)) {
-        stop = detectLimitStop(latestPromptEvidence({ kind: "completed" }, itemsOf(await paseo.tail(agent.id))), observedAt);
+        stop = detectLimitStop(
+          latestPromptEvidence({ kind: "completed" }, itemsOf(await paseo.tail(agent.id))),
+          observedAt,
+        );
       }
-      if (stop) await schedule(paseo, agent, source, { provider: agent.provider, resetAt: stop.resetAt, at: observedAt, overload: false }, { kind: "scan", session: observation, baseline });
+      if (stop)
+        await schedule(
+          paseo,
+          agent,
+          source,
+          { provider: agent.provider, resetAt: stop.resetAt, at: observedAt, overload: false },
+          { kind: "scan", session: observation, baseline },
+        );
     }
   }
 
@@ -317,15 +435,20 @@ export function createResumer(options: {
     await forgotten;
   }
 
-  async function resumeNow(paseo: CallerPaseo, agentId: string, pin: Required<Pin>): Promise<ResumeNowResult> {
+  async function resumeNow(
+    paseo: CallerPaseo,
+    agentId: string,
+    pin: Required<Pin>,
+  ): Promise<ResumeNowResult> {
     await ready();
-    const find = (entries: ResumeJob[]) => entries.find(entry => entry.agentId === agentId) ?? null;
+    const find = (entries: ResumeJob[]) =>
+      entries.find((entry) => entry.agentId === agentId) ?? null;
     // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 require the account and retain only withWrite.
     const job = paseo.account
-      ? await paseo.account.withWrite<ResumeJob | null>(agentId, async accept => {
-        const current = find(await rows.list());
-        accept(() => current);
-      })
+      ? await paseo.account.withWrite<ResumeJob | null>(agentId, async (accept) => {
+          const current = find(await rows.list());
+          accept(() => current);
+        })
       : find(await rows.list());
     const state = pinned(job, pin);
     if (!job || state !== "pending") return { result: state === "pending" ? "changed" : state };
@@ -350,8 +473,12 @@ export function createResumer(options: {
           // Without a connection the agents of the other reservations cannot be read either, so the tick ends. A
           // reservation that is still pending and due is checked again by a later tick; one that was already claimed is
           // not sent again.
-          if (isConnectionClosed(error)) return log("due checks stopped: the daemon connection closed");
-          console.error(`[usage-auto-resume] resume check failed for ${job.agentId}`, String(error));
+          if (isConnectionClosed(error))
+            return log("due checks stopped: the daemon connection closed");
+          console.error(
+            `[usage-auto-resume] resume check failed for ${job.agentId}`,
+            String(error),
+          );
         }
       }
     } finally {
@@ -386,10 +513,11 @@ export function createResumer(options: {
 
   function untilDone<T>(run: () => Promise<T>): () => Promise<T> {
     let running: Promise<T> | null = null;
-    return () => running ??= run().catch((error) => {
-      running = null;
-      throw error;
-    });
+    return () =>
+      (running ??= run().catch((error) => {
+        running = null;
+        throw error;
+      }));
   }
 
   // Every saved reservation must be passed to `sessions.recalled`, not only the `sending` ones: after a restart the
@@ -400,7 +528,8 @@ export function createResumer(options: {
     return jobs.filter((job) => job.state === "sending");
   });
 
-  const dropFailed = (error: unknown) => console.error("[usage-auto-resume] could not drop interrupted continues", String(error));
+  const dropFailed = (error: unknown) =>
+    console.error("[usage-auto-resume] could not drop interrupted continues", String(error));
   /**
    * Rows still stored as `sending` at the start must be dropped, not sent again: their continues may already have been
    * delivered. This must run before any new claim, which would look cut off as well, and before a scan, which skips an
@@ -408,7 +537,13 @@ export function createResumer(options: {
    */
   const ready = untilDone(async () => {
     for (const job of await recall()) {
-      await rows.retire(job.agentId, { kind: "interrupted", id: job.id, claimId: job.claimId }, { outcome: "interrupted" }).catch(dropFailed);
+      await rows
+        .retire(
+          job.agentId,
+          { kind: "interrupted", id: job.id, claimId: job.claimId },
+          { outcome: "interrupted" },
+        )
+        .catch(dropFailed);
     }
   });
 

@@ -2,18 +2,24 @@
 
 Run commands from the plugin checkout with Node 24.
 
+## Quality checks
+
+Run `npm run quality` after installing the hooks. The Check workflow runs it once in the plan job. It checks workflow security, spelling, formatting, types, lint, unused code and import cycles. Keep dynamically loaded entry points in `knip.json`.
+
+Run `npm run check:docs` for local links, headings, absolute home paths and document cycles. Every guide under `docs/` except decision records must be reachable from `AGENTS.md` or `README.md`. Links to this repository’s main branch count as local. The language switch between the READMEs is allowed.
+
 ## Choosing a check
 
 Run `npm run check` for type checking, tests and lint. Add a regression test for each product bug. Place tests beside the behavior they exercise and whole-flow tests in `server/`. A suite that runs scenarios in a process of their own and needs `tests/support/` belongs in `tests/`. The normal suite isolates provider homes from personal credentials. CI repeats the checks across pinned Paseo and provider versions.
 
-| Change | Additional evidence |
-| --- | --- |
-| Provider configuration | Run the [two-account Codex simulation](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/tests/simulation/README.md#suites) on the newest pinned Paseo and smoke tests on the minimum version. |
-| CLI discovery, launch or login | Run `NATIVE_CLI=claude npm run test:native` or select `codex`. The installed CLI uses fixture logins in a temporary home. Check platform-specific behavior on the target OS. |
-| Paseo integration or release | Run the [end-to-end simulation](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/e2e/README.md). The development SDK may expose APIs missing from the minimum supported host. Exercise that host before relying on a new API. |
-| Upgrade compatibility | Use the [upgrade check](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/e2e/README.md#upgrade-check) to carry reservations across host versions. |
-| Desktop or mobile app behavior | Complete the [native app sign-off](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/docs/native-app-testing.md) for the commit and Paseo version. |
-| Overload detection | Compare final errors with the versioned [fixtures](../server/stops/fixtures/). For Claude, capture retry and streaming paths with `node e2e/claude-overload-capture.mjs --out <dir>`. |
+| Change                         | Additional evidence                                                                                                                                                                                                                            |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Provider configuration         | Run the [two-account Codex simulation](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/tests/simulation/README.md#suites) on the newest pinned Paseo and smoke tests on the minimum version.                                 |
+| CLI discovery, launch or login | Run `NATIVE_CLI=claude npm run test:native` or select `codex`. The installed CLI uses fixture logins in a temporary home. Check platform-specific behavior on the target OS.                                                                   |
+| Paseo integration or release   | Run the [end-to-end simulation](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/e2e/README.md). The development SDK may expose APIs missing from the minimum supported host. Exercise that host before relying on a new API. |
+| Upgrade compatibility          | Use the [upgrade check](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/e2e/README.md#upgrade-check) to carry reservations across host versions.                                                                             |
+| Desktop or mobile app behavior | Complete the [native app sign-off](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/docs/native-app-testing.md) for the commit and Paseo version.                                                                             |
+| Overload detection             | Compare final errors with the versioned [fixtures](../server/stops/fixtures/). For Claude, capture retry and streaming paths with `node e2e/claude-overload-capture.mjs --out <dir>`.                                                          |
 
 For an overload simulation, add `--overload 1` to the usual local E2E command. It instruments a copy of the checkout and collects fixtures under `--out`. Run upgrade and rollback separately. Historical error replay counts as failure. Keep CLI retry overrides confined to the harness.
 
@@ -34,15 +40,15 @@ Pinned versions                          Check workflow
 
 ## Choose a command
 
-| Question | Command |
-| --- | --- |
-| Do types, tests and lint pass? | `npm run check` |
-| Does every pinned Paseo build and load the plugin? | `npm run test:bundle` |
-| Does a committed change survive a real limit on one Paseo and provider? | `npm run test:simulation -- --paseo 0.18.2 --provider claude --cli-path <executable>` ([options](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/tests/simulation/README.md)) |
-| Does one commit pass the checks and bundles, unaffected by later edits? | `npm run test:snapshot` ([guide](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/docs/snapshot.md)) |
-| Does that commit also pass this platform's weekly simulations? | `npm run test:release` |
-| Do installation, update, rollback and the web app work? | The [End-to-end workflow](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/e2e/README.md#run-on-github), or `npm run test:e2e -- <options>` ([guide](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/e2e/README.md)) |
-| Do the desktop and Android apps work? | See [native app testing](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/docs/native-app-testing.md) |
+| Question                                                                | Command                                                                                                                                                                                                                                                 |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Do types, tests and lint pass?                                          | `npm run check`                                                                                                                                                                                                                                         |
+| Does every pinned Paseo build and load the plugin?                      | `npm run test:bundle`                                                                                                                                                                                                                                   |
+| Does a committed change survive a real limit on one Paseo and provider? | `npm run test:simulation -- --paseo 0.18.2 --provider claude --cli-path <executable>` ([options](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/tests/simulation/README.md))                                                         |
+| Does one commit pass the checks and bundles, unaffected by later edits? | `npm run test:snapshot` ([guide](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/docs/snapshot.md))                                                                                                                                   |
+| Does that commit also pass this platform's weekly simulations?          | `npm run test:release`                                                                                                                                                                                                                                  |
+| Do installation, update, rollback and the web app work?                 | The [End-to-end workflow](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/e2e/README.md#run-on-github), or `npm run test:e2e -- <options>` ([guide](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/e2e/README.md)) |
+| Do the desktop and Android apps work?                                   | See [native app testing](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/docs/native-app-testing.md)                                                                                                                                  |
 
 `test:bundle`, `test:simulation`, `test:snapshot` and `test:release` need the pinned Paseo CLIs:
 

@@ -1,5 +1,11 @@
 import type { QueryClient, UseMutationOptions } from "@tanstack/react-query";
-import type { RescheduleResult, ResumeNowResult, ScheduledJob, SetNoteResult, Waiting } from "../../shared/rpc";
+import type {
+  RescheduleResult,
+  ResumeNowResult,
+  ScheduledJob,
+  SetNoteResult,
+  Waiting,
+} from "../../shared/rpc";
 import { accessDenied } from "../../shared/access";
 import type { EditEvent } from "./edit-session";
 import { clockLabel, shortDay } from "./local-time";
@@ -31,7 +37,9 @@ type ListRpc = ScheduleRpc & {
   setAllEnabled(input: { jobs: Pin[]; enabled: boolean }): Promise<{ changed: number }>;
 };
 type ControlsRpc = ScheduleRpc & { resumeNow(input: Pin): Promise<ResumeNowResult> };
-type NoteRpc = { setNote(input: { agentId: string; id: string; note: string }): Promise<SetNoteResult> };
+type NoteRpc = {
+  setNote(input: { agentId: string; id: string; note: string }): Promise<SetNoteResult>;
+};
 type Mutation<V, R = void, C = void> = UseMutationOptions<R, unknown, V, C>;
 
 type Touched = { before: ScheduledJob; after: ScheduledJob };
@@ -78,8 +86,11 @@ function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: 
   updateJobs(queryClient, queryKey, (jobs) => {
     let restored = false;
     const next = jobs.map((entry) => {
-      const change = undo.rows.find((row) => row.before.agentId === entry.agentId && row.before.id === entry.id);
-      if (!change || entry.dueAt !== change.after.dueAt || entry.enabled !== change.after.enabled) return entry;
+      const change = undo.rows.find(
+        (row) => row.before.agentId === entry.agentId && row.before.id === entry.id,
+      );
+      if (!change || entry.dueAt !== change.after.dueAt || entry.enabled !== change.after.enabled)
+        return entry;
       restored = true;
       return undo.kind === "move"
         ? { ...entry, dueAt: change.before.dueAt, enabled: change.before.enabled }
@@ -94,15 +105,21 @@ function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: 
  * A row must match by time as well as by ID: a refresh may have moved the reservation since it was shown, and an edit
  * made for the old time must not change the newer row.
  */
-function applyEdit(queryClient: QueryClient, queryKey: readonly unknown[], edit: Edit, touched?: Touched[]) {
+function applyEdit(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  edit: Edit,
+  touched?: Touched[],
+) {
   const shown = edit.kind === "bulk" ? edit.jobs : [edit.job];
   const shownAt = new Map(shown.map((job) => [job.id, job.dueAt]));
   updateJobs(queryClient, queryKey, (jobs) => {
     const next = jobs.map((entry) => {
       if (shownAt.get(entry.id) !== entry.dueAt) return entry;
-      const after: ScheduledJob = edit.kind === "move"
-        ? { ...entry, dueAt: edit.dueAt, enabled: true }
-        : { ...entry, enabled: edit.enabled };
+      const after: ScheduledJob =
+        edit.kind === "move"
+          ? { ...entry, dueAt: edit.dueAt, enabled: true }
+          : { ...entry, enabled: edit.enabled };
       if (after.dueAt === entry.dueAt && after.enabled === entry.enabled) return entry;
       touched?.push({ before: entry, after });
       return after;
@@ -161,7 +178,9 @@ export function listEdits(d: Common & ListRpc): {
       (await setAllEnabled({ enabled, jobs: jobs.map((job) => pin(job)) })).changed,
     onMutate: ({ jobs, enabled }) => optimistic({ kind: "bulk", jobs, enabled }),
     onSuccess: (changed, { enabled }) =>
-      toast.show(`${changed} ${changed === 1 ? "schedule" : "schedules"} turned ${enabled ? "on" : "off"}`),
+      toast.show(
+        `${changed} ${changed === 1 ? "schedule" : "schedules"} turned ${enabled ? "on" : "off"}`,
+      ),
     onError: (error, _input, undo) => fail(error, undo),
     onSettled: settle,
   };
@@ -173,7 +192,17 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
   action: Mutation<Action>;
   resume: Mutation<ScheduledJob, ResumeNowResult>;
 } {
-  const { hostId, queryClient, toast, dispatch, agentId, close, setEnabled, reschedule, resumeNow } = d;
+  const {
+    hostId,
+    queryClient,
+    toast,
+    dispatch,
+    agentId,
+    close,
+    setEnabled,
+    reschedule,
+    resumeNow,
+  } = d;
   const queryKey = jobsQueryKey(hostId);
   const settle = () => {
     notifyScheduleChanged();
@@ -193,7 +222,11 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
     onSuccess: (_result, input) => {
       if (input.kind === "move") dispatch({ type: "moved", reservation: input.job.id });
       applyEdit(queryClient, queryKey, input);
-      toast.show(input.kind === "toggle" ? `Auto Resume turned ${input.enabled ? "on" : "off"}` : "Resume time updated");
+      toast.show(
+        input.kind === "toggle"
+          ? `Auto Resume turned ${input.enabled ? "on" : "off"}`
+          : "Resume time updated",
+      );
     },
     onError: (error) => toast.error(errorMessage(error)),
     onSettled: settle,
@@ -213,9 +246,12 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
     },
     // The message must not say that nothing was sent: after a timeout, a lost connection or a server error the daemon
     // may still have sent the continue.
-    onError: (error) => toast.error(
-      accessDenied(error) ? `${NO_ACCESS} Refresh to see whether the continue was sent.` : RESUME_NOW_UNFINISHED,
-    ),
+    onError: (error) =>
+      toast.error(
+        accessDenied(error)
+          ? `${NO_ACCESS} Refresh to see whether the continue was sent.`
+          : RESUME_NOW_UNFINISHED,
+      ),
     onSettled: () => {
       notifyScheduleChanged();
       return Promise.all([
@@ -241,18 +277,25 @@ export function noteEdit(d: Common & NoteRpc & { agentId: string }): Mutation<No
       return setNote({ agentId, id: reservation, note });
     },
     onSuccess: (result, { note, reservation, opened }) => {
-      if (!result.changed) return dispatch({ type: "refused", opened, problem: noteRefusal(result.reason) });
+      if (!result.changed)
+        return dispatch({ type: "refused", opened, problem: noteRefusal(result.reason) });
       const saved = note.trim() || undefined;
       updateJobs(queryClient, queryKey, (jobs) =>
-        jobs.map((entry) => (entry.id === reservation ? { ...entry, note: saved } : entry)));
-      toast.show(saved ? "Extra instructions saved" : "Extra instructions removed", { variant: "success" });
+        jobs.map((entry) => (entry.id === reservation ? { ...entry, note: saved } : entry)),
+      );
+      toast.show(saved ? "Extra instructions saved" : "Extra instructions removed", {
+        variant: "success",
+      });
       dispatch({ type: "saved", opened });
     },
-    onError: (error, { opened }) => dispatch({
-      type: "failed",
-      opened,
-      problem: accessDenied(error) ? NO_ACCESS : "Couldn’t save the extra instructions. Try again.",
-    }),
+    onError: (error, { opened }) =>
+      dispatch({
+        type: "failed",
+        opened,
+        problem: accessDenied(error)
+          ? NO_ACCESS
+          : "Couldn’t save the extra instructions. Try again.",
+      }),
     onSettled: () => {
       notifyScheduleChanged();
       return queryClient.invalidateQueries({ queryKey });
@@ -263,7 +306,10 @@ export function noteEdit(d: Common & NoteRpc & { agentId: string }): Mutation<No
 const SENDING = "This agent is continuing now.";
 const SCHEDULE_CHANGED = "This schedule already ran or changed.";
 
-function refusalLabel(job: ScheduledJob, result: Extract<RescheduleResult, { changed: false }>): string {
+function refusalLabel(
+  job: ScheduledJob,
+  result: Extract<RescheduleResult, { changed: false }>,
+): string {
   switch (result.reason) {
     case "too-early":
       return tooEarlyLabel(job, result.earliest ? Date.parse(result.earliest) : Date.now());
@@ -276,7 +322,8 @@ function refusalLabel(job: ScheduledJob, result: Extract<RescheduleResult, { cha
   }
 }
 
-const RESUME_NOW_UNFINISHED = "Resume now didn’t finish. Refresh to see whether the continue was sent.";
+const RESUME_NOW_UNFINISHED =
+  "Resume now didn’t finish. Refresh to see whether the continue was sent.";
 
 interface ResumeNowToast {
   message: string;
@@ -293,13 +340,21 @@ function resumeNowToast(result: ResumeNowResult, now: number): ResumeNowToast {
     case "sent":
       return { tone: "success", message: "Continue sent" };
     case "used_up": {
-      const until = result.until && [shortDay(result.until, now), clockLabel(result.until)].filter(Boolean).join(" ");
-      return { tone: "warning", message: until ? `Usage is still used up until ${until}` : "Usage is still used up" };
+      const until =
+        result.until &&
+        [shortDay(result.until, now), clockLabel(result.until)].filter(Boolean).join(" ");
+      return {
+        tone: "warning",
+        message: until ? `Usage is still used up until ${until}` : "Usage is still used up",
+      };
     }
     case "unverified":
       return { tone: "warning", message: UNVERIFIED[result.waiting] };
     case "canceled":
-      return { tone: "warning", message: outcomeLabel({ outcome: "canceled", reason: result.reason }) };
+      return {
+        tone: "warning",
+        message: outcomeLabel({ outcome: "canceled", reason: result.reason }),
+      };
     case "send_failed":
       return { tone: "error", message: outcomeLabel({ outcome: "send_failed" }) };
     case "busy":

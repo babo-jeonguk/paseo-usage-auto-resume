@@ -16,11 +16,11 @@ Active route
 
 Use the CLI's active authentication method when it distinguishes the routes. Check configuration separately for overrides and credentials the report cannot distinguish. An unavailable report delays verification. A later confirmation of API billing cancels the reservation.
 
-| Provider | Route exclusions before probing |
-| --- | --- |
-| Codex | `OPENAI_BASE_URL` |
-| Claude | `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_BASE_URL`, except when the base URL is trusted |
-| Antigravity | `GEMINI_API_KEY`, `AGY_ADC_AUTH` or `GOOGLE_GEMINI_BASE_URL` |
+| Provider    | Route exclusions before probing                                                     |
+| ----------- | ----------------------------------------------------------------------------------- |
+| Codex       | `OPENAI_BASE_URL`                                                                   |
+| Claude      | `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_BASE_URL`, except when the base URL is trusted |
+| Antigravity | `GEMINI_API_KEY`, `AGY_ADC_AUTH` or `GOOGLE_GEMINI_BASE_URL`                        |
 
 OpenCode uses the selected model. Only Claude and Codex support [trusted gateways](#trusted-gateways).
 
@@ -127,13 +127,13 @@ After such a change, a new reservation for a verified gateway whose removal is u
 
 ### Delivery
 
-| At a check | Result |
-|---|---|
-| The provider no longer trusts the reserved gateway or the current gateway | canceled with `api_route` |
-| The provider ID is unchanged but the CLI changed during the check | canceled with `provider_changed` |
-| The route is another trusted gateway, or an ordinary login instead of the gateway | canceled with `account_changed` |
-| The opening route is unverified, a refresh left the session uncertain, or the reservation was never bound | waits for account verification, unless a row above applies |
-| Settings, the Codex configuration or a Claude settings file cannot be read | nothing is sent or canceled unless another check confirms a cancellation above |
+| At a check                                                                                                | Result                                                                         |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| The provider no longer trusts the reserved gateway or the current gateway                                 | canceled with `api_route`                                                      |
+| The provider ID is unchanged but the CLI changed during the check                                         | canceled with `provider_changed`                                               |
+| The route is another trusted gateway, or an ordinary login instead of the gateway                         | canceled with `account_changed`                                                |
+| The opening route is unverified, a refresh left the session uncertain, or the reservation was never bound | waits for account verification, unless a row above applies                     |
+| Settings, the Codex configuration or a Claude settings file cannot be read                                | nothing is sent or canceled unless another check confirms a cancellation above |
 
 If trust becomes uncertain while a route cancellation is pending, the reservation waits for a fresh check. The plugin rechecks the gateway route after reading the agent and settings a second time. It resolves the CLI and its launch options from the same configuration at each check. A confirmed removal of the reserved URL cancels the reservation as `api_route` even if the model provider or URL also changed. When the provider's trust list changes during the final check, including a change that is undone, the plugin stops the send. If the reserved URL is still trusted or the settings are unreadable, the reservation stays pending. It checks trust again after claiming the reservation and reading the prompt. A host change that has not reached the plugin before the send cannot stop it.
 

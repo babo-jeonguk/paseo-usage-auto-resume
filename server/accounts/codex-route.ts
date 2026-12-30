@@ -1,10 +1,20 @@
 import { cliHome, type CliOptions } from "./cli-launch";
 import { string } from "./native-check";
 import { isExecutableOnlyCommand } from "./provider-config";
-import { fingerprint, NATIVE_ROUTE, routeFingerprint, UNCHECKED_ROUTE, UNREAD_ROUTE } from "../session/session-launch";
+import {
+  fingerprint,
+  NATIVE_ROUTE,
+  routeFingerprint,
+  UNCHECKED_ROUTE,
+  UNREAD_ROUTE,
+} from "../session/session-launch";
 import { record } from "./usage-read";
 
-export type CodexConfigReader = (command: string, args: string[], options: CliOptions) => Promise<unknown>;
+export type CodexConfigReader = (
+  command: string,
+  args: string[],
+  options: CliOptions,
+) => Promise<unknown>;
 
 const codexRouteFingerprint = (provider: string, url: string | undefined) =>
   `${routeFingerprint(url ?? "")}:${fingerprint("CODEX_PROVIDER", provider)}`;
@@ -16,7 +26,13 @@ const codexRouteFingerprint = (provider: string, url: string | undefined) =>
  */
 type CodexRoute =
   | { kind: "builtin"; baseUrl: string | undefined; opening: string; excludesLogin: boolean }
-  | { kind: "custom"; name: string; baseUrl: string | undefined; envKey: string | undefined; opening: string };
+  | {
+      kind: "custom";
+      name: string;
+      baseUrl: string | undefined;
+      envKey: string | undefined;
+      opening: string;
+    };
 
 /**
  * Codex 0.179.0 sends the requests of its built-in `openai` provider to `openai_base_url` and ignores
@@ -25,12 +41,16 @@ type CodexRoute =
 export function codexRoute(config: Record<string, unknown>): CodexRoute {
   const name = string(config.model_provider) ?? "openai";
   const entry = record(record(config.model_providers)[name]);
-  const baseUrl = string(entry.base_url) ?? (name === "openai" ? string(config.openai_base_url) : undefined);
-  const opening = name === "openai" && !baseUrl ? NATIVE_ROUTE : codexRouteFingerprint(name, baseUrl);
-  if (name !== "openai") return { kind: "custom", name, baseUrl, envKey: string(entry.env_key), opening };
-  const excludesLogin = (config.model_provider ?? "openai") !== "openai"
-    || !!(entry.env_key || entry.experimental_bearer_token || entry.auth || entry.base_url)
-    || entry.requires_openai_auth === false;
+  const baseUrl =
+    string(entry.base_url) ?? (name === "openai" ? string(config.openai_base_url) : undefined);
+  const opening =
+    name === "openai" && !baseUrl ? NATIVE_ROUTE : codexRouteFingerprint(name, baseUrl);
+  if (name !== "openai")
+    return { kind: "custom", name, baseUrl, envKey: string(entry.env_key), opening };
+  const excludesLogin =
+    (config.model_provider ?? "openai") !== "openai" ||
+    !!(entry.env_key || entry.experimental_bearer_token || entry.auth || entry.base_url) ||
+    entry.requires_openai_auth === false;
   return { kind: "builtin", baseUrl, opening, excludesLogin };
 }
 
@@ -39,21 +59,52 @@ export function codexRoute(config: Record<string, unknown>): CodexRoute {
  * stay out of this list: the process only reads the configuration and must not get them.
  */
 const CODEX_CONFIG_ENV = new Set([
-  "PATH", "HOME", "CODEX_HOME", "CODEX_SQLITE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "USER", "LOGNAME", "TMPDIR",
-  "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "TEMP", "TMP",
-  "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
+  "PATH",
+  "HOME",
+  "CODEX_HOME",
+  "CODEX_SQLITE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "USER",
+  "LOGNAME",
+  "TMPDIR",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "USERNAME",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "PROGRAMDATA",
+  "TEMP",
+  "TMP",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "PATHEXT",
 ]);
-const codexConfigEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(
-  Object.entries(env).filter(([key]) => CODEX_CONFIG_ENV.has(process.platform === "win32" ? key.toUpperCase() : key)));
+const codexConfigEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
+  Object.fromEntries(
+    Object.entries(env).filter(([key]) =>
+      CODEX_CONFIG_ENV.has(process.platform === "win32" ? key.toUpperCase() : key),
+    ),
+  );
 
-async function codexConfig(launchCommand: string[] | undefined, { cwd, env }: CliOptions, read: CodexConfigReader): Promise<Record<string, unknown> | undefined> {
+async function codexConfig(
+  launchCommand: string[] | undefined,
+  { cwd, env }: CliOptions,
+  read: CodexConfigReader,
+): Promise<Record<string, unknown> | undefined> {
   const [command] = launchCommand ?? ["codex"];
   if (!command || !isExecutableOnlyCommand(launchCommand)) return undefined;
   const { config } = record(await read(command, [], { cwd, env: codexConfigEnv(env) }));
   return config && typeof config === "object" ? record(config) : undefined;
 }
 
-export async function codexBaseUrl(launchCommand: string[] | undefined, env: NodeJS.ProcessEnv, read: CodexConfigReader): Promise<string | undefined> {
+export async function codexBaseUrl(
+  launchCommand: string[] | undefined,
+  env: NodeJS.ProcessEnv,
+  read: CodexConfigReader,
+): Promise<string | undefined> {
   if (env.OPENAI_BASE_URL) return undefined;
   const config = await codexConfig(launchCommand, { cwd: cliHome(env), env }, read);
   if (!config) return undefined;
@@ -61,7 +112,12 @@ export async function codexBaseUrl(launchCommand: string[] | undefined, env: Nod
   return route.kind === "custom" ? route.baseUrl : undefined;
 }
 
-export async function openedCodexRoute(launchCommand: string[] | undefined, options: CliOptions, trustsGateway: boolean, read: CodexConfigReader): Promise<string> {
+export async function openedCodexRoute(
+  launchCommand: string[] | undefined,
+  options: CliOptions,
+  trustsGateway: boolean,
+  read: CodexConfigReader,
+): Promise<string> {
   const ownUrl = options.env.OPENAI_BASE_URL;
   // Codex uses `OPENAI_BASE_URL` before its configured base URLs but does not report the variable, so the variable must
   // be checked before the configuration is read.

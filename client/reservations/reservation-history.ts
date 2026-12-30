@@ -20,7 +20,9 @@ const CANCEL_REASONS: Partial<Record<HistoryReason, string>> = {
   subagent: "subagent managed by parent",
 };
 
-export function historyLabel(entry: Pick<HistoryEntry, "outcome" | "reason" | "trigger" | "kind">): string {
+export function historyLabel(
+  entry: Pick<HistoryEntry, "outcome" | "reason" | "trigger" | "kind">,
+): string {
   const label = outcomeLabel(entry);
   return entry.trigger === "manual" ? `${label} · Resume now` : label;
 }
@@ -38,7 +40,8 @@ export function outcomeLabel(entry: Pick<HistoryEntry, "outcome" | "reason" | "k
     case "gave_up":
       if (entry.reason === "overload_retries") return "Gave up · overload retries exhausted";
       if (entry.reason === "attempts") return `Gave up · stopped ${MAX_ATTEMPTS} times in a row`;
-      if (entry.reason === "retries") return `Gave up · stopped again after ${RETRY_DELAYS_MS.length} retries`;
+      if (entry.reason === "retries")
+        return `Gave up · stopped again after ${RETRY_DELAYS_MS.length} retries`;
       return "Gave up";
     case "canceled": {
       const why = entry.reason && CANCEL_REASONS[entry.reason];

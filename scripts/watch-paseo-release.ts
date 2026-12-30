@@ -16,7 +16,8 @@ const LABEL = "paseo-release";
 function gh(args: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile("gh", args, { maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error) reject(new Error(`gh ${args[0]} ${args[1]} failed: ${stderr.trim() || error.message}`));
+      if (error)
+        reject(new Error(`gh ${args[0]} ${args[1]} failed: ${stderr.trim() || error.message}`));
       else resolve(stdout);
     });
     child.stdin?.end(input ?? "");
@@ -34,7 +35,8 @@ async function fetchTags(): Promise<DistTags> {
   } finally {
     clearTimeout(timer);
   }
-  const tag = (name: string) => (typeof body[name] === "string" ? (body[name] as string) : undefined);
+  const tag = (name: string) =>
+    typeof body[name] === "string" ? (body[name] as string) : undefined;
   return { latest: tag("latest"), beta: tag("beta") };
 }
 
@@ -49,10 +51,24 @@ async function readPinned(): Promise<string> {
 
 async function readIssues(): Promise<WatchIssue[]> {
   const listed = JSON.parse(
-    await gh(["issue", "list", "--state", "all", "--label", LABEL, "--limit", "200", "--json", "number,body,comments"]),
+    await gh([
+      "issue",
+      "list",
+      "--state",
+      "all",
+      "--label",
+      LABEL,
+      "--limit",
+      "200",
+      "--json",
+      "number,body,comments",
+    ]),
   ) as Array<{ number: number; body: string; comments: Array<{ body: string }> }>;
   return listed.flatMap((issue) => {
-    const read = readIssue(issue.number, [issue.body, ...issue.comments.map((comment) => comment.body)]);
+    const read = readIssue(issue.number, [
+      issue.body,
+      ...issue.comments.map((comment) => comment.body),
+    ]);
     return read ? [read] : [];
   });
 }
@@ -66,11 +82,39 @@ async function main(): Promise<void> {
   if (dryRun) return;
   for (const action of actions) {
     if (action.kind === "open") {
-      await gh(["label", "create", LABEL, "--color", "0366d6", "--description", "New Paseo releases", "--force"]);
+      await gh([
+        "label",
+        "create",
+        LABEL,
+        "--color",
+        "0366d6",
+        "--description",
+        "New Paseo releases",
+        "--force",
+      ]);
       const body = issueBody(action.line, action.version, pinned, owner);
-      console.log(await gh(["issue", "create", "--title", issueTitle(action.line), "--label", LABEL, "--body-file", "-"], body));
+      console.log(
+        await gh(
+          [
+            "issue",
+            "create",
+            "--title",
+            issueTitle(action.line),
+            "--label",
+            LABEL,
+            "--body-file",
+            "-",
+          ],
+          body,
+        ),
+      );
     } else {
-      console.log(await gh(["issue", "comment", String(action.issue), "--body-file", "-"], commentBody(action.version, owner)));
+      console.log(
+        await gh(
+          ["issue", "comment", String(action.issue), "--body-file", "-"],
+          commentBody(action.version, owner),
+        ),
+      );
     }
   }
 }

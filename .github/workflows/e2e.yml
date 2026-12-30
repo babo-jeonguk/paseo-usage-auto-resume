@@ -5,16 +5,16 @@ on:
     paths:
       - .github/workflows/e2e.yml
       - e2e/**
-      - '!e2e/*.md'
+      - "!e2e/*.md"
       - tests/ci/e2e.mjs
       - tests/simulation/paseo-versions.mjs
   workflow_dispatch:
     inputs:
       from:
-        description: 'Release to update from and roll back to (default: the newest one the tested commit contains)'
+        description: "Release to update from and roll back to (default: the newest one the tested commit contains)"
         type: string
       to:
-        description: 'Commit to test (default: the head of the selected branch)'
+        description: "Commit to test (default: the head of the selected branch)"
         type: string
 
 permissions:
@@ -36,13 +36,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: '24'
+          node-version: "24"
           cache: npm
           cache-dependency-path: |
             tests/simulation/package-lock.json
@@ -52,8 +52,8 @@ jobs:
       - name: Install the browser
         if: matrix.lane != 'upgrade'
         run: |
-          npm install --prefix "$RUNNER_TEMP/playwright" --ignore-scripts --no-audit --no-fund playwright@1.66.1
-          cd "$RUNNER_TEMP/playwright"
+          cd e2e/browser
+          npm ci --ignore-scripts --no-audit --no-fund
           npx playwright install --with-deps chromium
           echo "PW_ROOT=$PWD/node_modules/" >> "$GITHUB_ENV"
           echo "CHROME=$(node -p "require('playwright').chromium.executablePath()")" >> "$GITHUB_ENV"
@@ -65,7 +65,7 @@ jobs:
           TO=$(git rev-parse --verify "$TO^{commit}")
           export FROM="${INPUT_FROM:-$(git tag --merged "$TO" --no-contains "$TO" --sort=-v:refname 'v*' | head -1)}"
           node tests/ci/e2e.mjs '${{ matrix.lane }}'
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: e2e-${{ matrix.lane }}

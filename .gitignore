@@ -10,3 +10,4 @@ coverage/
 .scratch/
 e2e/out-*/
 /test-results/
+/.cache/quality/

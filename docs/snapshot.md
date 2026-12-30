@@ -12,10 +12,10 @@ npm ci --prefix tests/simulation --ignore-scripts
 node tests/snapshot.mjs [--ref <commit>] [--suite release]
 ```
 
-| Suite | Steps, in order |
-| --- | --- |
-| `check` (default) | `npm run check`, then building and loading the plugin with every pinned Paseo |
-| `release` | The same, then each weekly [simulation lane](../tests/simulation/README.md) of this operating system |
+| Suite             | Steps, in order                                                                                      |
+| ----------------- | ---------------------------------------------------------------------------------------------------- |
+| `check` (default) | `npm run check`, then building and loading the plugin with every pinned Paseo                        |
+| `release`         | The same, then each weekly [simulation lane](../tests/simulation/README.md) of this operating system |
 
 The first failure ends the run, and later steps are recorded as `not-run`. The release suite runs on Linux and Windows, the systems with lanes. It downloads the [pinned provider CLIs](../tests/providers/catalog.mjs) into the temporary folder. The simulations then use a local fake model API.
 
@@ -27,9 +27,9 @@ Each run writes `test-results/snapshots/<commit>-<time>/snapshot.json` with the 
 
 A passing snapshot does not complete a release. `outstanding` in the file, also printed at the end, names what this run did not cover:
 
-| Outstanding | How to check it |
-| --- | --- |
-| Lanes of other systems | Run the release suite there |
-| Install from GitHub, update from the previous release, rollback, and the web app | The [end-to-end run](../e2e/README.md) |
-| Native desktop and mobile apps | `tests/native-app/signoff.mjs`, for the same commit |
-| Account checks against installed CLIs | `npm run test:native`, or the CI native CLI jobs for the same commit |
+| Outstanding                                                                      | How to check it                                                      |
+| -------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Lanes of other systems                                                           | Run the release suite there                                          |
+| Install from GitHub, update from the previous release, rollback, and the web app | The [end-to-end run](../e2e/README.md)                               |
+| Native desktop and mobile apps                                                   | `tests/native-app/signoff.mjs`, for the same commit                  |
+| Account checks against installed CLIs                                            | `npm run test:native`, or the CI native CLI jobs for the same commit |

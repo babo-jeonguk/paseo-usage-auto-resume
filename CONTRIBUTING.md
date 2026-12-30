@@ -11,13 +11,17 @@ For substantial changes, wait for the issue to be marked `ready-for-agent` or `r
 
 ## Make the change
 
-Use Node 24 and a supported Paseo installation.
+Use Node 24, Bash, Python 3 with pip and a supported Paseo installation.
 
 ```sh
 npm ci
+npm run setup:hooks
+npm run quality
 npm run check
 paseo plugin install "$PWD"
 ```
+
+The setup command installs the quality tools in `.cache/quality` and sets this checkout’s Git hooks path to `.githooks`. Commits check staged files and the commit subject. Run `npm run format` to apply Prettier and review the diff before staging.
 
 Paseo compiles the entry points and provides runtime modules. After editing an installed checkout, run `paseo plugin reload usage-auto-resume`. Find plugin messages under `[usage-auto-resume]` in the daemon log.
 
@@ -32,3 +36,7 @@ Start with `USAGE_SOURCES` in [shared settings](shared/settings.ts). Follow type
 ## Open a pull request
 
 Use one logical change per commit with a Conventional Commits subject. Fill in the [pull request template](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/.github/PULL_REQUEST_TEMPLATE.md), including the checks you ran and any gaps. When contributing from a personal fork, keep **Allow edits from maintainers** enabled.
+
+## Publishing
+
+Maintainers submit a tested commit through the [plugin registry](docs/registry.md).

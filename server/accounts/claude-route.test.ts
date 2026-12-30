@@ -6,22 +6,29 @@ import { test, type TestContext } from "node:test";
 import { claudeBaseUrl } from "./claude-route";
 import { managedSettings } from "./test-home";
 
-const A = "https://a.example", B = "https://b.example";
+const A = "https://a.example",
+  B = "https://b.example";
 
 async function claudeFiles(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "claude-route-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const home = join(root, "config"), cwd = join(root, "repo");
+  const home = join(root, "config"),
+    cwd = join(root, "repo");
   await mkdir(home, { recursive: true });
   await mkdir(join(cwd, ".claude"), { recursive: true });
-  const put = (path: string, env: Record<string, string>) => writeFile(path, JSON.stringify({ model: "opus", env }));
+  const put = (path: string, env: Record<string, string>) =>
+    writeFile(path, JSON.stringify({ model: "opus", env }));
   return {
-    cwd, env: (extra: Record<string, string> = {}) => ({ CLAUDE_CONFIG_DIR: home, ...extra }),
+    cwd,
+    env: (extra: Record<string, string> = {}) => ({ CLAUDE_CONFIG_DIR: home, ...extra }),
     user: (env: Record<string, string>) => put(join(home, "settings.json"), env),
     project: (env: Record<string, string>) => put(join(cwd, ".claude", "settings.json"), env),
     local: (env: Record<string, string>) => put(join(cwd, ".claude", "settings.local.json"), env),
     bytes: (contents: string | Buffer) => writeFile(join(home, "settings.json"), contents),
-    unreadable: async () => { await rm(join(home, "settings.json"), { force: true }); await mkdir(join(home, "settings.json")); },
+    unreadable: async () => {
+      await rm(join(home, "settings.json"), { force: true });
+      await mkdir(join(home, "settings.json"));
+    },
   };
 }
 
@@ -34,13 +41,26 @@ test("Claude's settings files outrank the environment's base URL, the closest fi
   await files.user({ ANTHROPIC_BASE_URL: B });
   assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd), B);
   await files.project({ ANTHROPIC_BASE_URL: "https://project.example" });
-  assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd), "https://project.example");
+  assert.equal(
+    await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd),
+    "https://project.example",
+  );
   await files.local({ ANTHROPIC_BASE_URL: "https://local.example" });
-  assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd), "https://local.example");
+  assert.equal(
+    await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd),
+    "https://local.example",
+  );
   await files.local({ CLAUDE_CODE_USE_BEDROCK: "1" });
-  assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd), undefined, "a cloud switch ignores the base URL");
+  assert.equal(
+    await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd),
+    undefined,
+    "a cloud switch ignores the base URL",
+  );
   await files.unreadable();
-  await assert.rejects(claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd), "a file that cannot be read says nothing");
+  await assert.rejects(
+    claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd),
+    "a file that cannot be read says nothing",
+  );
 });
 
 test("outside any project only the user's own settings file counts", async (t) => {
@@ -73,6 +93,10 @@ test("a settings file counts exactly when Claude itself can parse it", async (t)
     ["comment", `// note\n${named}`, A],
   ] as const) {
     await files.bytes(contents);
-    assert.equal(await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd), expected, name);
+    assert.equal(
+      await claudeBaseUrl(files.env({ ANTHROPIC_BASE_URL: A }), files.cwd),
+      expected,
+      name,
+    );
   }
 });

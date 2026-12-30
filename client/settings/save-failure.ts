@@ -1,4 +1,7 @@
-export type SaveTarget = { kind: "switch"; label: string; on: boolean } | { kind: "named"; name: string } | { kind: "unknown" };
+export type SaveTarget =
+  | { kind: "switch"; label: string; on: boolean }
+  | { kind: "named"; name: string }
+  | { kind: "unknown" };
 
 export interface SaveFailure {
   message: string;

@@ -11,13 +11,18 @@ test("only Paseo's own reply, or this plugin's server repeating it, says that ac
     refused,
     reply("handler_error", "Request failed: USAGE_AUTO_RESUME_ACCESS_DENIED"),
     Object.assign(new Error("subscription closed"), { code: "forbidden", cause: refused }),
-  ]) assert.equal(accessDenied(error), true, error.message);
+  ])
+    assert.equal(accessDenied(error), true, error.message);
   for (const error of [
     new Error("access_denied"),
     Object.assign(new Error("no reply"), { code: "access_denied" }),
     reply("handler_error", "Request failed: access denied"),
-    Object.assign(new Error("subscription closed"), { code: "forbidden", cause: new Error("lost") }),
+    Object.assign(new Error("subscription closed"), {
+      code: "forbidden",
+      cause: new Error("lost"),
+    }),
     Object.assign(new Error("lost"), { name: "DaemonConnectionError" }),
     "access_denied",
-  ]) assert.equal(accessDenied(error), false, String(error));
+  ])
+    assert.equal(accessDenied(error), false, String(error));
 });

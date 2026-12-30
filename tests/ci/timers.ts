@@ -8,7 +8,7 @@ export function fakeTimers(start = 0) {
   let offset = 0;
   // As with real timers, a callback runs on a later turn: a promise chain the
   // one before it started can still clear a later timer.
-  const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
   // The pending timer due first by `until`; ties run in the order they were armed.
   // Runs a due timer at the current time: a timeout leaves the pending set, an
   // interval is armed again first.
@@ -19,7 +19,8 @@ export function fakeTimers(start = 0) {
   };
   const earliest = (until: number) => {
     let first: [object, Timer] | undefined;
-    for (const entry of pending) if (entry[1].at <= until && (!first || entry[1].at < first[1].at)) first = entry;
+    for (const entry of pending)
+      if (entry[1].at <= until && (!first || entry[1].at < first[1].at)) first = entry;
     return first;
   };
   return {
@@ -27,7 +28,9 @@ export function fakeTimers(start = 0) {
     // Steps the wall clock `now()` reads by `ms` (back when negative), as a
     // clock correction does, without moving the timers: a pending timer still
     // runs once the delay it was armed with has passed.
-    stepClock(ms: number) { offset += ms; },
+    stepClock(ms: number) {
+      offset += ms;
+    },
     setTimeout(callback: () => void, ms: number): unknown {
       const handle = {};
       pending.set(handle, { at: time + Math.max(0, ms), callback });
@@ -46,14 +49,20 @@ export function fakeTimers(start = 0) {
     clearInterval(handle: unknown) {
       if (typeof handle === "object" && handle) pending.delete(handle);
     },
-    get pending() { return pending.size; },
+    get pending() {
+      return pending.size;
+    },
     // When each pending timer comes due on the timers' own time, earliest first.
-    get dueTimes() { return [...pending.values()].map(timer => timer.at).sort((a, b) => a - b); },
+    get dueTimes() {
+      return [...pending.values()].map((timer) => timer.at).sort((a, b) => a - b);
+    },
     // Moves the time on by `ms` at once, as a busy event loop finds it. A
     // timer armed by one of those it runs waits for the next tick.
     async tick(ms: number) {
       time += ms;
-      const due = [...pending].filter(([, timer]) => timer.at <= time).sort((a, b) => a[1].at - b[1].at);
+      const due = [...pending]
+        .filter(([, timer]) => timer.at <= time)
+        .sort((a, b) => a[1].at - b[1].at);
       for (const [handle, timer] of due) {
         await turn();
         // Cleared since the tick began, or (an interval) already run and armed again.

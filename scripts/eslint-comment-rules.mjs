@@ -17,10 +17,7 @@ const directiveComment =
 function proseComments(sourceCode) {
   return sourceCode
     .getAllComments()
-    .filter(
-      (comment) =>
-        comment.type !== "Shebang" && !directiveComment.test(comment.value)
-    );
+    .filter((comment) => comment.type !== "Shebang" && !directiveComment.test(comment.value));
 }
 
 /** What the judgment reads: a block comment without the `*` or `!` of its opening mark and the `*` before its lines. */
@@ -29,18 +26,13 @@ const judgedComments = (sourceCode) =>
     at: comment,
     line: comment.loc.start.line,
     endLine: comment.loc.end.line,
-    before: sourceCode.text.slice(
-      comment.range[0] - comment.loc.start.column,
-      comment.range[0]
-    ),
+    before: sourceCode.text.slice(comment.range[0] - comment.loc.start.column, comment.range[0]),
     open: comment.type === "Line" ? "//" : "/*",
     close: comment.type === "Line" ? "" : "*/",
     lines: comment.value
       .split("\n")
       .map((line, index) =>
-        comment.type === "Block"
-          ? line.replace(index === 0 ? /^[*!]/u : /^\s*\*/u, "")
-          : line
+        comment.type === "Block" ? line.replace(index === 0 ? /^[*!]/u : /^\s*\*/u, "") : line,
       ),
   }));
 
@@ -49,8 +41,7 @@ const noHistoryComment = {
     /** @type {"suggestion"} */
     type: "suggestion",
     docs: {
-      description:
-        "keep work history such as issue and PR numbers out of comments",
+      description: "keep work history such as issue and PR numbers out of comments",
     },
     schema: [repositoryOption],
     messages: {
@@ -61,10 +52,7 @@ const noHistoryComment = {
     const [{ repository }] = context.options;
     return {
       Program() {
-        for (const { at } of historyComments(
-          judgedComments(context.sourceCode),
-          repository
-        ))
+        for (const { at } of historyComments(judgedComments(context.sourceCode), repository))
           context.report({ loc: at.loc, messageId: "history" });
       },
     };
@@ -84,9 +72,7 @@ const noSeparatorComment = {
   create(context) {
     return {
       Program() {
-        for (const { at } of separatorComments(
-          judgedComments(context.sourceCode)
-        ))
+        for (const { at } of separatorComments(judgedComments(context.sourceCode)))
           context.report({ loc: at.loc, messageId: "separator" });
       },
     };
@@ -108,9 +94,7 @@ const maxCommentLinesRule = {
   create(context) {
     return {
       Program() {
-        for (const { at, count } of longCommentRuns(
-          judgedComments(context.sourceCode)
-        ))
+        for (const { at, count } of longCommentRuns(judgedComments(context.sourceCode)))
           context.report({
             loc: at.loc,
             messageId: "tooLong",
@@ -127,16 +111,14 @@ const titleModifiers = new Set(["only", "skip", "todo", "each", "step"]);
 /** Whether a call takes a title: `test(…)`, `test.skip(…)` or `test.each(…)(…)`, but not `test.name.includes(…)`. */
 function takesTitle(callee) {
   let at = callee.type === "CallExpression" ? callee.callee : callee;
-  while (at.type === "MemberExpression" && titleModifiers.has(at.property.name))
-    at = at.object;
+  while (at.type === "MemberExpression" && titleModifiers.has(at.property.name)) at = at.object;
   return at.type === "Identifier" && testFunctions.has(at.name);
 }
 
 // An interpolation reads as a space: a number it makes (`#${n}`) is not seen, and a number after an interpolated repository counts as history.
 // Joined strings, a title in a variable and the reason of a `test.skip` are not read.
 function titleText(node) {
-  if (node?.type === "Literal" && typeof node.value === "string")
-    return node.value;
+  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
   if (node?.type === "TemplateLiteral")
     return node.quasis.map((quasi) => quasi.value.raw).join(" ");
   return undefined;

@@ -1,9 +1,25 @@
-import { useRpc, useSettings, type PluginSurfaceProps, type SettingsState } from "@getpaseo/plugin/client";
-import { ScrollView, SettingsAction, SettingsCard, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import {
+  useRpc,
+  useSettings,
+  type PluginSurfaceProps,
+  type SettingsState,
+} from "@getpaseo/plugin/client";
+import {
+  ScrollView,
+  SettingsAction,
+  SettingsCard,
+  SettingsSection,
+  SettingsSwitch,
+} from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Text, View } from "react-native";
 import { listProvidersRpc, listScheduledRpc } from "../../shared/rpc";
-import { isProviderOn, providerSettings, ProviderSettingsSchema, USAGE_SOURCES } from "../../shared/settings";
+import {
+  isProviderOn,
+  providerSettings,
+  ProviderSettingsSchema,
+  USAGE_SOURCES,
+} from "../../shared/settings";
 import { useGatewayPanels } from "./gateway-panels";
 import { granted, isDenied, NO_ACCESS, readOrDenied } from "../common/access";
 import { jobsQueryKey } from "../common/query-keys";
@@ -17,7 +33,12 @@ import { useProviderEdits } from "./use-settings-edits";
 type ReadySettings = Extract<SettingsState<typeof ProviderSettingsSchema>, { status: "ready" }>;
 type ReadyProviderEdits = Extract<ProviderEdits, { status: "ready" }>;
 
-const CLI_NAMES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" } as const;
+const CLI_NAMES = {
+  claude: "Claude",
+  codex: "Codex",
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+} as const;
 
 function useProviders(hostId: string) {
   const listProviders = useRpc(listProvidersRpc);
@@ -28,7 +49,14 @@ function useProviders(hostId: string) {
   });
 }
 
-function ProviderSwitches({ settings, edits, providers, gateways, host, theme }: {
+function ProviderSwitches({
+  settings,
+  edits,
+  providers,
+  gateways,
+  host,
+  theme,
+}: {
   settings: ReadySettings;
   edits: ReadyProviderEdits;
   providers: ReturnType<typeof useProviders>;
@@ -63,15 +91,22 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
     );
   }
   if (providerRows.length === 0) {
-    return <Text style={{ ...unsizedText(theme), color: theme.colors.foregroundMuted }}>Paseo has no Claude, Codex, Antigravity, or OpenCode provider.</Text>;
+    return (
+      <Text style={{ ...unsizedText(theme), color: theme.colors.foregroundMuted }}>
+        Paseo has no Claude, Codex, Antigravity, or OpenCode provider.
+      </Text>
+    );
   }
 
   return (
     <>
       <View style={{ gap: 4, marginBottom: 8 }}>
-        <Text accessibilityRole="header" style={headingText(theme)}>Automatic resume</Text>
+        <Text accessibilityRole="header" style={headingText(theme)}>
+          Automatic resume
+        </Text>
         <Text style={mutedText(theme)}>
-          Choose which providers continue after a usage limit. Turning one off cancels its pending reservations.
+          Choose which providers continue after a usage limit. Turning one off cancels its pending
+          reservations.
         </Text>
       </View>
       <SettingsSection title="Background agents">
@@ -87,7 +122,9 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
         <SaveFailureNote note={edits.background.note} theme={theme} />
       </SettingsSection>
       {USAGE_SOURCES.map((cli) => {
-        const rows = sortProviders(providerRows.filter((provider) => provider.cli === cli)).map((provider) => ({ provider, control: edits.provider(provider) }));
+        const rows = sortProviders(providerRows.filter((provider) => provider.cli === cli)).map(
+          (provider) => ({ provider, control: edits.provider(provider) }),
+        );
         if (rows.length === 0) return null;
         return (
           <SettingsSection key={cli} title={CLI_NAMES[cli]}>
@@ -108,7 +145,10 @@ function ProviderSwitches({ settings, edits, providers, gateways, host, theme }:
                 );
               })}
             </SettingsCard>
-            <SaveFailureNote note={rows.map(({ control }) => control.note).find(Boolean) ?? null} theme={theme} />
+            <SaveFailureNote
+              note={rows.map(({ control }) => control.note).find(Boolean) ?? null}
+              theme={theme}
+            />
           </SettingsSection>
         );
       })}
@@ -120,13 +160,20 @@ export function ProviderSettingsScreen({ theme, host }: PluginSurfaceProps) {
   const settings = useSettings(providerSettings);
   const edits = useProviderEdits(settings);
   const providers = useProviders(host.id);
-  const ready = settings.status === "ready" && edits.status === "ready" ? { settings, edits } : null;
+  const ready =
+    settings.status === "ready" && edits.status === "ready" ? { settings, edits } : null;
   const providerRows = granted(providers.data) ?? [];
   const gateways = useGatewayPanels(host.id, providerRows, ready, theme);
   return (
     <ScrollView
       keyboardShouldPersistTaps="handled"
-      contentContainerStyle={{ padding: 24, gap: 16, maxWidth: 600, width: "100%", alignSelf: "center" }}
+      contentContainerStyle={{
+        padding: 24,
+        gap: 16,
+        maxWidth: 600,
+        width: "100%",
+        alignSelf: "center",
+      }}
     >
       {isDenied(providers.data) ? (
         <SettingsSection title="Settings">
@@ -143,7 +190,13 @@ export function ProviderSettingsScreen({ theme, host }: PluginSurfaceProps) {
           {settings.status === "ready" ? (
             ready ? (
               <View style={{ gap: 16 }}>
-                <ProviderSwitches {...ready} providers={providers} gateways={gateways} host={host} theme={theme} />
+                <ProviderSwitches
+                  {...ready}
+                  providers={providers}
+                  gateways={gateways}
+                  host={host}
+                  theme={theme}
+                />
               </View>
             ) : null
           ) : settings.status === "loading" ? (

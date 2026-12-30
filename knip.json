@@ -1,0 +1,12 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "rules": { "cycles": "error" },
+  "entry": [
+    "index.client.tsx",
+    "index.server.ts",
+    "scripts/verify-subscriptions.ts",
+    "e2e/{blackhole-proxy,fake-models,claude-overload-capture,inspect-agent,ui-steps}.mjs",
+    "tests/native-app/{android,desktop,manual}.mjs"
+  ],
+  "ignoreBinaries": ["where"]
+}

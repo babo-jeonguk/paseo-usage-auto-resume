@@ -5,22 +5,22 @@ name: Provider update
 on:
   schedule:
     # Every Monday at 18:00 KST; GitHub may start it late.
-    - cron: '0 9 * * 1'
+    - cron: "0 9 * * 1"
   workflow_dispatch:
     inputs:
       provider:
-        description: 'Provider to check'
+        description: "Provider to check"
         required: false
         default: all
         type: choice
         options: [all, claude, codex, antigravity, opencode]
       min_age_days:
-        description: 'Minimum release age in days'
+        description: "Minimum release age in days"
         required: false
-        default: '3'
+        default: "3"
         type: string
       dry_run:
-        description: 'Check the releases, but open no pull request or issue'
+        description: "Check the releases, but open no pull request or issue"
         required: false
         default: false
         type: boolean
@@ -44,12 +44,12 @@ jobs:
       lanes: ${{ steps.select.outputs.lanes }}
       proposals: ${{ steps.select.outputs.proposals }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: '24'
+          node-version: "24"
       - id: select
         name: Select releases to check
         env:
@@ -64,7 +64,7 @@ jobs:
           if [ -n "$MANUAL" ]; then args+=(--force); fi
           node tests/providers/update-cli.mjs select "${args[@]}"
       - if: steps.select.outputs.lanes != '[]'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: provider-proposals
           path: ${{ runner.temp }}/proposals/
@@ -88,20 +88,20 @@ jobs:
         shell: bash
     steps:
       # Paseo installs the plugin from this checkout with a partial clone, which a shallow one cannot serve.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: '24'
+          node-version: "24"
           cache: npm
           cache-dependency-path: |
             package-lock.json
             tests/simulation/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npm ci --prefix tests/simulation --ignore-scripts --no-audit --no-fund
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: provider-proposals
           path: ${{ runner.temp }}/proposals
@@ -122,8 +122,8 @@ jobs:
         env:
           NATIVE_CLI: ${{ matrix.native }}
           NATIVE_CLI_HANDSHAKE_ONLY: ${{ matrix.handshakeOnly }}
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
-          DISABLE_TELEMETRY: '1'
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+          DISABLE_TELEMETRY: "1"
         run: npm run test:native
       - name: Simulate usage limits
         env:
@@ -141,7 +141,7 @@ jobs:
           else
             node tests/simulation/run.mjs "${args[@]}"
           fi
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: provider-update-${{ matrix.id }}-${{ runner.os }}-paseo-${{ matrix.paseo }}
@@ -163,11 +163,13 @@ jobs:
     timeout-minutes: 10
     steps:
       # The commit the lanes ran on. The script publishes nothing if the branch has moved since.
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          node-version: '24'
-      - uses: actions/download-artifact@v8
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: provider-proposals
           path: ${{ runner.temp }}/proposals
@@ -180,4 +182,5 @@ jobs:
         run: |
           args=(--dir "$RUNNER_TEMP/proposals" --proposals "$PROPOSALS" --run-url "$RUN_URL")
           if [ -n "$DRY_RUN" ]; then args+=(--dry-run); fi
+          gh auth setup-git --hostname github.com
           node tests/providers/update-cli.mjs report "${args[@]}"

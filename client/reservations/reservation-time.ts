@@ -4,7 +4,9 @@ import { clockLabel } from "./local-time";
 
 export function tooEarlyLabel(job: ScheduledJob, earliest: number): string {
   const at = clockLabel(new Date(wholeMinuteAtOrAfter(earliest)).toISOString());
-  return job.resetAt ? `Too early — the limit resets at ${clockLabel(job.resetAt)}. Earliest is ${at}.` : `Too early — earliest is ${at}.`;
+  return job.resetAt
+    ? `Too early — the limit resets at ${clockLabel(job.resetAt)}. Earliest is ${at}.`
+    : `Too early — earliest is ${at}.`;
 }
 
 export const TOO_LATE = "Pick a time within 7 days.";

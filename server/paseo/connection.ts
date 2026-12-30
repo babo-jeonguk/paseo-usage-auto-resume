@@ -5,9 +5,11 @@
  */
 export function isConnectionClosed(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  return error.name === "DaemonConnectionError"
-    || error.message === "Daemon client closed"
-    || error.message.startsWith("Transport not connected");
+  return (
+    error.name === "DaemonConnectionError" ||
+    error.message === "Daemon client closed" ||
+    error.message.startsWith("Transport not connected")
+  );
 }
 
 export function throwIfConnectionClosed(error: unknown): void {

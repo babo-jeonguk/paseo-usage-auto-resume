@@ -45,7 +45,13 @@
     "sdk-locks:generate": "node tests/ci/sdk-locks.mjs generate",
     "test:native": "tsx --test server/accounts/native-cli.integration.ts",
     "lint": "eslint --max-warnings 0 . && echo ESLint found no problems",
-    "check": "npm run typecheck && npm test && npm run lint"
+    "check": "npm run typecheck && npm test && npm run lint",
+    "check:docs": "node scripts/check-docs.mjs",
+    "knip": "knip --no-progress && knip --no-progress --cycles",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "quality": "bash scripts/quality.sh run --all-files",
+    "setup:hooks": "bash scripts/quality.sh setup"
   },
   "devDependencies": {
     "@getpaseo/client": "0.23.0",
@@ -55,6 +61,8 @@
     "@types/node": "^22.20.4",
     "@types/react": "~19.2.0",
     "eslint": "^10.17.0",
+    "knip": "^6.59.0",
+    "prettier": "^3.10.3",
     "react": "19.1.0",
     "react-native": "0.81.5",
     "tsx": "^4.20.0",

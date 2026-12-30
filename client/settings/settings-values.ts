@@ -3,7 +3,9 @@ import { DEFAULT_CONTINUE_PROMPT } from "../../shared/prompt";
 
 export function sortProviders(providers: readonly DiscoveredProvider[]): DiscoveredProvider[] {
   const rank = (provider: DiscoveredProvider) => (provider.id === provider.cli ? 0 : 1);
-  return [...providers].sort((left, right) => rank(left) - rank(right) || left.label.localeCompare(right.label));
+  return [...providers].sort(
+    (left, right) => rank(left) - rank(right) || left.label.localeCompare(right.label),
+  );
 }
 
 export function providerHint(provider: DiscoveredProvider, pending: number): string {
@@ -17,7 +19,8 @@ export function providerHint(provider: DiscoveredProvider, pending: number): str
     .join(" · ");
 }
 
-export const trustedGatewaysLabel = (count: number): string => (count ? `Trusted gateways (${count})` : "Trusted gateways");
+export const trustedGatewaysLabel = (count: number): string =>
+  count ? `Trusted gateways (${count})` : "Trusted gateways";
 
 export function promptToSave(text: string): string | null {
   const trimmed = text.trim();

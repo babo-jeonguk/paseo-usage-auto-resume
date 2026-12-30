@@ -3,7 +3,14 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Pressable, RefreshControl, Text, useWindowDimensions, View } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  Text,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import {
   listHistoryRpc,
   listScheduledRpc,
@@ -15,9 +22,25 @@ import {
 } from "../../shared/rpc";
 import { clockLabel, relativeLabel, relativeSpoken } from "./local-time";
 import { historyDateLabel, historyLabel, historySummary } from "./reservation-history";
-import { bulkAction, groupByDay, isChangeable, notePreview, placeLabel, providerLabel, reservationStateLine, summaryLabels } from "./reservation-labels";
+import {
+  bulkAction,
+  groupByDay,
+  isChangeable,
+  notePreview,
+  placeLabel,
+  providerLabel,
+  reservationStateLine,
+  summaryLabels,
+} from "./reservation-labels";
 import { delayChoices } from "./reservation-time";
-import { granted, isDenied, NO_ACCESS, READ_ONLY, readOrDenied, type Denied } from "../common/access";
+import {
+  granted,
+  isDenied,
+  NO_ACCESS,
+  READ_ONLY,
+  readOrDenied,
+  type Denied,
+} from "../common/access";
 import { Toggle } from "../common/toggle";
 import { TimeEditor } from "./time-editor";
 import { editorLocks, openEditor, type EditEvent, type EditSession } from "./edit-session";
@@ -44,7 +67,12 @@ function createStyles(theme: Theme, compact: boolean, fontScale: number) {
   const { colors } = theme;
   const fontSize = fontSizes(theme, "list");
   // Controls beside a text must move to another line before the text gets narrower than about 20 characters.
-  const readable = { flexGrow: 1, flexShrink: 1, flexBasis: fontSize.base * fontScale * 10, minWidth: 0 };
+  const readable = {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: fontSize.base * fontScale * 10,
+    minWidth: 0,
+  };
   return {
     scroll: { flex: 1, backgroundColor: colors.surface0 },
     content: {
@@ -54,10 +82,20 @@ function createStyles(theme: Theme, compact: boolean, fontScale: number) {
       maxWidth: 600,
       alignSelf: "center" as const,
     },
-    header: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: 8, marginBottom: 24 },
+    header: {
+      flexDirection: "row" as const,
+      flexWrap: "wrap" as const,
+      alignItems: "center" as const,
+      gap: 8,
+      marginBottom: 24,
+    },
     headerText: { ...readable, gap: 4 },
     summary: { color: colors.foreground, fontSize: fontSize.xl, fontWeight: "600" as const },
-    summaryDetail: { color: colors.foregroundMuted, fontSize: fontSize.base, fontVariant: ["tabular-nums" as const] },
+    summaryDetail: {
+      color: colors.foregroundMuted,
+      fontSize: fontSize.base,
+      fontVariant: ["tabular-nums" as const],
+    },
     iconButton: {
       width: 36,
       height: 36,
@@ -68,7 +106,12 @@ function createStyles(theme: Theme, compact: boolean, fontScale: number) {
     pressed: { backgroundColor: colors.surface2 },
     disabled: { opacity: 0.4 },
     section: { marginBottom: 24 },
-    sectionTitle: { color: colors.foregroundMuted, fontSize: fontSize.sm, marginLeft: 4, marginBottom: 12 },
+    sectionTitle: {
+      color: colors.foregroundMuted,
+      fontSize: fontSize.sm,
+      marginLeft: 4,
+      marginBottom: 12,
+    },
     card: {
       backgroundColor: colors.surface1,
       borderRadius: 8,
@@ -77,12 +120,29 @@ function createStyles(theme: Theme, compact: boolean, fontScale: number) {
       overflow: "hidden" as const,
     },
     row: { paddingVertical: 14, paddingHorizontal: 16 },
-    rowLine: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: 6 },
+    rowLine: {
+      flexDirection: "row" as const,
+      flexWrap: "wrap" as const,
+      alignItems: "center" as const,
+      gap: 6,
+    },
     jobBody: readable,
-    rowActions: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: 6, maxWidth: "100%" as const, marginLeft: "auto" as const },
+    rowActions: {
+      flexDirection: "row" as const,
+      flexWrap: "wrap" as const,
+      alignItems: "center" as const,
+      gap: 6,
+      maxWidth: "100%" as const,
+      marginLeft: "auto" as const,
+    },
     rowDivider: { borderTopWidth: 1, borderTopColor: colors.border },
     rowBody: { flex: 1, minWidth: 0 },
-    timeLine: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "baseline" as const, columnGap: 8 },
+    timeLine: {
+      flexDirection: "row" as const,
+      flexWrap: "wrap" as const,
+      alignItems: "baseline" as const,
+      columnGap: 8,
+    },
     time: {
       fontSize: fontSize["3xl"],
       fontWeight: "600" as const,
@@ -94,14 +154,24 @@ function createStyles(theme: Theme, compact: boolean, fontScale: number) {
       textDecorationStyle: "dotted" as const,
       textDecorationColor: colors.foregroundMuted,
     },
-    relative: { color: colors.foregroundMuted, fontSize: fontSize.sm, fontVariant: ["tabular-nums" as const] },
+    relative: {
+      color: colors.foregroundMuted,
+      fontSize: fontSize.sm,
+      fontVariant: ["tabular-nums" as const],
+    },
     status: { flexShrink: 1 },
     title: { fontSize: fontSize.base, marginTop: 2 },
     note: { color: colors.foregroundMuted, fontSize: fontSize.sm, marginTop: 4 },
     noteEditor: { marginTop: 12 },
     titleLine: { flexDirection: "row" as const, alignItems: "center" as const, gap: 4 },
     titleText: { flexShrink: 1 },
-    metaButton: { width: 28, height: 28, borderRadius: 6, alignItems: "center" as const, justifyContent: "center" as const },
+    metaButton: {
+      width: 28,
+      height: 28,
+      borderRadius: 6,
+      alignItems: "center" as const,
+      justifyContent: "center" as const,
+    },
     meta: {
       flexDirection: "row" as const,
       flexWrap: "wrap" as const,
@@ -141,7 +211,12 @@ function createStyles(theme: Theme, compact: boolean, fontScale: number) {
       paddingVertical: 7,
     },
     buttonText: { ...smallText(theme), fontWeight: "500" as const },
-    centered: { alignItems: "center" as const, paddingVertical: 64, paddingHorizontal: 24, gap: 12 },
+    centered: {
+      alignItems: "center" as const,
+      paddingVertical: 64,
+      paddingHorizontal: 24,
+      gap: 12,
+    },
     emptyIcon: {
       width: 56,
       height: 56,
@@ -154,7 +229,12 @@ function createStyles(theme: Theme, compact: boolean, fontScale: number) {
       marginBottom: 4,
     },
     emptyTitle: { color: colors.foreground, fontSize: fontSize.lg, fontWeight: "600" as const },
-    emptyBody: { color: colors.foregroundMuted, fontSize: fontSize.base, textAlign: "center" as const, lineHeight: bodyLineHeight(fontSize.base) },
+    emptyBody: {
+      color: colors.foregroundMuted,
+      fontSize: fontSize.base,
+      textAlign: "center" as const,
+      lineHeight: bodyLineHeight(fontSize.base),
+    },
     retry: {
       marginTop: 4,
       borderWidth: 1,
@@ -164,7 +244,12 @@ function createStyles(theme: Theme, compact: boolean, fontScale: number) {
       paddingVertical: 8,
     },
     retryText: { color: colors.foreground, fontSize: fontSize.base, fontWeight: "500" as const },
-    stale: { flexDirection: "row" as const, alignItems: "center" as const, gap: 8, flexWrap: "wrap" as const },
+    stale: {
+      flexDirection: "row" as const,
+      alignItems: "center" as const,
+      gap: 8,
+      flexWrap: "wrap" as const,
+    },
     staleText: { color: colors.foregroundMuted, fontSize: fontSize.base, flex: 1, minWidth: 180 },
     historyHeader: {
       flexDirection: "row" as const,
@@ -176,17 +261,60 @@ function createStyles(theme: Theme, compact: boolean, fontScale: number) {
       borderRadius: 6,
     },
     historyChevron: { marginTop: 2 },
-    historyHeadingLine: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "baseline" as const, justifyContent: "space-between" as const, columnGap: 8 },
+    historyHeadingLine: {
+      flexDirection: "row" as const,
+      flexWrap: "wrap" as const,
+      alignItems: "baseline" as const,
+      justifyContent: "space-between" as const,
+      columnGap: 8,
+    },
     historyHeading: { ...smallText(theme), fontWeight: "600" as const },
-    historyHint: { color: colors.foregroundMuted, fontSize: fontSize.sm, fontVariant: ["tabular-nums" as const] },
+    historyHint: {
+      color: colors.foregroundMuted,
+      fontSize: fontSize.sm,
+      fontVariant: ["tabular-nums" as const],
+    },
     historySummary: { marginTop: 2 },
-    historyRow: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, columnGap: 12, rowGap: 4, paddingVertical: 10, paddingHorizontal: 16 },
+    historyRow: {
+      flexDirection: "row" as const,
+      flexWrap: "wrap" as const,
+      alignItems: "center" as const,
+      columnGap: 12,
+      rowGap: 4,
+      paddingVertical: 10,
+      paddingHorizontal: 16,
+    },
     historyTime: { minWidth: 64 },
-    historyMain: { ...readable, flexDirection: "row" as const, alignItems: "center" as const, gap: 12 },
-    historyClock: { color: colors.foreground, fontSize: fontSize.base, fontVariant: ["tabular-nums" as const] },
-    historyOutcome: { color: colors.foreground, fontSize: fontSize.base, fontWeight: "500" as const },
-    historyMeta: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: 6, marginTop: 4 },
-    historyError: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: 8, padding: 16 },
+    historyMain: {
+      ...readable,
+      flexDirection: "row" as const,
+      alignItems: "center" as const,
+      gap: 12,
+    },
+    historyClock: {
+      color: colors.foreground,
+      fontSize: fontSize.base,
+      fontVariant: ["tabular-nums" as const],
+    },
+    historyOutcome: {
+      color: colors.foreground,
+      fontSize: fontSize.base,
+      fontWeight: "500" as const,
+    },
+    historyMeta: {
+      flexDirection: "row" as const,
+      flexWrap: "wrap" as const,
+      alignItems: "center" as const,
+      gap: 6,
+      marginTop: 4,
+    },
+    historyError: {
+      flexDirection: "row" as const,
+      flexWrap: "wrap" as const,
+      alignItems: "center" as const,
+      gap: 8,
+      padding: 16,
+    },
     historyErrorText: { flex: 1, minWidth: 120 },
   };
 }
@@ -221,22 +349,40 @@ function JobRow(props: {
   const bump = delayChoices(job, now)[0]!;
   const bumpUnavailable = busy || !!bump.problem;
   const status = reservationStateLine("list", job, relativeLabel(job.dueAt, now));
-  const resetSpoken = job.kind === "overload" ? "overload retry" : job.resetAt ? `limit resets at ${clockLabel(job.resetAt)}` : "reset time unknown, checks again";
+  const resetSpoken =
+    job.kind === "overload"
+      ? "overload retry"
+      : job.resetAt
+        ? `limit resets at ${clockLabel(job.resetAt)}`
+        : "reset time unknown, checks again";
   const noteButton = (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={job.note ? `Edit extra instructions for ${title}` : `Add extra instructions for ${title}`}
+      accessibilityLabel={
+        job.note ? `Edit extra instructions for ${title}` : `Add extra instructions for ${title}`
+      }
       disabled={noteLocked}
       hitSlop={4}
       onPress={() => dispatch(openEditor("note", job))}
-      style={({ pressed }) => [props.compact ? styles.metaButton : styles.iconButton, noteLocked ? styles.disabled : null, pressed ? styles.pressed : null]}
+      style={({ pressed }) => [
+        props.compact ? styles.metaButton : styles.iconButton,
+        noteLocked ? styles.disabled : null,
+        pressed ? styles.pressed : null,
+      ]}
     >
-      <Icon name="NotebookPen" size={props.compact ? 16 : 18} color={job.note ? theme.colors.accent : theme.colors.foregroundMuted} />
+      <Icon
+        name="NotebookPen"
+        size={props.compact ? 16 : 18}
+        color={job.note ? theme.colors.accent : theme.colors.foregroundMuted}
+      />
     </Pressable>
   );
 
   return (
-    <View testID={`resume-reservation-${job.agentId}`} style={[styles.row, props.divided ? styles.rowDivider : null]}>
+    <View
+      testID={`resume-reservation-${job.agentId}`}
+      style={[styles.row, props.divided ? styles.rowDivider : null]}
+    >
       {editing === "time" && session?.time ? (
         <TimeEditor
           job={job}
@@ -261,12 +407,19 @@ function JobRow(props: {
                   hitSlop={8}
                   onPress={() => dispatch(openEditor("time", job))}
                 >
-                  <Text style={[styles.time, { color: tone }, timeLocked ? null : styles.timeEditable]}>{clockLabel(job.dueAt)}</Text>
+                  <Text
+                    style={[styles.time, { color: tone }, timeLocked ? null : styles.timeEditable]}
+                  >
+                    {clockLabel(job.dueAt)}
+                  </Text>
                 </Pressable>
               ) : (
                 <Text style={[styles.time, { color: tone }]}>{clockLabel(job.dueAt)}</Text>
               )}
-              <SpokenText style={[styles.relative, styles.status]} spoken={reservationStateLine("list", job, relativeSpoken(job.dueAt, now))}>
+              <SpokenText
+                style={[styles.relative, styles.status]}
+                spoken={reservationStateLine("list", job, relativeSpoken(job.dueAt, now))}
+              >
                 {status}
               </SpokenText>
             </View>
@@ -310,7 +463,11 @@ function JobRow(props: {
                 disabled={bumpUnavailable}
                 hitSlop={6}
                 onPress={() => props.onReschedule(job, bump.dueAt)}
-                style={({ pressed }) => [styles.pill, bumpUnavailable ? styles.disabled : null, pressed ? styles.pressed : null]}
+                style={({ pressed }) => [
+                  styles.pill,
+                  bumpUnavailable ? styles.disabled : null,
+                  pressed ? styles.pressed : null,
+                ]}
               >
                 <Text style={styles.pillText}>{bump.label}</Text>
               </Pressable>
@@ -323,7 +480,11 @@ function JobRow(props: {
                 disabled={busy}
                 hitSlop={4}
                 onPress={() => onOpen(job.agentId)}
-                style={({ pressed }) => [styles.iconButton, busy ? styles.disabled : null, pressed ? styles.pressed : null]}
+                style={({ pressed }) => [
+                  styles.iconButton,
+                  busy ? styles.disabled : null,
+                  pressed ? styles.pressed : null,
+                ]}
               >
                 <Icon name="SquareArrowOutUpRight" size={18} color={theme.colors.foregroundMuted} />
               </Pressable>
@@ -342,7 +503,14 @@ function JobRow(props: {
       </View>
       {session && editing === "note" ? (
         <View style={styles.noteEditor}>
-          <NoteEditor job={job} session={session} dispatch={dispatch} hostId={props.hostId} theme={theme} locked={busy} />
+          <NoteEditor
+            job={job}
+            session={session}
+            dispatch={dispatch}
+            hostId={props.hostId}
+            theme={theme}
+            locked={busy}
+          />
         </View>
       ) : null}
     </View>
@@ -366,8 +534,14 @@ function HistorySection(props: {
         </View>
         <View style={[styles.card, styles.historyError]}>
           <Icon name="TriangleAlert" size={16} color={theme.colors.statusDanger} />
-          <Text style={[styles.metaText, styles.historyErrorText]}>Couldn’t load recent activity</Text>
-          <Pressable accessibilityRole="button" onPress={() => void query.refetch()} style={styles.button}>
+          <Text style={[styles.metaText, styles.historyErrorText]}>
+            Couldn’t load recent activity
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void query.refetch()}
+            style={styles.button}
+          >
             <Text style={styles.buttonText}>Try again</Text>
           </Pressable>
         </View>
@@ -387,7 +561,11 @@ function HistorySection(props: {
         style={({ pressed }) => [styles.historyHeader, pressed ? styles.pressed : null]}
       >
         <View style={styles.historyChevron}>
-          <Icon name={open ? "ChevronDown" : "ChevronRight"} size={14} color={theme.colors.foregroundMuted} />
+          <Icon
+            name={open ? "ChevronDown" : "ChevronRight"}
+            size={14}
+            color={theme.colors.foregroundMuted}
+          />
         </View>
         <View style={styles.rowBody}>
           <View style={styles.historyHeadingLine}>
@@ -402,7 +580,10 @@ function HistorySection(props: {
           {entries.map((entry, index) => {
             const title = entry.title ?? "Untitled agent";
             return (
-              <View key={entry.id} style={[styles.historyRow, index > 0 ? styles.rowDivider : null]}>
+              <View
+                key={entry.id}
+                style={[styles.historyRow, index > 0 ? styles.rowDivider : null]}
+              >
                 <View style={styles.historyTime}>
                   <Text style={styles.historyClock}>{clockLabel(entry.at)}</Text>
                   <Text style={styles.relative}>{historyDateLabel(entry.at)}</Text>
@@ -429,13 +610,23 @@ function HistorySection(props: {
                   {onOpen && entry.workspaceId ? (
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={entry.archived ? `Open ${title} (archived)` : `Open ${title}`}
+                      accessibilityLabel={
+                        entry.archived ? `Open ${title} (archived)` : `Open ${title}`
+                      }
                       disabled={entry.archived}
                       hitSlop={4}
                       onPress={() => onOpen(entry.agentId)}
-                      style={({ pressed }) => [styles.iconButton, entry.archived ? styles.disabled : null, pressed ? styles.pressed : null]}
+                      style={({ pressed }) => [
+                        styles.iconButton,
+                        entry.archived ? styles.disabled : null,
+                        pressed ? styles.pressed : null,
+                      ]}
                     >
-                      <Icon name="SquareArrowOutUpRight" size={16} color={theme.colors.foregroundMuted} />
+                      <Icon
+                        name="SquareArrowOutUpRight"
+                        size={16}
+                        color={theme.colors.foregroundMuted}
+                      />
                     </Pressable>
                   ) : null}
                 </View>
@@ -450,7 +641,10 @@ function HistorySection(props: {
 
 export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScreenProps) {
   const { fontScale } = useWindowDimensions();
-  const styles = useMemo(() => createStyles(theme, layout.compact, fontScale), [theme, layout.compact, fontScale]);
+  const styles = useMemo(
+    () => createStyles(theme, layout.compact, fontScale),
+    [theme, layout.compact, fontScale],
+  );
   const listScheduled = useRpc(listScheduledRpc);
   const listHistory = useRpc(listHistoryRpc);
   const setEnabled = useRpc(setEnabledRpc);
@@ -510,7 +704,11 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
     content = (
       <View style={styles.centered}>
         <Text style={styles.emptyTitle}>{NO_ACCESS}</Text>
-        <Pressable accessibilityRole="button" onPress={() => void query.refetch()} style={styles.retry}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => void query.refetch()}
+          style={styles.retry}
+        >
           <Text style={styles.retryText}>Try again</Text>
         </Pressable>
       </View>
@@ -520,8 +718,14 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
       <View style={styles.centered}>
         <Icon name="TriangleAlert" size={24} color={theme.colors.statusDanger} />
         <Text style={styles.emptyTitle}>Couldn’t load schedules</Text>
-        <Text style={styles.emptyBody}>{query.error instanceof Error ? query.error.message : String(query.error)}</Text>
-        <Pressable accessibilityRole="button" onPress={() => void query.refetch()} style={styles.retry}>
+        <Text style={styles.emptyBody}>
+          {query.error instanceof Error ? query.error.message : String(query.error)}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => void query.refetch()}
+          style={styles.retry}
+        >
           <Text style={styles.retryText}>Try again</Text>
         </Pressable>
       </View>
@@ -545,17 +749,28 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
               {summary.title}
             </Text>
             {summary.detail ? <Text style={styles.summaryDetail}>{summary.detail}</Text> : null}
-            {changeableJobs.length === 0 ? <Text style={styles.summaryDetail}>{READ_ONLY}</Text> : null}
+            {changeableJobs.length === 0 ? (
+              <Text style={styles.summaryDetail}>{READ_ONLY}</Text>
+            ) : null}
           </View>
           {changeableJobs.length > 0 ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={bulk.label}
               hitSlop={4}
-              onPress={() => toggleAll.mutate({ enabled: bulk.enabled, jobs: changeableJobs.filter((job) => !job.sending) })}
+              onPress={() =>
+                toggleAll.mutate({
+                  enabled: bulk.enabled,
+                  jobs: changeableJobs.filter((job) => !job.sending),
+                })
+              }
               style={({ pressed }) => [styles.button, pressed ? styles.pressed : null]}
             >
-              <Icon name={bulk.enabled ? "Power" : "PowerOff"} size={14} color={theme.colors.foreground} />
+              <Icon
+                name={bulk.enabled ? "Power" : "PowerOff"}
+                size={14}
+                color={theme.colors.foreground}
+              />
               <Text style={styles.buttonText}>{layout.compact ? bulk.shortLabel : bulk.label}</Text>
             </Pressable>
           ) : null}
@@ -615,10 +830,14 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
       {query.isError && granted(query.data) ? (
         <View style={styles.stale}>
           <Icon name="TriangleAlert" size={16} color={theme.colors.statusDanger} />
-          <Text accessibilityRole="alert" style={styles.staleText}>Couldn’t refresh schedules. This list may be out of date.</Text>
+          <Text accessibilityRole="alert" style={styles.staleText}>
+            Couldn’t refresh schedules. This list may be out of date.
+          </Text>
           <Pressable
-            accessibilityRole="button" disabled={query.isFetching}
-            onPress={refresh} style={[styles.retry, query.isFetching ? styles.disabled : null]}
+            accessibilityRole="button"
+            disabled={query.isFetching}
+            onPress={refresh}
+            style={[styles.retry, query.isFetching ? styles.disabled : null]}
           >
             <Text style={styles.retryText}>Try again</Text>
           </Pressable>

@@ -15,10 +15,16 @@ test("server entry registers all lifecycle hooks through addHook and removes the
     handle: () => {},
     addHook: (name: string) => {
       hooks.push(name);
-      return () => { stopped.push(name); };
+      return () => {
+        stopped.push(name);
+      };
     },
-    on: () => { throw new Error("deprecated server.on must not be called"); },
-    before: () => { throw new Error("deprecated server.before must not be called"); },
+    on: () => {
+      throw new Error("deprecated server.on must not be called");
+    },
+    before: () => {
+      throw new Error("deprecated server.before must not be called");
+    },
   } as unknown as PluginServerContext;
 
   const cleanup = contribute(server);

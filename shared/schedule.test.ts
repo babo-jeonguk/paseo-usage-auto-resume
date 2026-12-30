@@ -9,18 +9,33 @@ test("the reschedule window's earliest editable minute is the first whole minute
     earliestMinute: Date.parse("2026-10-06T05:08:00.000Z"),
     latest: now + MAX_AHEAD_MS,
   });
-  assert.equal(rescheduleWindow("2026-10-06T05:05:00.000Z", now).earliestMinute, Date.parse("2026-10-06T05:07:00.000Z"));
+  assert.equal(
+    rescheduleWindow("2026-10-06T05:05:00.000Z", now).earliestMinute,
+    Date.parse("2026-10-06T05:07:00.000Z"),
+  );
   const later = Date.parse("2026-10-06T03:00:30.000Z");
   assert.deepEqual(rescheduleWindow(null, later), {
     earliest: Date.parse("2026-10-06T03:01:30.000Z"),
     earliestMinute: Date.parse("2026-10-06T03:02:00.000Z"),
     latest: Date.parse("2026-10-13T04:00:30.000Z"),
   });
-  assert.equal(rescheduleWindow("2026-10-06T04:00:00.000Z", now).earliest, Date.parse("2026-10-06T05:01:00.000Z"));
+  assert.equal(
+    rescheduleWindow("2026-10-06T04:00:00.000Z", now).earliest,
+    Date.parse("2026-10-06T05:01:00.000Z"),
+  );
 });
 
 test("whole minutes round up only when they carry seconds", () => {
-  assert.equal(wholeMinuteAtOrAfter(Date.parse("2026-10-06T05:07:00.000Z")), Date.parse("2026-10-06T05:07:00.000Z"));
-  assert.equal(wholeMinuteAtOrAfter(Date.parse("2026-10-06T05:07:00.001Z")), Date.parse("2026-10-06T05:08:00.000Z"));
-  assert.equal(wholeMinuteAtOrAfter(Date.parse("2026-10-06T05:07:59.999Z")), Date.parse("2026-10-06T05:08:00.000Z"));
+  assert.equal(
+    wholeMinuteAtOrAfter(Date.parse("2026-10-06T05:07:00.000Z")),
+    Date.parse("2026-10-06T05:07:00.000Z"),
+  );
+  assert.equal(
+    wholeMinuteAtOrAfter(Date.parse("2026-10-06T05:07:00.001Z")),
+    Date.parse("2026-10-06T05:08:00.000Z"),
+  );
+  assert.equal(
+    wholeMinuteAtOrAfter(Date.parse("2026-10-06T05:07:59.999Z")),
+    Date.parse("2026-10-06T05:08:00.000Z"),
+  );
 });

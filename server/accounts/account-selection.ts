@@ -1,8 +1,17 @@
 import { join } from "node:path";
 import { normalizeGatewayUrl, type UsageSource } from "../../shared/settings";
 import {
-  compareSelections, fingerprint, isAddedSelection, isSelectionDigest, isUnavailableSelection,
-  PLAIN_SELECTION, PLACEHOLDER, routeFingerprint, selectedAtOpening, UNREAD_SELECTION, UNSEEN_SELECTION,
+  compareSelections,
+  fingerprint,
+  isAddedSelection,
+  isSelectionDigest,
+  isUnavailableSelection,
+  PLAIN_SELECTION,
+  PLACEHOLDER,
+  routeFingerprint,
+  selectedAtOpening,
+  UNREAD_SELECTION,
+  UNSEEN_SELECTION,
 } from "../session/session-launch";
 import type { SessionRoute } from "../session/session-freshness";
 import type { AccountReading, GatewayContext } from "./account-request";
@@ -20,31 +29,59 @@ function route(raw: string | undefined, own?: string): string | null {
 }
 
 export function selectedAccount(
-  provider: string, cli: UsageSource, launch: ProviderLaunch, env: NodeJS.ProcessEnv,
-  claude?: ClaudeRoute, ownUrl?: string,
+  provider: string,
+  cli: UsageSource,
+  launch: ProviderLaunch,
+  env: NodeJS.ProcessEnv,
+  claude?: ClaudeRoute,
+  ownUrl?: string,
 ): string {
   const account = launch.account;
   if (!account) return PLAIN_SELECTION;
   const command = launch.command ?? [cli];
   if (!isExecutableOnlyCommand(command)) return UNREAD_SELECTION;
   // This is the existing, explicitly supplied automation-token channel, never a Paseo or settings-file secret.
-  const automationName = cli === "codex" ? "CODEX_ACCESS_TOKEN" : claude?.credential === "visible-token" ? "CLAUDE_CODE_OAUTH_TOKEN" : undefined;
+  const automationName =
+    cli === "codex"
+      ? "CODEX_ACCESS_TOKEN"
+      : claude?.credential === "visible-token"
+        ? "CLAUDE_CODE_OAUTH_TOKEN"
+        : undefined;
   const visible = automationName && env[automationName];
-  const automation = visible && automationName
-    ? visible === PLACEHOLDER ? "unavailable" : fingerprint(automationName, visible) : null;
+  const automation =
+    visible && automationName
+      ? visible === PLACEHOLDER
+        ? "unavailable"
+        : fingerprint(automationName, visible)
+      : null;
   const home = cliHome(env);
-  const coordinates = cli === "claude" ? [
-    env.CLAUDE_CONFIG_DIR ?? null, env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? null,
-    env.CLAUDE_CONFIG_DIR || join(home, ".claude"),
-    (env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? env.CLAUDE_CONFIG_DIR) || join(home, ".claude"),
-    route(claude?.url, ownUrl), claude?.credential,
-  ] : [
-    env.CODEX_HOME ?? null, env.CODEX_HOME || join(home, ".codex"),
-    // An explicit Codex URL is always external. The session schema deliberately stores presence only for it.
-    !!env.OPENAI_BASE_URL,
-  ];
-  return identityOf("paseo/selected-account/v1", provider, cli, command[0],
-    account.source, account.configuredDir ?? null, route(account.configuredUrl), automation, ...coordinates);
+  const coordinates =
+    cli === "claude"
+      ? [
+          env.CLAUDE_CONFIG_DIR ?? null,
+          env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? null,
+          env.CLAUDE_CONFIG_DIR || join(home, ".claude"),
+          (env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? env.CLAUDE_CONFIG_DIR) || join(home, ".claude"),
+          route(claude?.url, ownUrl),
+          claude?.credential,
+        ]
+      : [
+          env.CODEX_HOME ?? null,
+          env.CODEX_HOME || join(home, ".codex"),
+          // An explicit Codex URL is always external. The session schema deliberately stores presence only for it.
+          !!env.OPENAI_BASE_URL,
+        ];
+  return identityOf(
+    "paseo/selected-account/v1",
+    provider,
+    cli,
+    command[0],
+    account.source,
+    account.configuredDir ?? null,
+    route(account.configuredUrl),
+    automation,
+    ...coordinates,
+  );
 }
 
 type AccountSource = NonNullable<ProviderLaunch["account"]>["source"];
@@ -56,10 +93,14 @@ const openingSelection = (session: SessionRoute | undefined) =>
 type StopPin = Pick<SubscriptionCheck, "stopSelection">;
 
 export function stopEvidence(
-  added: boolean, session: SessionRoute | undefined, context: GatewayContext | undefined,
-  accountSource?: AccountSource, current = UNREAD_SELECTION,
+  added: boolean,
+  session: SessionRoute | undefined,
+  context: GatewayContext | undefined,
+  accountSource?: AccountSource,
+  current = UNREAD_SELECTION,
 ): StopPin {
-  if (context?.for !== "planning" || (!added && !isAddedSelection(session?.launch?.selection))) return {};
+  if (context?.for !== "planning" || (!added && !isAddedSelection(session?.launch?.selection)))
+    return {};
   const opening = openingSelection(session);
   if (opening !== undefined) return { stopSelection: opening };
   if (session?.uncertain) return { stopSelection: UNREAD_SELECTION };
@@ -69,9 +110,8 @@ export function stopEvidence(
   return accountSource === undefined ? {} : { stopSelection: UNSEEN_SELECTION };
 }
 
-export type Inspection =
-  | { kind: "codex" }
-  | { kind: "claude"; current: ClaudeRoute; billing: ClaudeInspection };
+type Inspection =
+  { kind: "codex" } | { kind: "claude"; current: ClaudeRoute; billing: ClaudeInspection };
 
 type ConfiguredRoute = Inspection | { kind: "api" } | { kind: "unavailable" };
 
@@ -95,7 +135,8 @@ function configuredRoute({ source, launch, request, claude }: Reading): Configur
     // variable must be checked before the reported login.
     // An instance's API key forces API-provider arguments.
     return account?.source === "api_key" || request.options.env.OPENAI_BASE_URL
-      ? { kind: "api" } : { kind: "codex" };
+      ? { kind: "api" }
+      : { kind: "codex" };
   }
   if (!claude) return { kind: "unavailable" };
   const billing = claudeBilling(request, claude, account);
@@ -113,21 +154,40 @@ function planAccount(reading: Reading): CheckPlan {
   const { source, provider, launch, request, session, claude } = reading;
   const context = request.gatewayContext;
   const delivery = context?.for === "delivery" ? context : undefined;
-  const current = selectedAccount(provider, source, launch, request.options.env, claude, request.ownUrl);
+  const current = selectedAccount(
+    provider,
+    source,
+    launch,
+    request.options.env,
+    claude,
+    request.ownUrl,
+  );
   const stop = delivery?.stopSelection;
   const checked = delivery?.selection;
   const accountSource = launch.account?.source;
-  const ordinary = !isAddedSelection(current) && !isAddedSelection(session?.launch?.selection) &&
-    stop === undefined && checked === undefined;
+  const ordinary =
+    !isAddedSelection(current) &&
+    !isAddedSelection(session?.launch?.selection) &&
+    stop === undefined &&
+    checked === undefined;
   const opening = openingSelection(session);
   const pin = stopEvidence(isAddedSelection(current), session, context, accountSource, current);
-  const answer = (check: SubscriptionCheck): CheckPlan => ({ kind: "answer", answer: { ...check, ...pin } });
-  const blocked = !!session?.uncertain || isUnavailableSelection(current) ||
-    isUnavailableSelection(opening) || isUnavailableSelection(stop);
+  const answer = (check: SubscriptionCheck): CheckPlan => ({
+    kind: "answer",
+    answer: { ...check, ...pin },
+  });
+  const blocked =
+    !!session?.uncertain ||
+    isUnavailableSelection(current) ||
+    isUnavailableSelection(opening) ||
+    isUnavailableSelection(stop);
 
   // Compare readable evidence before interpreting a *different* account's route as this stop's billing.
-  if (!ordinary && !blocked && [opening, stop, checked].some(value =>
-    compareSelections(value, current) === "different"))
+  if (
+    !ordinary &&
+    !blocked &&
+    [opening, stop, checked].some((value) => compareSelections(value, current) === "different")
+  )
     return answer({ ...unknownCheck(), selectionChanged: true });
 
   const route = configuredRoute(reading);
@@ -137,32 +197,44 @@ function planAccount(reading: Reading): CheckPlan {
   if (!ordinary) {
     if (blocked) return answer(unknownCheck());
     if (accountSource !== "cli_login") {
-      if (delivery ? !delivery.identity : (!opening || (context?.for === "planning" && !context.observed)))
+      if (
+        delivery
+          ? !delivery.identity
+          : !opening || (context?.for === "planning" && !context.observed)
+      )
         return answer(unknownCheck());
     }
   }
 
   // A missing pin on an old bound row is not authority to use an endpoint-only gateway identity for an added account.
-  const legacy = launch.account && delivery?.identity && stop === undefined
-    ? { identity: delivery.identity,
-        gatewaySlot: route.kind === "claude" && route.current.credential === "stored-token" }
-    : undefined;
+  const legacy =
+    launch.account && delivery?.identity && stop === undefined
+      ? {
+          identity: delivery.identity,
+          gatewaySlot: route.kind === "claude" && route.current.credential === "stored-token",
+        }
+      : undefined;
   const selection = !ordinary && delivery && request.mode === "usage" ? current : undefined;
   return { kind: "inspect", route, pin, legacy, selection };
 }
 
 type Inspect = (request: NativeRequest, route: Inspection) => Promise<SubscriptionCheck>;
 
-export async function checkSelectedAccount(reading: Reading, inspect: Inspect): Promise<AccountReading> {
+export async function checkSelectedAccount(
+  reading: Reading,
+  inspect: Inspect,
+): Promise<AccountReading> {
   const plan = planAccount(reading);
   if (plan.kind === "answer") return plan.answer;
   const { request } = reading;
   try {
     const read = (request: NativeRequest) => inspect(request, plan.route);
     const finish = (check: SubscriptionCheck): AccountReading => ({
-      ...check, ...plan.pin,
+      ...check,
+      ...plan.pin,
       ...(check.auth === "subscription" && check.status === "ready" && plan.selection
-        ? { selection: plan.selection } : {}),
+        ? { selection: plan.selection }
+        : {}),
     });
     if (plan.legacy) {
       const past = await read({ ...request, mode: "identity" });

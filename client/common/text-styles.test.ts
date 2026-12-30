@@ -1,9 +1,31 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bodyText, clockText, fontSizes, headingText, inputText, mutedText, unsizedText, type Theme } from "./text-styles";
+import {
+  bodyText,
+  clockText,
+  fontSizes,
+  headingText,
+  inputText,
+  mutedText,
+  unsizedText,
+  type Theme,
+} from "./text-styles";
 
 const colors = { foreground: "black", foregroundMuted: "grey" } as Theme["colors"];
-const large = { colors, fontSize: { sm: 26, base: 28, content: 35, lg: 32, xl: 36, "2xl": 40, "3xl": 44, "4xl": 52, code: 24 } } as Theme;
+const large = {
+  colors,
+  fontSize: {
+    sm: 26,
+    base: 28,
+    content: 35,
+    lg: 32,
+    xl: 36,
+    "2xl": 40,
+    "3xl": 44,
+    "4xl": 52,
+    code: 24,
+  },
+} as Theme;
 
 test("interface text and prose editors follow their own Paseo sizes", () => {
   assert.equal(bodyText(large).fontSize, 28);

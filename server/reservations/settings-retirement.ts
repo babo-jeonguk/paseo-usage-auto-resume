@@ -11,7 +11,11 @@ export function createSettingsRetirement(deps: {
   readSettings: () => Promise<ProviderSettings | null>;
   overloadRetry: () => Promise<boolean | null>;
   currentPaseo: () => Paseo | null;
-}): { reconcileProviders(): Promise<void>; reconcileOverload(): Promise<void>; afterPlan(written: ResumeJob): Promise<void> } {
+}): {
+  reconcileProviders(): Promise<void>;
+  reconcileOverload(): Promise<void>;
+  afterPlan(written: ResumeJob): Promise<void>;
+} {
   const { rows, readSettings, overloadRetry, currentPaseo } = deps;
 
   function log(message: string): void {
@@ -20,16 +24,32 @@ export function createSettingsRetirement(deps: {
 
   const only = (id?: string) => (id === undefined ? {} : { id });
 
-  function retireProvider(job: ResumeJob, settings: ProviderSettings, id?: string): Promise<boolean> {
-    return rows.retire(job.agentId, { kind: "providerOff", settings, ...only(id) }, providerOff(job.provider));
+  function retireProvider(
+    job: ResumeJob,
+    settings: ProviderSettings,
+    id?: string,
+  ): Promise<boolean> {
+    return rows.retire(
+      job.agentId,
+      { kind: "providerOff", settings, ...only(id) },
+      providerOff(job.provider),
+    );
   }
 
   function retireBackground(job: ResumeJob, settings?: ProviderSettings): Promise<boolean> {
-    return rows.retire(job.agentId, { kind: "backgroundOff", id: job.id, ...(settings && { settings }) }, backgroundOff());
+    return rows.retire(
+      job.agentId,
+      { kind: "backgroundOff", id: job.id, ...(settings && { settings }) },
+      backgroundOff(),
+    );
   }
 
   function retireOverload(job: ResumeJob, id?: string): Promise<boolean> {
-    return rows.retire(job.agentId, { kind: "overloadOff", ...only(id) }, canceled("overload_off", "overload retry turned off"));
+    return rows.retire(
+      job.agentId,
+      { kind: "overloadOff", ...only(id) },
+      canceled("overload_off", "overload retry turned off"),
+    );
   }
 
   /**
@@ -47,7 +67,12 @@ export function createSettingsRetirement(deps: {
     }
     if (settings.resumeBackground || !currentPaseo()) return;
     for (const job of jobs) {
-      if (job.state !== "pending" || !isProviderOn(job.provider, settings) || job.background !== true) continue;
+      if (
+        job.state !== "pending" ||
+        !isProviderOn(job.provider, settings) ||
+        job.background !== true
+      )
+        continue;
       const paseo = currentPaseo();
       if (!paseo) return;
       let read: AgentRead;
@@ -56,7 +81,8 @@ export function createSettingsRetirement(deps: {
       } catch (error) {
         // A closed connection says nothing about the agent, so its reservation must stay. The agents after it could not
         // be read either.
-        if (isConnectionClosed(error)) return log("provider reconciliation stopped: the daemon connection closed");
+        if (isConnectionClosed(error))
+          return log("provider reconciliation stopped: the daemon connection closed");
         throw error;
       }
       if (read.kind === "unreadable" || (read.agent && isSubagent(read.agent))) continue;
@@ -82,8 +108,13 @@ export function createSettingsRetirement(deps: {
    */
   async function afterPlan(written: ResumeJob): Promise<void> {
     const settings = await readSettings();
-    if (settings && !isProviderOn(written.provider, settings) && await retireProvider(written, settings, written.id)) return;
-    if (settings && !settings.resumeBackground && await retireBackground(written)) return;
+    if (
+      settings &&
+      !isProviderOn(written.provider, settings) &&
+      (await retireProvider(written, settings, written.id))
+    )
+      return;
+    if (settings && !settings.resumeBackground && (await retireBackground(written))) return;
     if ((await overloadRetry()) === false) await retireOverload(written, written.id);
   }
 

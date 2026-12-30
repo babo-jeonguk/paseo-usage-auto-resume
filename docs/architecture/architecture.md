@@ -4,17 +4,17 @@ The modules of Usage Auto Resume and which ones connect.
 
 ## Modules
 
-| Module | Responsibility |
-| --- | --- |
-| [Client](client.md) | Displays reservations, recent activity and settings in the Paseo app. |
-| [Server](server.md) | Connects Paseo hooks, settings, RPC handlers and timers to the daemon. |
-| [Resumer](resumer.md) | Coordinates live events, recovery scans and scheduled work. |
-| [Stops](stops.md) | Recognizes qualifying limit and overload stops. |
-| [Reservations](reservations.md) | Owns the persistent queue, delivery claims and recent activity. |
-| [Accounts](accounts.md) | Verifies subscription identity, billing routes and usage. |
-| [Session](session.md) | Tracks the relationship between an agent and the session it opened. |
-| [Paseo](paseo.md) | Adapts host connections and enforces caller access. |
-| [Shared](shared.md) | Defines the contracts and rules used on both sides of the plugin. |
+| Module                          | Responsibility                                                         |
+| ------------------------------- | ---------------------------------------------------------------------- |
+| [Client](client.md)             | Displays reservations, recent activity and settings in the Paseo app.  |
+| [Server](server.md)             | Connects Paseo hooks, settings, RPC handlers and timers to the daemon. |
+| [Resumer](resumer.md)           | Coordinates live events, recovery scans and scheduled work.            |
+| [Stops](stops.md)               | Recognizes qualifying limit and overload stops.                        |
+| [Reservations](reservations.md) | Owns the persistent queue, delivery claims and recent activity.        |
+| [Accounts](accounts.md)         | Verifies subscription identity, billing routes and usage.              |
+| [Session](session.md)           | Tracks the relationship between an agent and the session it opened.    |
+| [Paseo](paseo.md)               | Adapts host connections and enforces caller access.                    |
+| [Shared](shared.md)             | Defines the contracts and rules used on both sides of the plugin.      |
 
 ## Relationships
 

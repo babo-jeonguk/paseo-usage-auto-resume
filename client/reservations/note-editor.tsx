@@ -26,7 +26,9 @@ export function NoteEditor(props: {
   const queryClient = useQueryClient();
   const toast = useToast();
   const { agentId } = job;
-  const save = useMutation(noteEdit({ hostId: props.hostId, queryClient, toast, dispatch, agentId, setNote }));
+  const save = useMutation(
+    noteEdit({ hostId: props.hostId, queryClient, toast, dispatch, agentId, setNote }),
+  );
   const submit = (note: string) => {
     dispatch({ type: "save" });
     save.mutate({ note, reservation: session.reservation, opened: session.opened });
@@ -41,8 +43,11 @@ export function NoteEditor(props: {
   const left = charactersLeft(text.length, NOTE_MAX_CHARS);
   const button = (label: string, onPress: () => void, unavailable: boolean) => (
     <Pressable
-      accessibilityRole="button" accessibilityLabel={label}
-      disabled={unavailable} onPress={onPress} style={({ pressed }) => outlined(colors, pressed, unavailable)}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={unavailable}
+      onPress={onPress}
+      style={({ pressed }) => outlined(colors, pressed, unavailable)}
     >
       <Text style={bodyText(theme)}>{label}</Text>
     </Pressable>
@@ -65,22 +70,35 @@ export function NoteEditor(props: {
           if (event.nativeEvent.key === "Escape") dispatch({ type: "escape" });
         }}
         style={{
-          ...inputText(theme, "content"), minHeight: 112, maxHeight: 220,
-          borderWidth: 1, borderColor: colors.border, borderRadius: 6, paddingVertical: 8, paddingHorizontal: 10,
+          ...inputText(theme, "content"),
+          minHeight: 112,
+          maxHeight: 220,
+          borderWidth: 1,
+          borderColor: colors.border,
+          borderRadius: 6,
+          paddingVertical: 8,
+          paddingHorizontal: 10,
         }}
       />
       {problem ? (
-        <Text accessibilityRole="alert" style={dangerText(theme)}>{problem}</Text>
+        <Text accessibilityRole="alert" style={dangerText(theme)}>
+          {problem}
+        </Text>
       ) : left ? (
-        <Text accessibilityLiveRegion="polite" style={mutedText(theme)}>{left}</Text>
+        <Text accessibilityLiveRegion="polite" style={mutedText(theme)}>
+          {left}
+        </Text>
       ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {job.note ? button("Remove", () => submit(""), blocked) : null}
         <View style={{ flex: 1 }} />
         {button("Cancel", () => dispatch({ type: "cancel" }), busy)}
         <Pressable
-          accessibilityRole="button" accessibilityLabel="Save extra instructions" aria-busy={busy}
-          disabled={blocked || unchanged} onPress={() => submit(text)}
+          accessibilityRole="button"
+          accessibilityLabel="Save extra instructions"
+          aria-busy={busy}
+          disabled={blocked || unchanged}
+          onPress={() => submit(text)}
           style={({ pressed }) => filled(colors, pressed, blocked || unchanged)}
         >
           {busy ? <ActivityIndicator size="small" color={colors.accentForeground} /> : null}

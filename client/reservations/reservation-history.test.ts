@@ -31,8 +31,13 @@ test("every recorded result reads as one line", () => {
     ["canceled", "unsupported_cli", "Canceled · unsupported CLI"],
     ["canceled", undefined, "Canceled"],
   ];
-  for (const [outcome, reason, label] of cases) assert.equal(historyLabel({ outcome, reason }), label, `${outcome}/${reason}`);
-  const canceledReasons = new Set(cases.filter(([outcome, reason]) => outcome === "canceled" && reason).map(([, reason]) => reason));
+  for (const [outcome, reason, label] of cases)
+    assert.equal(historyLabel({ outcome, reason }), label, `${outcome}/${reason}`);
+  const canceledReasons = new Set(
+    cases
+      .filter(([outcome, reason]) => outcome === "canceled" && reason)
+      .map(([, reason]) => reason),
+  );
   const gaveUpReasons = new Set(["attempts", "retries", "overload_retries"]);
   for (const reason of HistoryReasonSchema.options) {
     assert.ok(canceledReasons.has(reason) || gaveUpReasons.has(reason), `${reason} has a label`);
@@ -41,18 +46,41 @@ test("every recorded result reads as one line", () => {
 
 test("a result Resume now started says so", () => {
   assert.equal(historyLabel({ outcome: "continued", trigger: "manual" }), "Continued · Resume now");
-  assert.equal(historyLabel({ outcome: "canceled", reason: "new_message", trigger: "manual" }), "Canceled · a newer message · Resume now");
-  assert.equal(historyLabel({ outcome: "canceled", reason: "subagent", trigger: "manual" }), "Canceled · subagent managed by parent · Resume now");
-  assert.equal(historyLabel({ outcome: "send_failed", trigger: "manual" }), "Couldn’t send the continue · Resume now");
+  assert.equal(
+    historyLabel({ outcome: "canceled", reason: "new_message", trigger: "manual" }),
+    "Canceled · a newer message · Resume now",
+  );
+  assert.equal(
+    historyLabel({ outcome: "canceled", reason: "subagent", trigger: "manual" }),
+    "Canceled · subagent managed by parent · Resume now",
+  );
+  assert.equal(
+    historyLabel({ outcome: "send_failed", trigger: "manual" }),
+    "Couldn’t send the continue · Resume now",
+  );
 });
 
 test("a continue Resume now sent after an overload says both", () => {
-  assert.equal(historyLabel({ kind: "overload", outcome: "continued", trigger: "manual" }), "Continued · after overload · Resume now");
+  assert.equal(
+    historyLabel({ kind: "overload", outcome: "continued", trigger: "manual" }),
+    "Continued · after overload · Resume now",
+  );
 });
 
 test("the collapsed header counts results by kind", () => {
-  const outcomes: HistoryOutcome[] = ["continued", "canceled", "continued", "send_failed", "interrupted", "gave_up", "skipped"];
-  assert.equal(historySummary(outcomes.map((outcome) => ({ outcome }))), "2 continued · 1 canceled · 1 skipped · 1 gave up · 1 failed · 1 dropped");
+  const outcomes: HistoryOutcome[] = [
+    "continued",
+    "canceled",
+    "continued",
+    "send_failed",
+    "interrupted",
+    "gave_up",
+    "skipped",
+  ];
+  assert.equal(
+    historySummary(outcomes.map((outcome) => ({ outcome }))),
+    "2 continued · 1 canceled · 1 skipped · 1 gave up · 1 failed · 1 dropped",
+  );
   assert.equal(historySummary([{ outcome: "canceled" }]), "1 canceled");
 });
 
