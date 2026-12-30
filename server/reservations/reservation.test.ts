@@ -1,9 +1,9 @@
-import { replanOverload } from "./reservation";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isSameJob, pinned, planFor, postponed, replan, sent, verified, type Plan, type Stop } from "./reservation";
+import { evidenceAtStop, isSameJob, pinned, planFor, postponed, replan, replanOverload, sent, verified, type Plan, type Stop } from "./reservation";
 import type { SubscriptionCheck } from "../accounts/quota";
 import type { ResumeJob } from "./reservation-row";
+import { routeFingerprint } from "../session/session-launch";
 
 const BASELINE = "2026-10-06T02:00:00.000Z";
 const LATER = "2026-10-06T03:00:00.000Z";
@@ -14,7 +14,11 @@ const job = (fields: Partial<ResumeJob> = {}): ResumeJob => ({
 });
 const AT = new Date("2026-10-06T03:00:00.000Z");
 const RESET = new Date("2026-10-06T05:00:00.000Z");
-const stop = (plan: Plan, fields: Partial<Stop> = {}): Stop => ({ id: "r2", agentId: "a1", provider: "codex", plan, at: AT, baseline: BASELINE, stoppedAt: AT.toISOString(), ...fields });
+const check = (fields: Partial<SubscriptionCheck> = {}): SubscriptionCheck => ({ auth: "subscription", status: "ready", ...fields });
+const proves = (answer: Partial<SubscriptionCheck> = {}, { observed = true, launch, model }: { observed?: boolean; launch?: ResumeJob["launch"]; model?: string } = {}) =>
+  ({ evidence: evidenceAtStop(check(answer), { observed }, launch, model) });
+const viaGateway = (identity: string) => ({ identity, gateway: identity });
+const stop = (plan: Plan, fields: Partial<Stop> = {}): Stop => ({ id: "r2", agentId: "a1", provider: "codex", plan, at: AT, baseline: BASELINE, stoppedAt: AT.toISOString(), ...proves(), ...fields });
 const reset = stop({ kind: "reset", resetAt: RESET });
 const retry = stop({ kind: "retry" });
 const written = (result: ReturnType<typeof replan>) => {
@@ -22,7 +26,7 @@ const written = (result: ReturnType<typeof replan>) => {
   return result.write;
 };
 const ended = (result: ReturnType<typeof replan>) => result?.end?.reason ?? null;
-const check = (fields: Partial<SubscriptionCheck> = {}): SubscriptionCheck => ({ auth: "subscription", status: "ready", ...fields });
+const stored = (value: object) => JSON.parse(JSON.stringify(value)) as unknown;
 const full = (id: string, resetAt: string | null) => ({ id, usedPct: 100, resetAt });
 
 test("without a stated reset, a check plans a retry, the renewal, or another check", () => {
@@ -46,7 +50,7 @@ test("a reservation planned again keeps when its stop was seen; a new one, or on
 
 test("a pending reservation planned again keeps the user's settings, its account and model, and counts nothing", () => {
   const pending = job({ attempts: 23, retries: 2, identity: "account-a", model: "gpt-a", enabled: false, note: "x", resetAt: "2026-10-06T04:00:00.000Z" });
-  const next = written(replan(pending, { ...retry, identity: "account-a", model: "gpt-b" }));
+  const next = written(replan(pending, { ...retry, ...proves({ identity: "account-a" }, { model: "gpt-b" }) }));
   assert.deepEqual([next.attempts, next.retries, next.identity, next.model, next.enabled, next.note], [23, 2, "account-a", "gpt-a", false, "x"]);
   assert.equal(next.dueAt, "2026-10-06T03:30:00.000Z", "the retry step it was on: 30 minutes");
 });
@@ -68,20 +72,64 @@ test("a pending reservation enters the retry sequence at its first step and leav
 
 test("a pending reservation is checked against its account even when the plan is the same", () => {
   const bound = job({ identity: "account-a", resetAt: RESET.toISOString(), dueAt: "2026-10-06T05:02:00.000Z" });
-  assert.equal(replan(bound, { ...reset, identity: "account-a" }), null, "nothing to change");
+  assert.equal(replan(bound, { ...reset, ...proves({ identity: "account-a" }) }), null, "nothing to change");
   assert.equal(replan(bound, reset), null, "an account that cannot be read keeps the bound one");
-  assert.equal(ended(replan(bound, { ...reset, identity: "account-b" })), "account_changed");
+  assert.equal(ended(replan(bound, { ...reset, ...proves({ identity: "account-b" }) })), "account_changed");
   const unbound = job({ resetAt: RESET.toISOString(), dueAt: "2026-10-06T05:02:00.000Z" });
-  assert.equal(written(replan(unbound, { ...reset, identity: "account-a" })).identity, "account-a", "an unbound one is bound");
+  assert.equal(written(replan(unbound, { ...reset, ...proves({ identity: "account-a" }) })).identity, "account-a", "an unbound one is bound");
 });
 
 test("a pending reservation whose stop had no verified route never takes a gateway's, but still takes a login's", () => {
   for (const plan of [reset, retry]) {
-    assert.equal(written(replan(job({ dueAt: LATER }), { ...plan, identity: "gateway-b", gateway: true })).identity, undefined);
-    assert.equal(written(replan(job({ dueAt: LATER }), { ...plan, identity: "account-a" })).identity, "account-a");
+    assert.equal(written(replan(job({ dueAt: LATER }), { ...plan, ...proves(viaGateway("gateway-b")) })).identity, undefined);
+    assert.equal(written(replan(job({ dueAt: LATER }), { ...plan, ...proves({ identity: "account-a" }) })).identity, "account-a");
   }
-  assert.equal(written(replan(null, { ...reset, identity: "gateway-b", gateway: true })).identity, "gateway-b", "a new reservation has its own stop's");
-  assert.equal(ended(replan(job({ identity: "gateway-a" }), { ...reset, identity: "gateway-b", gateway: true })), "account_changed");
+  assert.equal(written(replan(null, { ...reset, ...proves(viaGateway("gateway-b")) })).identity, "gateway-b", "a new reservation has its own stop's");
+  assert.equal(ended(replan(job({ identity: "gateway-a" }), { ...reset, ...proves(viaGateway("gateway-b")) })), "account_changed");
+});
+
+const URL = routeFingerprint("https://gateway.example/v1"), OLD_URL = routeFingerprint("https://old.example/v1");
+const PIN = "a".repeat(64), OTHER_PIN = "b".repeat(64);
+const LAUNCH = { env: { HOME: "/home/a" }, authEnv: {}, route: URL };
+
+test("a new limit and a new overload save what their own stop proves, and nothing else about it", () => {
+  const cases: Array<[string, Pick<Stop, "evidence">, object]> = [
+    ["a login", proves({ identity: "account-a", stopSelection: PIN }, { launch: LAUNCH, model: "m" }),
+      { identity: "account-a", stopSelection: PIN, model: "m", launch: LAUNCH }],
+    ["a gateway seen in its own session", proves(viaGateway("route-a"), { launch: LAUNCH, model: "m" }),
+      { identity: "route-a", gatewayUrl: URL, model: "m", launch: LAUNCH }],
+    ["a gateway read only later", proves(viaGateway("route-a"), { observed: false, launch: LAUNCH, model: "m" }), { model: "m", launch: LAUNCH }],
+    ["a gateway that is not verified", proves({ gateway: null }, { launch: LAUNCH, model: "m" }), { model: "m", launch: LAUNCH }],
+    ["an unreadable selection", proves({ auth: "unknown", status: "unknown", stopSelection: "unread-instance" }), { stopSelection: "unread-instance" }],
+  ];
+  const common = { id: "r2", agentId: "a1", provider: "codex", baseline: BASELINE, stoppedAt: AT.toISOString(), attempts: 0, state: "pending", enabled: true };
+  for (const [label, evidence, saved] of cases) {
+    assert.deepEqual(stored(written(replan(null, { ...reset, ...evidence }))),
+      { ...common, ...saved, retries: 0, resetAt: RESET.toISOString(), dueAt: "2026-10-06T05:02:00.000Z" }, label);
+    assert.deepEqual(stored(written(replanOverload(null, { ...reset, ...evidence }, () => 0.5))),
+      { ...common, ...saved, retries: 0, resetAt: null, dueAt: "2026-10-06T03:03:00.000Z", kind: "overload", overloadStep: 1 }, label);
+  }
+});
+
+test("a stop planned again adds to a pending reservation only what holds for its first stop", () => {
+  const cases: Array<[string, Partial<ResumeJob>, Partial<SubscriptionCheck>, Partial<ResumeJob> | "account_changed"]> = [
+    ["the URL its gateway was saved without", { identity: "route-a" }, viaGateway("route-a"), { identity: "route-a", gatewayUrl: URL }],
+    ["a URL already saved", { identity: "route-a", gatewayUrl: OLD_URL }, viaGateway("route-a"), { identity: "route-a", gatewayUrl: OLD_URL }],
+    ["no selection for an identity saved without one", { identity: "account-a" }, { identity: "account-a", stopSelection: PIN }, { identity: "account-a" }],
+    ["a login and its selection where nothing was known", {}, { identity: "account-a", stopSelection: PIN }, { identity: "account-a", stopSelection: PIN }],
+    ["no slot verified only now", {}, { identity: "slot", noticeSlot: true }, {}],
+    ["no login where the selection was unreadable", { stopSelection: "unread-instance" }, { identity: "account-a", stopSelection: PIN }, { stopSelection: "unread-instance" }],
+    ["another selection", { stopSelection: PIN }, { stopSelection: OTHER_PIN }, "account_changed"],
+  ];
+  for (const [label, kept, answer, expected] of cases) {
+    const result = replan(job({ ...kept, dueAt: LATER }), { ...reset, ...proves(answer, { launch: LAUNCH }) });
+    if (expected === "account_changed") {
+      assert.deepEqual([ended(result), result && "write" in result], ["account_changed", false], label);
+      continue;
+    }
+    const { identity, stopSelection, gatewayUrl, launch } = written(result);
+    assert.deepEqual(stored({ identity, stopSelection, gatewayUrl, launch }), { ...expected, launch: LAUNCH }, label);
+  }
 });
 
 test("a pending reservation older than the stop's message, written after the event read it, is replaced", () => {
@@ -97,7 +145,7 @@ test("a pending reservation older than the stop's message, written after the eve
 test("after a sent continue, or one being sent, a stop counts once, takes the new account, and gives up at the limits", () => {
   for (const state of ["sent", "sending"] as const) {
     const previous = job({ state, attempts: 2, retries: 1, identity: "account-a", note: "sent already", enabled: false });
-    const next = written(replan(previous, { ...retry, identity: "account-b" }));
+    const next = written(replan(previous, { ...retry, ...proves({ identity: "account-b" }) }));
     assert.deepEqual([next.attempts, next.retries, next.dueAt, next.identity, next.note, next.enabled], [3, 2, "2026-10-06T03:30:00.000Z", "account-b", undefined, true], state);
   }
   assert.deepEqual([written(replan(null, retry)).attempts, written(replan(null, retry)).retries], [0, 1]);

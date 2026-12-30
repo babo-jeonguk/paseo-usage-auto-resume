@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import { AccountDenied, type Account } from "../paseo/access";
 import { canceled, NEW_MESSAGE } from "./decisions";
 import { createHistoryStore, type HistoryRecord } from "./history";
-import type { Plan, Stop } from "./reservation";
+import { evidenceAtStop, type Plan, type Stop } from "./reservation";
 import type { ResumeJob } from "./reservation-row";
 import { createJobStore } from "./store";
 import { createStoredReservations } from "./stored-reservations";
@@ -22,7 +22,7 @@ const job = (fields: Partial<ResumeJob> = {}): ResumeJob => ({
 });
 const stop = (fields: Partial<Stop> = {}): Stop => ({
   id: "S", agentId: "a1", provider: "codex", plan: { kind: "reset", resetAt: new Date(DUE) } as Plan, at: NOW, baseline: T1,
-  stoppedAt: NOW.toISOString(), ...fields,
+  stoppedAt: NOW.toISOString(), evidence: evidenceAtStop({ auth: "unknown", status: "unknown" }, { observed: false }, undefined, undefined), ...fields,
 });
 const fullPin = ({ id, dueAt }: ResumeJob) => ({ id, dueAt });
 

@@ -1,8 +1,8 @@
 import type { Waiting } from "../../shared/rpc";
 import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS } from "../../shared/schedule";
 import { ACCOUNT_CHANGED, canceled, CLI_CHANGED, isLater, laterTime, NEW_MESSAGE, type Cancellation, type Outcome } from "./decisions";
-import { usageHold, type SubscriptionCheck } from "../accounts/quota";
-import { compareSelections, isUnavailableSelection, sameRoute, withRoute, type LaunchContext } from "../session/session-launch";
+import { onGateway, usageHold, type SubscriptionCheck } from "../accounts/quota";
+import { compareSelections, isUnavailableSelection, routeUrl, sameRoute, withRoute, type LaunchContext } from "../session/session-launch";
 import type { ResumeJob, StoredRow } from "./reservation-row";
 import { isProviderOn, type ProviderSettings } from "../../shared/settings";
 
@@ -51,6 +51,51 @@ export function planFor(check: SubscriptionCheck, at: Date): Plan {
   }
 }
 
+type SavedEvidence = Pick<ResumeJob, "identity" | "stopSelection" | "gatewayUrl" | "model" | "launch">;
+interface StopEvidence {
+  readonly fresh: Readonly<SavedEvidence>;
+  /** `null` when this stop ran on another account than the one the pending reservation is bound to. */
+  forPending(kept: Readonly<SavedEvidence>): SavedEvidence | null;
+}
+
+export function evidenceAtStop(
+  check: SubscriptionCheck, origin: { readonly observed: boolean },
+  launch: ResumeJob["launch"], model: ResumeJob["model"],
+): StopEvidence {
+  const gateway = onGateway(check);
+  const identity = !gateway || origin.observed ? check.identity : undefined;
+  // A gateway only gets a `check.identity` while it does not contradict the route the session opened on, so the URL has
+  // to come from that route.
+  const gatewayUrl = gateway && identity ? routeUrl(launch?.route) : undefined;
+  const selection = check.stopSelection;
+  // A gateway or a slot verified at this stop may not be the one an earlier stop ran on.
+  const ownLogin = !gateway && !check.noticeSlot ? identity : undefined;
+
+  const fields = (
+    id: string | undefined, pin: string | undefined, url: string | undefined, savedModel: ResumeJob["model"],
+  ): SavedEvidence => ({
+    identity: id,
+    ...(pin ? { stopSelection: pin } : {}),
+    ...(url ? { gatewayUrl: url } : {}),
+    model: savedModel,
+    launch,
+  });
+  return {
+    fresh: fields(identity, selection, gatewayUrl, model),
+    forPending(kept) {
+      if (compareSelections(kept.stopSelection, selection) === "different" ||
+          (kept.identity && identity && kept.identity !== identity)) return null;
+      // A later opening cannot supply a selection for an identity that predates it.
+      const pin = kept.stopSelection ?? (kept.identity === undefined ? selection : undefined);
+      const id = kept.identity ?? (isUnavailableSelection(pin) ? undefined : ownLogin);
+      // The URL may be taken only together with the identity: removing the trust in a gateway the reservation does not
+      // use would otherwise cancel it.
+      const url = kept.gatewayUrl ?? (id === identity ? gatewayUrl : undefined);
+      return fields(id, pin, url, kept.model ?? model);
+    },
+  };
+}
+
 export interface Stop {
   id: string;
   agentId: string;
@@ -60,13 +105,7 @@ export interface Stop {
   baseline: string | null;
   stoppedAt: string;
   cli?: ResumeJob["cli"];
-  identity?: string;
-  gateway?: boolean;
-  noticeSlot?: true;
-  stopSelection?: string;
-  gatewayUrl?: string;
-  model?: string;
-  launch?: ResumeJob["launch"];
+  evidence: StopEvidence;
   background?: boolean;
 }
 
@@ -77,19 +116,15 @@ export type Replan =
   | { write: ResumeJob; end?: Cancellation }
   | { end: Outcome };
 
-/**
- * While a reservation is pending no continue was sent, so planning it again must not raise `attempts`. If its own stop
- * verified no identity, it must not take a gateway's from a later stop, which may have run on another route.
- */
+/** Replanning a pending reservation must not count an attempt: nothing was sent. */
 export function replan(current: ResumeJob | null, stop: Stop): Replan {
   const { plan, at } = stop;
   const retry = plan.kind === "retry";
   const { kept, previous, end } = priorOf(current, stop);
+  const evidence = kept ? stop.evidence.forPending(kept) : stop.evidence.fresh;
+  if (!evidence) return { end: ACCOUNT_CHANGED };
   let attempts: number, retries: number;
   if (kept) {
-    if (compareSelections(kept.stopSelection, stop.stopSelection) === "different")
-      return { end: ACCOUNT_CHANGED };
-    if (kept.identity && stop.identity && kept.identity !== stop.identity) return { end: ACCOUNT_CHANGED };
     attempts = kept.attempts;
     retries = retry ? Math.max(kept.retries, 1) : 0;
   } else {
@@ -102,14 +137,6 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
   }
   const planned = retry ? new Date(at.getTime() + RETRY_DELAYS_MS[retries - 1]!).toISOString()
     : dueFor(plan.kind === "reset" ? plan.resetAt : null, at);
-  // A later selection cannot attest to an identity this reservation already had without one.
-  const stopSelection = kept?.stopSelection ?? (kept?.identity === undefined ? stop.stopSelection : undefined);
-  const identity = kept ? kept.identity ??
-    (stop.gateway || stop.noticeSlot || isUnavailableSelection(stopSelection)
-      ? undefined : stop.identity) : stop.identity;
-  // `gatewayUrl` may be taken from the stop only together with the stop's identity: removing the trust in a gateway the
-  // reservation does not use would otherwise cancel it.
-  const gatewayUrl = kept?.gatewayUrl ?? (identity === stop.identity ? stop.gatewayUrl : undefined);
   const keepTime = !!kept?.userChosenTime && Date.parse(kept.dueAt) > Date.parse(planned);
   const job: ResumeJob = {
     id: kept?.id ?? stop.id,
@@ -127,11 +154,7 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     enabled: kept?.enabled ?? true,
     waiting: plan.kind === "check" ? plan.waiting : undefined,
     ...(stop.cli ? { cli: stop.cli } : {}),
-    identity,
-    ...(stopSelection ? { stopSelection } : {}),
-    ...(gatewayUrl ? { gatewayUrl } : {}),
-    model: kept ? kept.model ?? stop.model : stop.model,
-    launch: stop.launch,
+    ...evidence,
     note: kept?.note,
     background: stop.background || undefined,
     userChosenTime: keepTime || undefined,
@@ -357,9 +380,9 @@ export function replanOverload(current: ResumeJob | null, stop: Omit<Stop, "plan
     id: stop.id, agentId: stop.agentId, provider: stop.provider,
     kind: "overload", overloadStep, attempts, retries: previous?.retries ?? 0,
     dueAt: overloadDue(stop.at, overloadStep, random), resetAt: null,
-    baseline: stop.baseline, stoppedAt: stop.stoppedAt, identity: stop.identity, model: stop.model, launch: stop.launch,
-    ...(stop.stopSelection ? { stopSelection: stop.stopSelection } : {}),
-    ...(stop.cli ? { cli: stop.cli } : {}), ...(stop.gatewayUrl ? { gatewayUrl: stop.gatewayUrl } : {}),
+    baseline: stop.baseline, stoppedAt: stop.stoppedAt,
+    ...stop.evidence.fresh,
+    ...(stop.cli ? { cli: stop.cli } : {}),
     state: "pending", enabled: true, background: stop.background || undefined,
   };
   return end ? { write, end } : { write };
