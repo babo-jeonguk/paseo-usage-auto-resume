@@ -46,7 +46,7 @@ Start with `USAGE_SOURCES` in [shared settings](../shared/settings.ts). Follow t
 
 ## Choosing a check
 
-Follow the [verification rules](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/AGENTS.md). Place tests beside the behavior they exercise and whole-flow tests in `server/`. The normal suite isolates provider homes from personal credentials. CI repeats the checks across pinned Paseo and provider versions. To reproduce one of its lanes or move a version, see [testing across versions](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/docs/testing.md).
+Follow the [verification rules](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/AGENTS.md). Place tests beside the behavior they exercise and whole-flow tests in `server/`. A suite that runs scenarios in a process of their own and needs `tests/support/` belongs in `tests/`. The normal suite isolates provider homes from personal credentials. CI repeats the checks across pinned Paseo and provider versions. To reproduce one of its lanes or move a version, see [testing across versions](https://github.com/babo-jeonguk/paseo-usage-auto-resume/blob/main/docs/testing.md).
 
 | Change | Additional evidence |
 | --- | --- |
