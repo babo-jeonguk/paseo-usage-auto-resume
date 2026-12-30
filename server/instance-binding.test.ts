@@ -972,8 +972,8 @@ test("a failed last native read delays a pinless added login without saving the 
   }
 });
 
-for (const source of ["oauth_token", "api_key"] as const) {
-  test(`a workspace writer resumes a verified Claude ${source} without snapshot access`, async t => {
+for (const [source, closed] of [["oauth_token", false], ["api_key", false], ["oauth_token", true]] as const) {
+  test(`a workspace writer resumes a verified Claude ${source} without snapshot access${closed ? " after its session reopens" : ""}`, async t => {
     const f = await fixture(t, "claude", source);
     if (source === "api_key") f.state.url = gateway;
     await f.open();
@@ -985,11 +985,17 @@ for (const source of ["oauth_token", "api_key"] as const) {
     });
     const asked: string[] = [], delivered: unknown[] = [];
     const raw = rawPaseo({
-      agent: id => id === f.agent.id ? { agent: f.agent, project: null } : null,
+      agent: id => id === f.agent.id ? { agent: { ...f.agent }, project: null } : null,
       access: () => ({ currentAccount: { permissions } }),
       config: () => { throw refused; },
       providers: () => { throw refused; },
-      tail: () => ({ entries: [], error: null }),
+      tail: async () => {
+        if (f.agent.status === "closed") {
+          f.agent.status = "idle";
+          await f.open();
+        }
+        return { entries: [], error: null };
+      },
       send: id => { delivered.push(id); },
     }, request => { asked.push(request); });
     const caller = callerPaseo(createPaseoBinder(), { paseo: raw, account: { permissions } }, f.paseo);
@@ -997,9 +1003,10 @@ for (const source of ["oauth_token", "api_key"] as const) {
     assert.deepEqual(await f.manual(caller), { result: "unverified", waiting: "auth" });
     assert.deepEqual(delivered, []);
     f.state.exists = true;
+    if (closed) f.agent.status = "closed";
     const from = f.checked.length;
     assert.deepEqual(await f.manual(caller), { result: "sent" });
-    assert.deepEqual(f.checked.slice(from).map(r => r.mode), ["usage", "identity"]);
+    assert.deepEqual(f.checked.slice(from).map(r => r.mode), closed ? ["usage", "usage", "identity"] : ["usage", "identity"]);
     assert.deepEqual(delivered, [f.agent.id]);
     assert.deepEqual(f.sent, []);
     assert.deepEqual(f.probed, []);
