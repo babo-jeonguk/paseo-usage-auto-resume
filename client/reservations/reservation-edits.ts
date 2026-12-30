@@ -92,9 +92,11 @@ function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: 
       if (!change || entry.dueAt !== change.after.dueAt || entry.enabled !== change.after.enabled)
         return entry;
       restored = true;
+      const { waitingForYou } = change.before;
+      const switches = { enabled: change.before.enabled, ...(waitingForYou && { waitingForYou }) };
       return undo.kind === "move"
-        ? { ...entry, dueAt: change.before.dueAt, enabled: change.before.enabled }
-        : { ...entry, enabled: change.before.enabled };
+        ? { ...entry, dueAt: change.before.dueAt, ...switches }
+        : { ...entry, ...switches };
     });
     if (!restored) return jobs;
     return undo.kind === "move" ? byDueAt(next) : next;
@@ -116,10 +118,12 @@ function applyEdit(
   updateJobs(queryClient, queryKey, (jobs) => {
     const next = jobs.map((entry) => {
       if (shownAt.get(entry.id) !== entry.dueAt) return entry;
+      // The user's own choice, on or off, ends the waiting.
+      const { waitingForYou: _waitingForYou, ...rest } = entry;
       const after: ScheduledJob =
         edit.kind === "move"
-          ? { ...entry, dueAt: edit.dueAt, enabled: true }
-          : { ...entry, enabled: edit.enabled };
+          ? { ...rest, dueAt: edit.dueAt, enabled: true }
+          : { ...rest, enabled: edit.enabled };
       if (after.dueAt === entry.dueAt && after.enabled === entry.enabled) return entry;
       touched?.push({ before: entry, after });
       return after;

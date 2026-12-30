@@ -271,6 +271,22 @@ test("a failed list change leaves a row that moved or was replaced since alone",
   }
 });
 
+test("turning a waiting row on ends its waiting at once, and a failure brings it back", async (t) => {
+  const a = job("a", 1, { enabled: false, waitingForYou: true });
+  const f = fixture(t, [a]);
+  const answer = deferred<never>();
+  const done = f.run(list(f, { setEnabled: () => answer.promise }).toggle, {
+    job: a,
+    enabled: true,
+  });
+  await settle();
+  const { waitingForYou: _waitingForYou, ...rest } = a;
+  assert.deepEqual(f.jobs(), [{ ...rest, enabled: true }]);
+  answer.reject(new Error("offline"));
+  await assert.rejects(done);
+  assert.deepEqual(f.jobs(), [a]);
+});
+
 test("a list that has not loaded stays unloaded through a change that fails", async (t) => {
   const f = fixture(t);
   await assert.rejects(

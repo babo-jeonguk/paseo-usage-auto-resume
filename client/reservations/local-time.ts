@@ -43,7 +43,8 @@ export function dayOffset(iso: string, now: number): number {
 
 export function dayLabel(iso: string, now: number): string {
   const days = dayOffset(iso, now);
-  if (days <= 0) return "Today";
+  if (days === -1) return "Yesterday";
+  if (days === 0) return "Today";
   if (days === 1) return "Tomorrow";
   return new Date(iso).toLocaleDateString("en-US", {
     weekday: "short",

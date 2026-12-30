@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { listScheduledRpc, rescheduleRpc, resumeNowRpc, setEnabledRpc } from "../../shared/rpc";
+import { resumeNowOnly } from "../../shared/schedule";
 import { clockLabel, dayLabel, relativeLabel, relativeSpoken } from "./local-time";
 import { isChangeable, notePreview, reservationStateLine } from "./reservation-labels";
 import { delayChoices } from "./reservation-time";
@@ -58,6 +59,8 @@ function AgentControls({
   const [session, dispatch] = useEditSession(query.data);
   const job = granted(query.data)?.find((entry) => entry.agentId === agentId);
   const changeable = job ? isChangeable(job) : false;
+  const late = job ? resumeNowOnly(job, now) : false;
+  const schedulable = changeable && !late;
   const editing = session?.kind ?? null;
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 10_000);
@@ -171,7 +174,7 @@ function AgentControls({
                   style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}
                 >
                   <Text style={clockText(theme)}>{clockLabel(job.dueAt)}</Text>
-                  {changeable ? (
+                  {schedulable ? (
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel="Change time"
@@ -197,12 +200,15 @@ function AgentControls({
                 >
                   {reservationStateLine("controls", job, relativeLabel(job.dueAt, now))}
                 </SpokenText>
-                {job.waiting ? (
+                {late ? (
+                  <Text style={muted}>Its time has passed. Only Resume now sends it.</Text>
+                ) : null}
+                {job.waiting && !job.waitingForYou ? (
                   <SpokenText style={muted} spoken={`Next check ${relativeSpoken(job.dueAt, now)}`}>
                     Next check {relativeLabel(job.dueAt, now)}
                   </SpokenText>
                 ) : null}
-                {changeable ? (
+                {schedulable ? (
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
                     {delayChoices(job, now).map((choice) => {
                       const unavailable = changeLocked || !!choice.problem;
@@ -230,7 +236,7 @@ function AgentControls({
                 ) : null}
               </View>
             )}
-            {changeable ? (
+            {schedulable ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
                 <Text style={{ ...text, flex: 1 }}>Resume this reservation</Text>
                 <Toggle
