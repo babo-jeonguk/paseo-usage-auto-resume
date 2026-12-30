@@ -71,17 +71,15 @@ export function evidenceAtStop(
   // A gateway or a slot verified at this stop may not be the one an earlier stop ran on.
   const ownLogin = !gateway && !check.noticeSlot ? identity : undefined;
 
-  const fields = (
-    id: string | undefined, pin: string | undefined, url: string | undefined, savedModel: ResumeJob["model"],
-  ): SavedEvidence => ({
-    identity: id,
-    ...(pin ? { stopSelection: pin } : {}),
-    ...(url ? { gatewayUrl: url } : {}),
-    model: savedModel,
+  const saved = (proof: Omit<SavedEvidence, "launch">): SavedEvidence => ({
+    identity: proof.identity,
+    ...(proof.stopSelection ? { stopSelection: proof.stopSelection } : {}),
+    ...(proof.gatewayUrl ? { gatewayUrl: proof.gatewayUrl } : {}),
+    model: proof.model,
     launch,
   });
   return {
-    fresh: fields(identity, selection, gatewayUrl, model),
+    fresh: saved({ identity, stopSelection: selection, gatewayUrl, model }),
     forPending(kept) {
       if (compareSelections(kept.stopSelection, selection) === "different" ||
           (kept.identity && identity && kept.identity !== identity)) return null;
@@ -91,7 +89,7 @@ export function evidenceAtStop(
       // The URL may be taken only together with the identity: removing the trust in a gateway the reservation does not
       // use would otherwise cancel it.
       const url = kept.gatewayUrl ?? (id === identity ? gatewayUrl : undefined);
-      return fields(id, pin, url, kept.model ?? model);
+      return saved({ identity: id, stopSelection: pin, gatewayUrl: url, model: kept.model ?? model });
     },
   };
 }
