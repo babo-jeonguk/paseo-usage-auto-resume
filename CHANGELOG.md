@@ -2,6 +2,29 @@
 
 All notable user-facing changes to Usage Auto Resume are documented in this file.
 
+## 1.5.1 - 2026-12-30
+
+### Added
+
+- Added support for the Claude and Codex accounts you add in Paseo 0.23: each conversation is checked and resumed on the account it was opened with, and settings show the email of each CLI login. A Claude OAuth token entered in Paseo follows the limit notice, and an account set to an API key is never resumed (#127)
+- Added access for people invited to a shared Paseo 0.23 host: they see the reservations of the conversations they can open, and those who can send messages there can change them and use **Resume now**. Only people who manage the host can open the plugin settings (#128)
+
+### Changed
+
+- Changed the minimum Paseo version from 0.16.0 to 0.18.2 (#110)
+- Changed text in the plugin's screens to follow Paseo's interface and content sizes on Paseo 0.21 and later, and controls to move below the text when a row is too narrow for both (#111)
+- Changed an automatic resume through a trusted gateway to be tried again after 15 minutes, instead of 30 seconds, when the last account check before sending fails (#127)
+
+### Fixed
+
+- Fixed due reservations not being sent on Paseo 0.23 after the app had loaded the reservation list, until another agent on the host did something (#123 by @levin1006, #125)
+- Fixed a limit stop missed while the plugin was off not always being found on Paseo 0.23 after a restart (#125)
+- Fixed a pending reservation being canceled when a Claude background task finished after the limit stop and its turn left nothing in the conversation (#124 by @levin1006, #126)
+- Fixed a reservation that was skipped while turned off, or given up after its last retry, coming back and continuing after a plugin reload or Paseo restart (#113)
+- Fixed the optional **Retry after a provider overload** setting not detecting Antigravity overloads with Antigravity CLI 1.6.4 (#116)
+- Fixed **Recent activity** closing when the window became narrower or wider than phone width (#114)
+- Fixed screen readers in the web app not being told whether **Recent activity** and the overload explanation are open, which day is chosen when changing a time, and that extra instructions or the continue prompt are being saved (#115)
+
 ## 1.5.0 - 2026-12-28
 
 ### Added
