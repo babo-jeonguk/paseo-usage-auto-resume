@@ -91,12 +91,10 @@ export function claudeBilling(
 ): ClaudeBilling {
   const { env } = request.options;
   const { url, credential } = current;
-  // Forced cloud/API billing is known without a login, including on a stop for which the opening was missed.
   if (credential === "cloud" || (account?.source === "api_key" && !url)) return { kind: "api" };
 
   const opened = gatewayRoute(request.openedRoute);
   let route: ClaudeInspection = { kind: "direct" };
-  // Preserve the old route interpretation when a settings file or a cloud switch suppresses the environment URL.
   if (url || !env.ANTHROPIC_BASE_URL) {
     if (!request.trusted.length && (url || opened)) return { kind: "api" };
     if (url === PLACEHOLDER && !request.ownUrl) return { kind: "unavailable" };
@@ -118,7 +116,6 @@ export function claudeBilling(
     return { kind: "unavailable" };
   if (route.kind === "gateway") return route;
 
-  // These are the existing direct-route exclusions, with ordinary-provider behavior kept intact.
   if (credential === undefined ? env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_BASE_URL
     : credential === "stored-key" || credential === "visible-key" || credential === "bearer" ||
       credential === "file-key" || credential === "file-bearer") return { kind: "api" };

@@ -64,7 +64,6 @@ export function stopEvidence(
   if (opening !== undefined) return { stopSelection: opening };
   if (session?.uncertain) return { stopSelection: UNREAD_SELECTION };
   if (accountSource === "cli_login") {
-    // Pin the selection for the reopen's login; this is not evidence of an observed opening.
     return isSelectionDigest(current) ? { stopSelection: current } : {};
   }
   return accountSource === undefined ? {} : { stopSelection: UNSEEN_SELECTION };
@@ -85,7 +84,6 @@ interface Reading {
   claude: ClaudeRoute | undefined;
 }
 
-/** Classify only what the configured launch establishes without an account or usage probe. */
 function configuredRoute({ source, launch, request, claude }: Reading): ConfiguredRoute {
   const account = launch.account;
   // With a command of several words, such as a wrapper with its own arguments, it is unknown which CLI and login the
@@ -149,8 +147,6 @@ function planAccount(reading: Reading): CheckPlan {
     ? { identity: delivery.identity,
         gatewaySlot: route.kind === "claude" && route.current.credential === "stored-token" }
     : undefined;
-  // For ordinary direct readers leave the old read count alone. A recovered added login with no stop pin, or a
-  // previously pinned selection, still needs a fresh identity read after the timeline. This fact is not a saved pin.
   const recheckSelection = !ordinary && delivery && request.mode === "usage" ? current : undefined;
   return { kind: "inspect", route, pin, legacy, recheckSelection };
 }

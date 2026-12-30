@@ -239,7 +239,6 @@ export function createReservationDelivery(deps: {
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
     // A gateway's trust and an added account's selection may change without a session event.
-    // The account check says when its selection has to be compared again, even if the row predates selection pins.
     if (onGateway(check) || check.recheckSelection !== undefined) {
       const finalPurpose = check.recheckSelection === undefined ? purpose
         : { ...purpose, checkedSelection: check.recheckSelection };
