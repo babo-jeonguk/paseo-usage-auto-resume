@@ -64,7 +64,7 @@ export async function uiPhase(run) {
   const iso = (ms) => new Date(ms).toISOString();
   const pill = () =>
     page.getByRole("button", { name: "Auto Resume", exact: true }).filter({
-      hasText: /^(Resume|Tmr|Mon|Tue|Wed|Thu|Fri|Sat|Sun|Check|Resuming|Unavailable)\b/,
+      hasText: /^(Resume|Tmr|Mon|Tue|Wed|Thu|Fri|Sat|Sun|Check|Resuming|Unavailable|Waiting)\b/,
     });
   const toast = (t) => page.getByText(t, { exact: true });
   const withUnlabelledFilter = (check) => async () => {
@@ -229,6 +229,12 @@ export async function uiPhase(run) {
             month: "short",
             day: "numeric",
           });
+  };
+  // Paseo names a settings select after its row and its value.
+  const providerChoice = (name) => page.getByRole("button", { name: new RegExp(`^${name}: `) });
+  const choose = async (name, choice) => {
+    await providerChoice(name).click();
+    await page.getByRole("menuitem", { name: choice, exact: true }).click();
   };
   // The agent's title alone also appears in the sidebar, so a text locator would match before a row.
   const screenRow = (title) =>
@@ -521,13 +527,13 @@ export async function uiPhase(run) {
     );
     await guarded(
       9,
-      "Settings switch turns Claude Sub off: its pending reservation is canceled at once",
+      "Settings choice turns Claude Sub off: its pending reservation is canceled at once",
       async () => {
         if (!(await jobOf(u4.id))) await hit(u4, "claude");
         await openSettings();
         await expect(page.getByText(/1 pending reservation/)).toBeVisible({ timeout: 30000 });
         await shot("ui-5-settings-pending");
-        await page.getByRole("switch", { name: /Claude Sub/ }).click();
+        await choose("Claude Sub", "Off");
         await waitFor(
           async () =>
             (await readHistory()).some((h) => h.agentId === u4.id && h.reason === "provider_off"),
@@ -536,9 +542,9 @@ export async function uiPhase(run) {
           500,
         );
         assert.equal(await jobOf(u4.id), undefined);
-        await page.getByRole("switch", { name: /Claude Sub/ }).click();
+        await choose("Claude Sub", "Automatic");
         await sleep(1500);
-        return "history canceled/provider_off right after the switch; switched back on; settings opened from the installed plugin row in the gallery";
+        return "history canceled/provider_off right after choosing Off; back to Automatic; settings opened from the installed plugin row in the gallery";
       },
     );
 
@@ -561,23 +567,24 @@ export async function uiPhase(run) {
     else
       await guarded(
         22,
-        "a failed settings save shows a plain message, keeps the switch and the reservation, and a retry clears it",
+        "a failed settings save shows a plain message, keeps the choice and the reservation, and a retry clears it",
         async () => {
           await hit(u22, "claude");
           await openSettings();
           await expect(page.getByText(/1 pending reservation/)).toBeVisible({ timeout: 30000 });
-          const sw = page.getByRole("switch", { name: /Claude Sub/ });
-          await expect(sw).toBeChecked();
+          const choice = providerChoice("Claude Sub");
+          const shows = (value) => expect(choice).toHaveAccessibleName(`Claude Sub: ${value}`);
+          await shows("Automatic");
           await chmod(settingsDir, 0o555);
           try {
-            await sw.click();
-            const off = "Couldn’t turn off Claude Sub. Try again.";
+            await choose("Claude Sub", "Off");
+            const off = "Couldn’t set Claude Sub to Off. Try again.";
             await expect(page.getByRole("alert").filter({ hasText: off })).toBeVisible({
               timeout: 15000,
             });
             await expect(page.getByRole("alert").filter({ hasText: off })).toHaveCount(1);
             await expect(inline(off)).toBeVisible();
-            await expect(sw).toBeChecked();
+            await shows("Automatic");
             assert.doesNotMatch(await page.locator("body").innerText(), RAW);
             await shot("ui-22-save-failed");
             assert.ok(await jobOf(u22.id), "reservation kept after a failed save");
@@ -588,8 +595,8 @@ export async function uiPhase(run) {
               "no provider_off after a failed save",
             );
             await chmod(settingsDir, 0o755);
-            await sw.click();
-            await expect(toast("Claude Sub turned off")).toBeVisible({ timeout: 15000 });
+            await choose("Claude Sub", "Off");
+            await expect(toast("Claude Sub set to Off")).toBeVisible({ timeout: 15000 });
             await waitFor(
               async () => (await inline(off).count()) === 0,
               "failure message cleared",
@@ -605,17 +612,17 @@ export async function uiPhase(run) {
               60000,
               500,
             );
-            await sw.click();
-            await expect(toast("Claude Sub turned on")).toBeVisible({ timeout: 15000 });
+            await choose("Claude Sub", "Automatic");
+            await expect(toast("Claude Sub set to Automatic")).toBeVisible({ timeout: 15000 });
             await writeFile(
               join(settingsDir, "providers.json"),
               JSON.stringify({ version: 2, values: { disabledProviders: [] } }, null, 2),
             );
-            await sw.click();
+            await choose("Claude Sub", "Off");
             const conflict = "Settings changed elsewhere. Reload and try again.";
             await expect(inline(conflict)).toBeVisible({ timeout: 15000 });
             await expect(page.getByRole("alert").filter({ hasText: conflict })).toHaveCount(1);
-            await expect(sw).toBeChecked();
+            await shows("Automatic");
             await page.getByRole("button", { name: "Reload", exact: true }).click();
             await waitFor(
               async () => (await inline(conflict).count()) === 0,
@@ -623,10 +630,10 @@ export async function uiPhase(run) {
               20000,
               500,
             );
-            await sw.click();
-            await expect(toast("Claude Sub turned off")).toBeVisible({ timeout: 15000 });
-            await sw.click();
-            await expect(toast("Claude Sub turned on")).toBeVisible({ timeout: 15000 });
+            await choose("Claude Sub", "Off");
+            await expect(toast("Claude Sub set to Off")).toBeVisible({ timeout: 15000 });
+            await choose("Claude Sub", "Automatic");
+            await expect(toast("Claude Sub set to Automatic")).toBeVisible({ timeout: 15000 });
             const labs = page.getByRole("switch", { name: /Retry after a provider overload/ });
             const labsOn = await labs.isChecked();
             await chmod(settingsDir, 0o555);
@@ -653,9 +660,64 @@ export async function uiPhase(run) {
           } finally {
             await chmod(settingsDir, 0o755).catch(() => {});
           }
-          return "friendly toast + inline message, switch and reservation unchanged, no raw path; retry turned it off; conflict offered Reload; Labs and continue prompt kept their values";
+          return "friendly toast + inline message, choice and reservation unchanged, no raw path; retry turned it off; conflict offered Reload; Labs and continue prompt kept their values";
         },
       );
+
+    const u24 = await mkAgent("UI manual", "claude-sub"),
+      u24off = await mkAgent("UI manual switched off", "claude-sub");
+    await guarded(
+      24,
+      "Manual chosen in settings: the reservation still waits after its time, and Resume now sends one continue",
+      async () => {
+        await openSettings();
+        await choose("Claude Sub", "Manual");
+        await expect(toast("Claude Sub set to Manual")).toBeVisible({ timeout: 15000 });
+        try {
+          await hit(u24, "claude");
+          const other = await hit(u24off, "claude");
+          const switchTo = (enabled) =>
+            rpc("auto-resume.set-enabled", {
+              agentId: u24off.id,
+              id: other.id,
+              dueAt: other.dueAt,
+              enabled,
+            });
+          await switchTo(true);
+          await switchTo(false);
+          const fresh = newContinues("claude"),
+            past = { resetAt: iso(Date.now() - 120000), dueAt: iso(Date.now() - 60000) };
+          await editJob(u24.id, past);
+          await editJob(u24off.id, past);
+          // The skip of the reservation that was switched off shows that a tick has passed over the waiting one.
+          await waitFor(
+            async () =>
+              (await readHistory()).some((h) => h.agentId === u24off.id && h.outcome === "skipped"),
+            "a tick after the due time",
+            240000,
+            1000,
+          );
+          fresh.none();
+          await openScreen();
+          const row = page.getByTestId("resume-reservation-" + u24.id);
+          await expect(row.getByText("Waiting for you", { exact: true }).first()).toBeVisible();
+          await expect(row.getByRole("switch")).toHaveCount(0);
+          await shot("ui-24-waiting");
+          await openConversation(u24);
+          await expect(pill()).toHaveText("Waiting for you", { timeout: 60000 });
+          const panel = await openPanel(u24);
+          await panel.getByRole("button", { name: "Resume now", exact: true }).click();
+          await panel.getByRole("button", { name: "Send", exact: true }).click();
+          await expect(toast("Continue sent")).toBeVisible({ timeout: 30000 });
+          await fresh.one();
+          await waitFor(async () => !(await jobOf(u24.id)), "row cleared", 200000, 1000);
+          return "Waiting for you on the screen and the pill after the due time, nothing sent; Resume now sent exactly 1 continue";
+        } finally {
+          await openSettings();
+          await choose("Claude Sub", "Automatic");
+        }
+      },
+    );
 
     const T1 = "UI screen row",
       T2 = "UI screen later day";

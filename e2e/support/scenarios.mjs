@@ -163,6 +163,48 @@ export function scenarios(s) {
     return `${provider}: history canceled/provider_off, job gone, nothing sent: ${how}`;
   };
 
+  // Under Manual a reservation stays listed past its time, and only Resume now sends it.
+  const manualWaits = async (S, provider, title) => {
+    await s.saveProviderSettings({ manualProviders: [provider] });
+    try {
+      const agent = await mkAgent(title, provider),
+        off = await mkAgent(`${title}, off`, provider);
+      const planned = await hit(agent, S, limitWith(S, RESET_SEC));
+      assert.deepEqual([planned.enabled, planned.waitingForYou], [false, true]);
+      const other = await hit(off, S, limitWith(S, RESET_SEC));
+      const switchTo = (enabled) =>
+        rpc("auto-resume.set-enabled", {
+          agentId: off.id,
+          id: other.id,
+          dueAt: other.dueAt,
+          enabled,
+        });
+      await switchTo(true);
+      await switchTo(false);
+      const fresh = newContinues(S);
+      await editJob(agent.id, pastDue());
+      await editJob(off.id, pastDue());
+      // The skip of the reservation that was switched off shows that a tick has passed over the waiting one.
+      await waitFor(
+        async () =>
+          (await readHistory()).some((h) => h.agentId === off.id && h.outcome === "skipped"),
+        "a tick after the due time",
+        200000,
+        1000,
+      );
+      await fresh.settledNone();
+      const listed = (await rpc("auto-resume.list")).jobs.find((j) => j.agentId === agent.id);
+      assert.equal(listed?.waitingForYou, true, "not listed as waiting after its time");
+      const pressed = await resumeNow(S, agent, await jobOf(agent.id), { blocked: false });
+      return {
+        note: pressed.note,
+        evidence: `waiting and unsent after its time; ${pressed.evidence}`,
+      };
+    } finally {
+      await s.saveProviderSettings({ manualProviders: [] });
+    }
+  };
+
   const startupScan = async (S, provider, title) => {
     const h = await mkAgent(title, provider);
     await resources.client.disablePlugin(PLUGIN);
@@ -372,6 +414,7 @@ export function scenarios(s) {
     resumeNow,
     tick,
     providerOff,
+    manualWaits,
     startupScan,
     closedAgent,
     upgrade,

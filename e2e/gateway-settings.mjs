@@ -182,7 +182,7 @@ export async function manualGateway(page, provider, shot) {
   const empty = button("Trusted gateways for " + provider);
   const saved = button("Trusted gateways (1) for " + provider);
   const url = "https://manual.example/tenant/v1";
-  await page.getByRole("switch", { name: provider, exact: true }).waitFor();
+  await page.getByRole("button", { name: new RegExp(`^${provider}: `) }).waitFor();
   assert.equal(await empty.count(), 0, "a provider without a gateway has no disclosure");
   assert.equal(await advanced.getAttribute("aria-expanded"), "false");
   await advanced.click();
