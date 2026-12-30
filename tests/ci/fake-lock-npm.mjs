@@ -7,6 +7,8 @@ const read = async (path) => JSON.parse(await readFile(path, "utf8"));
 const write = (path, value) => writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
 const [command, ...words] = process.argv.slice(2);
 assert.equal(command, "install");
+// npm 11 refuses a project install that gets allow-scripts from the environment, where `npm run` puts a user's setting.
+assert.equal(process.env.npm_config_allow_scripts, undefined, "EALLOWSCRIPTS");
 for (const flag of ["--package-lock-only", "--save-dev", "--save-exact", "--ignore-scripts"])
   assert.ok(words.includes(flag), flag);
 const asked = words
