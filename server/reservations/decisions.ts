@@ -54,6 +54,7 @@ interface EndingBase {
   detail?: string;
   title?: string | null;
   trigger?: HistoryEntry["trigger"];
+  dismissed?: HistoryEntry["dismissed"];
 }
 
 type PlainEnding = {

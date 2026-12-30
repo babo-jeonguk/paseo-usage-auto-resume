@@ -88,3 +88,8 @@ test("every history row is dated in local time", () => {
   assert.equal(historyDateLabel(new Date(2026, 9, 6, 0, 5).toISOString()), "Oct 6");
   assert.equal(historyDateLabel(new Date(2026, 9, 5, 23, 10).toISOString()), "Oct 5");
 });
+
+test("a dismissed resume is told apart from a switched-off one", () => {
+  assert.equal(historyLabel({ outcome: "skipped", dismissed: true }), "Dismissed");
+  assert.equal(historyLabel({ outcome: "skipped" }), "Skipped · turned off");
+});

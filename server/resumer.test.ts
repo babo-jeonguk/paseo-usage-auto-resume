@@ -10893,3 +10893,31 @@ test("turning a Manual provider off cancels its waiting resumes, and a startup s
   assert.deepEqual(await store.list(), []);
   assert.deepEqual(await recorded(), ["a1 canceled/provider_off"]);
 });
+
+test("dismissing a waiting resume removes it without sending, and no restart reserves that stop again", async () => {
+  const stopped = {
+    provider: "codex",
+    status: "error" as const,
+    lastError: CODEX_LIMIT,
+    updatedAt: START.toISOString(),
+  };
+  const world = await setup({ a1: stopped }, { readSettings: async () => MANUAL_CODEX });
+  const pin = await pinOf(store, "a1");
+  advance(3 * 60 * MINUTE);
+  assert.equal(await world.resumer.dismiss("a1", { ...pin, dueAt: clock.toISOString() }), false);
+  assert.equal(await world.resumer.dismiss("a1", pin), true);
+  await (await restarted(world)).tick();
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(world.sent, []);
+  assert.deepEqual(
+    (await history.list()).map((entry) => [entry.outcome, entry.dismissed]),
+    [["skipped", true]],
+  );
+});
+
+test("only a resume that waits for the user can be dismissed", async () => {
+  const { api, resumer } = await setup({ a1: { provider: "codex" } });
+  await resumer.onTurnEnded(limitStop(), api);
+  assert.equal(await resumer.dismiss("a1", await pinOf(store, "a1")), false);
+  assert.equal((await store.list()).length, 1);
+});

@@ -21,20 +21,22 @@ const CANCEL_REASONS: Partial<Record<HistoryReason, string>> = {
 };
 
 export function historyLabel(
-  entry: Pick<HistoryEntry, "outcome" | "reason" | "trigger" | "kind">,
+  entry: Pick<HistoryEntry, "outcome" | "reason" | "trigger" | "kind" | "dismissed">,
 ): string {
   const label = outcomeLabel(entry);
   return entry.trigger === "manual" ? `${label} · Resume now` : label;
 }
 
-export function outcomeLabel(entry: Pick<HistoryEntry, "outcome" | "reason" | "kind">): string {
+export function outcomeLabel(
+  entry: Pick<HistoryEntry, "outcome" | "reason" | "kind" | "dismissed">,
+): string {
   switch (entry.outcome) {
     case "continued":
       return entry.kind === "overload" ? "Continued · after overload" : "Continued";
     case "send_failed":
       return "Couldn’t send the continue";
     case "skipped":
-      return "Skipped · turned off";
+      return entry.dismissed ? "Dismissed" : "Skipped · turned off";
     case "interrupted":
       return "Dropped · interrupted by a restart";
     case "gave_up":

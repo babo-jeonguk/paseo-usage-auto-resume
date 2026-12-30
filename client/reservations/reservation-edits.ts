@@ -31,6 +31,7 @@ type Toast = {
 type Common = { hostId: string; queryClient: QueryClient; toast: Toast; dispatch: Dispatch };
 type ScheduleRpc = {
   setEnabled(input: Pin & { enabled: boolean }): Promise<{ changed: boolean }>;
+  dismiss(input: Pin): Promise<{ changed: boolean }>;
   reschedule(input: Pin & { newDueAt: string }): Promise<RescheduleResult>;
 };
 type ListRpc = ScheduleRpc & {
@@ -79,6 +80,10 @@ function updateJobs(
     const jobs = granted(answer);
     return jobs === undefined ? answer : change(jobs);
   });
+}
+
+function removeJob(queryClient: QueryClient, queryKey: readonly unknown[], job: ScheduledJob) {
+  updateJobs(queryClient, queryKey, (jobs) => jobs.filter((entry) => entry.id !== job.id));
 }
 
 function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: Undo | undefined) {
@@ -136,6 +141,7 @@ export function listEdits(d: Common & ListRpc): {
   toggle: Mutation<Toggle, void, Undo>;
   move: Mutation<Move, void, Undo>;
   bulk: Mutation<Bulk, number, Undo>;
+  dismiss: Mutation<ScheduledJob>;
 } {
   const { hostId, queryClient, toast, dispatch, setEnabled, reschedule, setAllEnabled } = d;
   const queryKey = jobsQueryKey(hostId);
@@ -189,12 +195,26 @@ export function listEdits(d: Common & ListRpc): {
     onSettled: settle,
   };
 
-  return { toggle, move, bulk };
+  const dismiss: Mutation<ScheduledJob> = {
+    mutationFn: async (job) => {
+      await queryClient.cancelQueries({ queryKey });
+      assertChanged(await d.dismiss(pin(job)));
+    },
+    onSuccess: (_result, job) => {
+      removeJob(queryClient, queryKey, job);
+      toast.show(DISMISSED);
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+    onSettled: settle,
+  };
+
+  return { toggle, move, bulk, dismiss };
 }
 
 export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close(): void }): {
   action: Mutation<Action>;
   resume: Mutation<ScheduledJob, ResumeNowResult>;
+  dismiss: Mutation<ScheduledJob>;
 } {
   const {
     hostId,
@@ -245,7 +265,7 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
       const { message, tone } = resumeNowToast(result, Date.now());
       toast.show(message, { variant: tone });
       if (result.result !== "sent") return;
-      updateJobs(queryClient, queryKey, (jobs) => jobs.filter((entry) => entry.id !== shown.id));
+      removeJob(queryClient, queryKey, shown);
       close();
     },
     // The message must not say that nothing was sent: after a timeout, a lost connection or a server error the daemon
@@ -265,7 +285,27 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
     },
   };
 
-  return { action, resume };
+  const dismiss: Mutation<ScheduledJob> = {
+    mutationFn: async (shown) => {
+      await queryClient.cancelQueries({ queryKey });
+      assertChanged(await d.dismiss(pin(shown, agentId)));
+    },
+    onSuccess: (_result, shown) => {
+      removeJob(queryClient, queryKey, shown);
+      toast.show(DISMISSED);
+      close();
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+    onSettled: () => {
+      notifyScheduleChanged();
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey }),
+        queryClient.invalidateQueries({ queryKey: historyQueryKey(hostId) }),
+      ]);
+    },
+  };
+
+  return { action, resume, dismiss };
 }
 
 export function noteEdit(d: Common & NoteRpc & { agentId: string }): Mutation<Note, SetNoteResult> {
@@ -307,6 +347,7 @@ export function noteEdit(d: Common & NoteRpc & { agentId: string }): Mutation<No
   };
 }
 
+const DISMISSED = "Resume dismissed";
 const SENDING = "This agent is continuing now.";
 const SCHEDULE_CHANGED = "This schedule already ran or changed.";
 

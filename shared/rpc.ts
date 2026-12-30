@@ -94,6 +94,13 @@ export const setAllEnabledRpc = defineRpc({
   output: z.object({ changed: z.number().int().nonnegative() }),
 });
 
+/** Removes a resume that waits for the user, without sending it. */
+export const dismissRpc = defineRpc({
+  name: "auto-resume.dismiss",
+  input: z.object({ agentId: z.string(), id: z.string(), dueAt: z.string() }),
+  output: z.object({ changed: z.boolean() }),
+});
+
 const HistoryOutcomeSchema = z.enum([
   "continued",
   "send_failed",
@@ -159,6 +166,8 @@ export const HistoryEntrySchema = z.object({
   reason: HistoryReasonSchema.optional(),
   title: z.string().nullable(),
   trigger: z.enum(["manual"]).optional(),
+  // A separate field, not an outcome: apps and daemons without it must still read the entry, as a skip.
+  dismissed: z.literal(true).optional(),
 });
 
 export type HistoryEntry = z.infer<typeof HistoryEntrySchema>;

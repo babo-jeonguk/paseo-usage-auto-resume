@@ -17,6 +17,7 @@ import { createJobStore } from "./server/reservations/store";
 import {
   changesSubscription,
   discoverGatewayRpc,
+  dismissRpc,
   listHistoryRpc,
   listProvidersRpc,
   listScheduledRpc,
@@ -160,6 +161,14 @@ export default function contribute(server: PluginServerContext) {
     async ({ agentId, id, dueAt, enabled }, context) => {
       return {
         changed: await resumer.setEnabled(agentId, { id, dueAt }, enabled, caller(context).account),
+      };
+    },
+  );
+  server.handle(
+    admitting(server, dismissRpc, WRITE_PERMISSION),
+    async ({ agentId, id, dueAt }, context) => {
+      return {
+        changed: await resumer.dismiss(agentId, { id, dueAt }, caller(context).account),
       };
     },
   );

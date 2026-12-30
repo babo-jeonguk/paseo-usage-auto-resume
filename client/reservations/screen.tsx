@@ -12,6 +12,7 @@ import {
   View,
 } from "react-native";
 import {
+  dismissRpc,
   listHistoryRpc,
   listScheduledRpc,
   rescheduleRpc,
@@ -334,6 +335,7 @@ function JobRow(props: {
   styles: Styles;
   onReschedule(job: ScheduledJob, dueAt: string): void;
   onToggle(job: ScheduledJob, enabled: boolean): void;
+  onDismiss(job: ScheduledJob): void;
   onOpen?: (agentId: string) => void;
 }) {
   const { job, now, styles, theme, onOpen, session, dispatch } = props;
@@ -472,6 +474,22 @@ function JobRow(props: {
                 ]}
               >
                 <Text style={styles.pillText}>{bump.label}</Text>
+              </Pressable>
+            ) : null}
+            {changeable && job.waitingForYou ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Dismiss ${title}`}
+                disabled={busy}
+                hitSlop={6}
+                onPress={() => props.onDismiss(job)}
+                style={({ pressed }) => [
+                  styles.pill,
+                  busy ? styles.disabled : null,
+                  pressed ? styles.pressed : null,
+                ]}
+              >
+                <Text style={styles.pillText}>Dismiss</Text>
               </Pressable>
             ) : null}
             {changeable && !props.compact ? noteButton : null}
@@ -652,6 +670,7 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
   const setEnabled = useRpc(setEnabledRpc);
   const setAllEnabled = useRpc(setAllEnabledRpc);
   const reschedule = useRpc(rescheduleRpc);
+  const dismiss = useRpc(dismissRpc);
   const queryClient = useQueryClient();
   const toast = useToast();
   const now = useNow(15_000);
@@ -684,10 +703,12 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
     setEnabled,
     reschedule,
     setAllEnabled,
+    dismiss,
   });
   const toggle = useMutation(edits.toggle);
   const move = useMutation(edits.move);
   const toggleAll = useMutation(edits.bulk);
+  const remove = useMutation(edits.dismiss);
 
   const openAgent = navigation ? (agentId: string) => navigation.openAgent({ agentId }) : undefined;
   const jobs = granted(query.data) ?? [];
@@ -808,6 +829,7 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
                   onOpen={openAgent}
                   onReschedule={(target, dueAt) => move.mutate({ job: target, dueAt })}
                   onToggle={(target, enabled) => toggle.mutate({ job: target, enabled })}
+                  onDismiss={(target) => remove.mutate(target)}
                 />
               ))}
             </View>

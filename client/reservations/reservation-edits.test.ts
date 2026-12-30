@@ -104,6 +104,7 @@ function list(f: ReturnType<typeof fixture>, rpc: Partial<Parameters<typeof list
     setEnabled: unused,
     reschedule: unused,
     setAllEnabled: unused,
+    dismiss: unused,
     ...rpc,
   });
 }
@@ -120,6 +121,7 @@ function controls(
     setEnabled: unused,
     reschedule: unused,
     resumeNow: unused,
+    dismiss: unused,
     ...rpc,
   });
 }
@@ -285,6 +287,31 @@ test("turning a waiting row on ends its waiting at once, and a failure brings it
   answer.reject(new Error("offline"));
   await assert.rejects(done);
   assert.deepEqual(f.jobs(), [a]);
+});
+
+test("a dismissed row leaves the list and closes the controls, and a refused one stays", async (t) => {
+  const a = job("a", 1, { enabled: false, waitingForYou: true });
+  for (const surface of ["list", "controls"] as const) {
+    const f = fixture(t, [a]);
+    const asked: unknown[] = [];
+    let changed = false;
+    const rpc = {
+      dismiss: async (input: unknown) => {
+        asked.push(input);
+        return { changed };
+      },
+    };
+    const { dismiss } = surface === "list" ? list(f, rpc) : controls(f, rpc);
+    await assert.rejects(f.run(dismiss, a));
+    assert.deepEqual(f.jobs(), [a]);
+    assert.ok(f.log.includes(`toast error: ${CHANGED}`));
+    changed = true;
+    await f.run(dismiss, a);
+    assert.deepEqual(f.jobs(), []);
+    assert.deepEqual(asked, [pin(a), pin(a)]);
+    assert.ok(f.log.includes("toast plain: Resume dismissed"));
+    assert.equal(f.log.includes("close"), surface === "controls");
+  }
 });
 
 test("a list that has not loaded stays unloaded through a change that fails", async (t) => {

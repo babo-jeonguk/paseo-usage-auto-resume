@@ -14,6 +14,7 @@ import {
 import {
   changesSubscription,
   discoverGatewayRpc,
+  dismissRpc,
   listHistoryRpc,
   listProvidersRpc,
   listScheduledRpc,
@@ -53,6 +54,7 @@ const REQUESTS: Record<string, object> = {
   [listProvidersRpc.name]: {},
   [discoverGatewayRpc.name]: { id: "codex", cli: "codex" },
   [setEnabledRpc.name]: { ...absent, enabled: true },
+  [dismissRpc.name]: absent,
   [setAllEnabledRpc.name]: { enabled: true, jobs: [absent] },
   [rescheduleRpc.name]: { ...absent, newDueAt: row.dueAt },
   [setNoteRpc.name]: { ...absent, note: "" },
@@ -415,6 +417,7 @@ if (!runChild({ readableChanges })) {
       [listProvidersRpc.name]: undefined,
       [discoverGatewayRpc.name]: undefined,
       [setEnabledRpc.name]: write,
+      [dismissRpc.name]: write,
       [setAllEnabledRpc.name]: write,
       [rescheduleRpc.name]: write,
       [setNoteRpc.name]: write,
@@ -444,6 +447,7 @@ if (!runChild({ readableChanges })) {
     );
     for (const { name } of [
       setEnabledRpc,
+      dismissRpc,
       setAllEnabledRpc,
       rescheduleRpc,
       setNoteRpc,
@@ -471,6 +475,7 @@ if (!runChild({ readableChanges })) {
     hidden = true;
     for (const [name, input] of [
       [setEnabledRpc.name, { ...pin, enabled: false }],
+      [dismissRpc.name, pin],
       [rescheduleRpc.name, { ...pin, newDueAt: "2099-01-01T01:00:00.000Z" }],
       [setNoteRpc.name, { agentId, id, note: "hidden" }],
       [resumeNowRpc.name, pin],

@@ -564,6 +564,7 @@ export function createResumer(options: {
     scanIfAttached,
     ...lists,
     setEnabled: rows.setEnabled,
+    dismiss: rows.dismiss,
     setAllEnabled: rows.setAllEnabled,
     reschedule: rows.reschedule,
     setNote: rows.setNote,

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RescheduleResult, SetNoteResult, Waiting } from "../../shared/rpc";
 import { resumeNowOnly, RETRY_DELAYS_MS, rescheduleWindow } from "../../shared/schedule";
-import type { Outcome } from "./decisions";
+import { laterTime, type Outcome } from "./decisions";
 import type { HistoryStore } from "./history";
 import {
   canSwitch,
@@ -101,6 +101,7 @@ export interface StoredReservations {
   ): Promise<Claim>;
   finish(ticket: ClaimTicket, end: SendEnd): Promise<void>;
   setEnabled(agentId: string, pin: FullPin, enabled: boolean, account?: Account): Promise<boolean>;
+  dismiss(agentId: string, pin: FullPin, account?: Account): Promise<boolean>;
   setAllEnabled(enabled: boolean, jobs: readonly NamedPin[], account?: Account): Promise<number>;
   setNote(
     agentId: string,
@@ -142,6 +143,7 @@ export function createStoredReservations(deps: {
         reason: outcome.reason,
         title: outcome.title ?? null,
         trigger: outcome.trigger,
+        dismissed: outcome.dismissed,
       })
       .catch((error) =>
         console.error("[usage-auto-resume] could not record history", String(error)),
@@ -409,6 +411,25 @@ export function createStoredReservations(deps: {
     });
   }
 
+  /** The stop is settled, as after a skip, so that a scan does not reserve it again. */
+  async function dismiss(agentId: string, pin: FullPin, account?: Account): Promise<boolean> {
+    type Dismissed = { job: ResumeJob; ending: Outcome } | null;
+    const dismissed = await transactConfirmed<Dismissed>(agentId, account, (current) => {
+      if (pinned(current, pin) !== "pending" || !current!.waitingForYou)
+        return { kind: "leave", result: null };
+      const ending: Outcome = {
+        outcome: "skipped",
+        dismissed: true,
+        through: laterTime(current!.baseline, now().toISOString()),
+      };
+      log(`dismissed ${agentId}`);
+      return { kind: "end", ending, result: { job: current!, ending } };
+    });
+    if (!dismissed) return false;
+    await record(dismissed.job, dismissed.ending);
+    return true;
+  }
+
   async function setAllEnabled(
     enabled: boolean,
     jobs: readonly NamedPin[],
@@ -509,6 +530,7 @@ export function createStoredReservations(deps: {
     claim,
     finish,
     setEnabled,
+    dismiss,
     setAllEnabled,
     setNote,
     reschedule,
