@@ -48,6 +48,8 @@ paseo plugin install github:babo-jeonguk/paseo-usage-auto-resume
 
 사이드바에서 **Auto Resume**를 여세요. 아직 예약이 없다면 목록이 비어 있는 게 정상입니다. 평소처럼 에이전트를 사용하세요.
 
+Paseo 0.23 이상에서 호스트를 함께 쓰는 사람은 자신이 볼 수 있는 대화의 예약을 볼 수 있습니다. 그 대화에 메시지를 보낼 수 있다면 예약을 바꾸거나 바로 재개할 수도 있습니다. 플러그인 설정은 호스트를 관리하는 사람만 바꿀 수 있습니다. 자세한 내용은 [공유 호스트](docs/behavior.md#shared-paseo-hosts)를 참고하세요.
+
 ## 예약 관리
 
 **Waiting for account verification** 또는 **Waiting for usage verification**이 보이면 표시된 시각에 계정이나 사용량을 다시 확인합니다. 확인이 끝날 때까지 재개 메시지는 보내지 않습니다.

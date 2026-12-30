@@ -400,3 +400,43 @@ test("a refused or failed note keeps the list and tells the opening that sent it
   assert.deepEqual(f.events, [{ type: "failed", opened, problem: "Couldn’t save the extra instructions. Try again." }]);
   assert.deepEqual(steps(f.log), ["cancel", "dispatch failed", "invalidate jobs", "wake"]);
 });
+
+const NO_ACCESS = "You don’t have access to these controls.";
+const refuses = async (): Promise<never> => { throw Object.assign(new Error("Request failed"), { code: "access_denied", requestId: "r", userMessage: "refused" }); };
+
+test("a change refused for lack of access says so in plain words", async (t) => {
+  const a = job("a", 1);
+  const f = fixture(t, [a]);
+  await assert.rejects(f.run(list(f, { setEnabled: refuses }).toggle, { job: a, enabled: false }));
+  await assert.rejects(f.run(list(f, { setAllEnabled: refuses }).bulk, { jobs: [a], enabled: false }));
+  await assert.rejects(f.run(controls(f, { reschedule: refuses }).action, { kind: "move", job: a, dueAt: at(3) }));
+  assert.deepEqual(f.log.filter((step) => step.startsWith("toast")), Array(3).fill(`toast error: ${NO_ACCESS}`));
+  assert.deepEqual(f.jobs(), [a]);
+  await assert.rejects(f.run(noteEdit({ ...f.common, agentId: "a", setNote: refuses }), { note: "go on", reservation: a.id, opened: a }));
+  assert.deepEqual(f.events.at(-1), { type: "failed", opened: a, problem: NO_ACCESS });
+});
+
+test("a Resume now refused for lack of access does not claim that nothing was sent", async (t) => {
+  // Paseo checks the account again after the plugin has answered, so the continue may have gone.
+  const a = job("a", 1);
+  const f = fixture(t, [a]);
+  await assert.rejects(f.run(controls(f, { resumeNow: refuses }).resume, a));
+  assert.deepEqual(f.log.filter((step) => step.startsWith("toast")), [`toast error: ${NO_ACCESS} Refresh to see whether the continue was sent.`]);
+});
+
+test("a change that ends after access was lost ends as it did, and brings no row back", async (t) => {
+  const a = job("a", 1), denied = { denied: true };
+  const f = fixture(t, [a]);
+  const failing = deferred<{ changed: boolean }>(), working = deferred<{ changed: boolean }>();
+  const inList = f.run(list(f, { setEnabled: () => failing.promise }).toggle, { job: a, enabled: false });
+  const inPopover = f.run(controls(f, { setEnabled: () => working.promise }).action, { kind: "toggle", job: a, enabled: false });
+  await settle();
+  f.queryClient.setQueryData(jobsQueryKey(HOST), denied);
+  const offline = new Error("offline");
+  failing.reject(offline);
+  working.resolve({ changed: true });
+  await assert.rejects(inList, (error) => error === offline);
+  await inPopover;
+  assert.deepEqual(f.queryClient.getQueryData(jobsQueryKey(HOST)), denied);
+  assert.deepEqual(f.log.filter((step) => step.startsWith("toast")).sort(), ["toast error: offline", "toast plain: Auto Resume turned off"]);
+});

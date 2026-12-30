@@ -101,6 +101,22 @@ test("however its call ends, each operation makes that one call, and answers, re
   }
 });
 
+test("what Paseo refuses an account rejects as refused instead of taking a fallback, except a provider's name", async () => {
+  const refusal = Object.assign(new Error("out of scope"), { code: "access_denied", requestId: "r", userMessage: "out of scope" });
+  const denied = new Error("denied");
+  for (const name of ["agent", "tail", "isBackground", "sendContinue"] as const) {
+    const { ask, failed } = OPERATIONS[name];
+    const { value, logged } = await quietly(() => ask(createPaseoBinder()(all(fails(refusal)).raw, () => denied)).catch((error: unknown) => error));
+    assert.deepEqual([value === denied, logged], [true, []], name);
+    const busy = new Error("busy");
+    const ordinary = await quietly(() => ask(createPaseoBinder()(all(fails(busy)).raw, () => denied)));
+    assert.deepEqual(ordinary.value, (failed as (cause: unknown) => unknown)(busy), `${name}, an ordinary failure`);
+    const plugin = await quietly(() => ask(createPaseoBinder()(all(fails(refusal)).raw)));
+    assert.deepEqual(plugin.value, (failed as (cause: unknown) => unknown)(refusal), `${name}, the plugin's own connection`);
+  }
+  assert.deepEqual(await createPaseoBinder()(all(fails(refusal)).raw, () => denied).labels(), new Map());
+});
+
 test("an empty tail is quiet", async () => {
   const { value, logged } = await quietly(() => createPaseoBinder()(host({ tail: () => ({ entries: [] }) }).raw).tail("a1"));
   assert.deepEqual([value, logged], [[], []]);

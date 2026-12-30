@@ -134,7 +134,7 @@ try {
     await writeDaemonHome(sandbox.home, { recoveryMark: 'unused', providers: await providerConfig({ root, suites: [provider], binaries: { [provider]: binary }, modelUrl, proxyUrl }) });
     await resources.start();
     await session.openWorkspace('UAR simulation');
-    for (const { id, run } of suiteChecks({ suite, provider })) await timed(id, () => run(context));
+    for (const { id, run } of suiteChecks({ suite, provider, paseo: paseoVersion })) await timed(id, () => run(context));
   }, { deadlineMs: DEADLINE_MS[suite] });
 } catch (error) {
   failure = error;

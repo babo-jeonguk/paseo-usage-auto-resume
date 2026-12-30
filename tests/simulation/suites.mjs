@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { limitWith } from '../../e2e/support/providers.mjs';
+import { compareStableVersions } from './paseo-versions.mjs';
 
 const noted = ({ note, evidence }) => ({ evidence, note: note ? 'limit-replayed-and-reserved-again' : undefined });
 
@@ -47,6 +48,7 @@ const checks = {
     assert.equal(job.background, true);
     return noted(await scenario.tick(provider, agent, job));
   },
+  'shared-access': ({ host, scenario, provider }) => scenario.sharedAccess(host, provider, 'Shared host'),
   async 'log-clean'({ session: s }) {
     const { lines, bad } = await s.pluginErrors();
     assert.deepEqual(bad, []);
@@ -62,8 +64,11 @@ const SUITES = {
 };
 export const suiteNames = Object.keys(SUITES);
 
-export function suiteChecks({ suite, provider }) {
-  return [...SUITES[suite], ...(suite === 'full' && provider === 'claude' ? ['background'] : []), 'log-clean'].map((id) => ({ id, run: checks[id] }));
+export function suiteChecks({ suite, provider, paseo }) {
+  const claude = provider === 'claude';
+  // Paseo 0.23 is the first with accounts, and what they may do does not depend on the provider.
+  const shared = claude && suite !== 'upgrade' && compareStableVersions(paseo, '0.23.0') >= 0;
+  return [...SUITES[suite], ...(claude && suite === 'full' ? ['background'] : []), ...(shared ? ['shared-access'] : []), 'log-clean'].map((id) => ({ id, run: checks[id] }));
 }
 // `released` is judged after the run gave up its processes and ports.
 export const expectedChecks = (lane) => [...suiteChecks(lane).map(({ id }) => id), 'released'];

@@ -7,6 +7,7 @@ import type { PluginHookEvents } from "@getpaseo/plugin/server";
 import { DEFAULT_PROVIDER_SETTINGS, DEFAULT_RESUME_SETTINGS, type ProviderSettings, type ResumeSettings } from "../shared/settings";
 import type { AccountRequest } from "./accounts/account-request";
 import { createHistoryStore } from "./reservations/history";
+import { callerPaseo } from "./paseo/access";
 import { createPaseoBinder } from "./paseo/paseo-adapter";
 import type { ResumeJob } from "./reservations/reservation-row";
 import { createResumer } from "./resumer";
@@ -47,7 +48,7 @@ export async function world(t: TestContext, given: Partial<World> & { rows?: Res
     pendingPermissions: [], attentionReason: null, archivedAt: null, labels: {}, ...now.agents[id],
   });
   const bind = createPaseoBinder();
-  const host = (name = "") => bind(rawPaseo({
+  const connection = (name: string, access: { permissions: readonly string[]; refuses(request: string): boolean } = { permissions: [], refuses: () => false }) => rawPaseo({
     list: () => ({ entries: Object.keys(now.agents).map((id) => ({ agent: snapshot(id), project: null })) }),
     agent: (id) => (now.agents[id as string] ? { agent: snapshot(id as string), project: null } : null),
     tail: (id) => ({ error: null, entries: (now.timelines[id as string] ?? []).map((item, seqStart) => ({ item, seqStart, timestamp: PROMPTED })) }),
@@ -55,7 +56,17 @@ export async function world(t: TestContext, given: Partial<World> & { rows?: Res
     send: () => now.send(),
     config: () => ({ config: { providers: now.providers } }),
     providers: () => ({ entries: [] }),
-  }, (request, args) => { trace.push([name + request, ...(request.startsWith("send ") ? args.slice(1) : args).map((arg) => JSON.stringify(arg))].join(" ")); }));
+    access: () => ({ currentAccount: { permissions: access.permissions } }),
+  }, (request, args) => {
+    trace.push([name + request, ...(request.startsWith("send ") ? args.slice(1) : args).map((arg) => JSON.stringify(arg))].join(" "));
+    if (access.refuses(request)) throw Object.assign(new Error("out of scope"), { code: "access_denied", requestId: "r", userMessage: "out of scope" });
+  });
+  const host = (name = "") => bind(connection(name));
+  /** A request of an account that may change conversations, until `refuses` says otherwise. */
+  const caller = (name: string, refuses: (request: string) => boolean = () => false) => {
+    const permissions = ["workspace.read", "workspace.write"];
+    return callerPaseo(bind, { paseo: connection(name, { permissions, refuses }), account: { permissions } }, host("plugin "));
+  };
   const files = createJobStore(join(dir, "jobs.json"));
   const save = async (rows: ResumeJob[] = []) => { for (const row of rows) await files.update(row.agentId, () => row); };
   await save(given.rows);
@@ -85,7 +96,7 @@ export async function world(t: TestContext, given: Partial<World> & { rows?: Res
     readCodexConfig: async () => { await step("codex config"); return { config: now.codexConfig }; },
   });
   return {
-    now, trace, errors, asked, launched, snapshot, resumer, host, save, rows: () => files.list(), clear: () => { trace.length = 0; },
+    now, trace, errors, asked, launched, snapshot, resumer, host, caller, save, rows: () => files.list(), clear: () => { trace.length = 0; },
     results: async () => (await history.list()).map((entry) => [entry.outcome, entry.reason].filter(Boolean).join("/")),
   };
 }

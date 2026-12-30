@@ -47,6 +47,14 @@ test("results are listed newest first with an ID and the time they were recorded
   assert.deepEqual((await open().list()).map((row) => row.agentId), ["a2", "a1"], "survives a restart");
 });
 
+test("a recorded result announces its conversation", async () => {
+  const changes: string[] = [];
+  const history = createHistoryStore({ path, now: () => clock, onChange: (agentId) => { changes.push(agentId); } });
+  await history.append(entry("a1"));
+  await history.append(entry("a2"));
+  assert.deepEqual(changes, ["a1", "a2"]);
+});
+
 test("results older than 24 hours are dropped", async () => {
   const history = open();
   await history.append(entry("old"));

@@ -30,7 +30,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsx --import ./server/accounts/test-home.ts --test \"*.test.ts\" \"client/**/*.test.ts\" \"server/**/*.test.ts\" \"shared/**/*.test.ts\" \"scripts/**/*.test.ts\" \"tests/**/*.test.mjs\"",
+    "test": "tsx --import ./server/accounts/test-home.ts --test \"*.test.ts\" \"client/**/*.test.ts\" \"server/**/*.test.ts\" \"shared/**/*.test.ts\" \"scripts/**/*.test.ts\" \"tests/**/*.test.mjs\" \"tests/changes.test.ts\" \"tests/access.test.ts\"",
     "test:focus": "tsx --import ./server/accounts/test-home.ts --test",
     "test:bundle": "node tests/simulation/bundle.mjs",
     "test:simulation": "node tests/simulation/run.mjs",

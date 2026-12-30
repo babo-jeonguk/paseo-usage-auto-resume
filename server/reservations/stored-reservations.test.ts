@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { AccountDenied, type Account } from "../paseo/access";
 import { canceled, NEW_MESSAGE } from "./decisions";
 import { createHistoryStore, type HistoryRecord } from "./history";
 import type { Plan, Stop } from "./reservation";
@@ -25,7 +26,7 @@ const stop = (fields: Partial<Stop> = {}): Stop => ({
 });
 const fullPin = ({ id, dueAt }: ResumeJob) => ({ id, dueAt });
 
-async function fixture(t: TestContext, seed?: ResumeJob, options: { append?: (record: HistoryRecord) => Promise<void> } = {}) {
+async function fixture(t: TestContext, seed?: ResumeJob, options: { append?: (record: HistoryRecord) => Promise<void>; now?: () => Date } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "usage-auto-resume-rows-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const order: string[] = [];
@@ -43,7 +44,7 @@ async function fixture(t: TestContext, seed?: ResumeJob, options: { append?: (re
   order.length = 0;
   return {
     store, put, order, said,
-    rows: createStoredReservations({ store, history, now: () => NOW, random: () => 0 }),
+    rows: createStoredReservations({ store, history, now: options.now ?? (() => NOW), random: () => 0 }),
     row: async () => (await store.list()).find((entry) => entry.agentId === "a1") ?? null,
     results: async () => (await kept.list()).reverse().map(({ id: _id, at: _at, ...entry }) => entry),
   };
@@ -336,4 +337,84 @@ test("a new time turns the reservation on and stays inside its window", async (t
   assert.deepEqual(await f.rows.reschedule("a1", fullPin(job()), "2026-10-06T09:00:00Z"), { changed: true, dueAt: LATER });
   const stored = (await f.row())!;
   assert.deepEqual([stored.dueAt, stored.enabled, stored.userChosenTime], [LATER, true, true]);
+});
+
+type Rows = Awaited<ReturnType<typeof fixture>>["rows"];
+const CHANGES: Record<string, {
+  make(rows: Rows, account: Account): Promise<unknown>; answers: unknown; refused?: unknown; stores: Partial<ResumeJob>;
+}> = {
+  "a switch": { make: (rows, account) => rows.setEnabled("a1", fullPin(job()), false, account), answers: true, stores: { enabled: false } },
+  "a time": { make: (rows, account) => rows.reschedule("a1", fullPin(job()), LATER, account), answers: { changed: true, dueAt: LATER }, stores: { dueAt: LATER, userChosenTime: true } },
+  "extra instructions": { make: (rows, account) => rows.setNote("a1", { id: "A" }, "go on", account), answers: { changed: true }, stores: { note: "go on" } },
+  "a bulk switch": {
+    make: (rows, account) => rows.setAllEnabled(false, [{ agentId: "a1", ...fullPin(job()) }], account), answers: 1, refused: 0, stores: { enabled: false },
+  },
+};
+const neighbour = job({ id: "B", agentId: "a2" });
+async function withNeighbour(t: TestContext) {
+  const f = await fixture(t, job());
+  await f.store.update("a2", () => neighbour);
+  f.order.length = 0;
+  return f;
+}
+const storedRows = async (f: Awaited<ReturnType<typeof fixture>>) =>
+  present((await f.store.list()).sort((a, b) => a.id.localeCompare(b.id)));
+const accountOf = (confirm: (agentId: string) => Promise<() => boolean>): Account => ({
+  write: true, readable: async () => new Map(),
+  confirm: async (agentId, need) => { assert.equal(need, "write"); return confirm(agentId); },
+});
+
+test("an account's change is stored on access that still counts then, and is confirmed again when it waited too long", { timeout: 5000 }, async (t) => {
+  for (const [name, { make, answers, stores }] of Object.entries(CHANGES)) {
+    const f = await withNeighbour(t);
+    let confirmed = 0;
+    const account = accountOf(async () => {
+      // Other changes must go on while Paseo is asked: this read waits for the same queue.
+      await f.store.row("a1");
+      confirmed += 1;
+      const late = confirmed < 3;
+      return () => !late;
+    });
+    assert.deepEqual(await make(f.rows, account), answers, name);
+    assert.equal(confirmed, 3, name);
+    assert.deepEqual(f.order, ["jobs"], name);
+    assert.deepEqual(await storedRows(f), present([job(stores), neighbour]), name);
+  }
+});
+
+test("a refused change leaves the reservation as it is, also when access ends while it waits", async (t) => {
+  for (const [name, { make, refused = new AccountDenied() }] of Object.entries(CHANGES)) {
+    for (const allowed of [0, 1]) {
+      const f = await withNeighbour(t);
+      let confirmed = 0;
+      const account = accountOf(async () => {
+        if (confirmed++ >= allowed) throw new AccountDenied();
+        return () => false;
+      });
+      assert.deepEqual(await make(f.rows, account).catch((error: unknown) => error), refused, name);
+      assert.deepEqual([await storedRows(f), f.order, await f.results()], [present([job(), neighbour]), [], []], name);
+    }
+  }
+});
+
+test("a new time is judged when it is stored, not when the account asked for it", async (t) => {
+  let at = NOW;
+  const f = await fixture(t, job(), { now: () => at });
+  const account = accountOf(async () => { at = new Date("2026-10-06T00:01:00.000Z"); return yes; });
+  assert.deepEqual(await f.rows.reschedule("a1", fullPin(job()), "2026-10-06T00:01:30.000Z", account),
+    { changed: false, reason: "too-early", earliest: "2026-10-06T00:02:00.000Z" });
+  assert.deepEqual(present(await f.row()), present(job()));
+});
+
+test("a bulk switch passes over refused conversations, counts the rest and stops at a failed check", async (t) => {
+  const f = await fixture(t, job());
+  await f.store.update("a2", () => job({ id: "B", agentId: "a2" }));
+  const pins = [{ agentId: "a1", ...fullPin(job()) }, { agentId: "a2", id: "B", dueAt: DUE }];
+  const enabled = async () => Object.fromEntries((await f.store.list()).map((row) => [row.agentId, row.enabled]));
+  const busy = new Error("busy");
+  await assert.rejects(f.rows.setAllEnabled(false, pins, accountOf(async () => { throw busy; })), (error) => error === busy);
+  assert.deepEqual(await enabled(), { a1: true, a2: true });
+  const account = accountOf(async (agentId) => { if (agentId === "a1") throw new AccountDenied(); return yes; });
+  assert.equal(await f.rows.setAllEnabled(false, pins, account), 1);
+  assert.deepEqual(await enabled(), { a1: true, a2: false });
 });
