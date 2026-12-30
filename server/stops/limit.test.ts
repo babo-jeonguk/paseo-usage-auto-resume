@@ -350,7 +350,7 @@ test("one notice read as a provider's structured error and as a notice in the tu
     ["(Retry after 5m) only if capacity returns", null, iso("03:05:00")],
     ["(Retry after 5m) or 10m", null, iso("03:05:00")],
     ["(Retry after 1h) or 60m", iso("04:00:00"), iso("04:00:00")],
-    ["Gateway (limit (retry after 5m))", iso("03:05:00"), iso("03:05:00")],
+    ["Gateway (limit (retry after 5m )\t)", iso("03:05:00"), iso("03:05:00")],
     ["(Resets 3pm (Asia/Seoul))", iso("06:00:00"), iso("06:00:00")],
     ["Resets at 2026-10-06T05:30:00Z", iso("05:30:00"), iso("05:30:00")],
     ["Resets at 2026-10-06T01:00:00Z", iso("01:00:00"), iso("01:00:00")],
