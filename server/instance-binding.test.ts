@@ -7,7 +7,10 @@ import { test, type TestContext } from "node:test";
 import { createResumer } from "./resumer";
 import { createSubscriptionReader } from "./accounts/subscription";
 import type { SubscriptionReader } from "./accounts/account-request";
-import { scriptedPaseo } from "./paseo/test-paseo";
+import { rawPaseo, scriptedPaseo } from "./paseo/test-paseo";
+import { callerPaseo, type CallerPaseo } from "./paseo/access";
+import { createPaseoBinder } from "./paseo/paseo-adapter";
+import { discoverGateway, discoverProviders } from "./accounts/providers";
 import type { PaseoAgent } from "./paseo/paseo-types";
 import { createJobStore } from "./reservations/store";
 import { DEFAULT_PROVIDER_SETTINGS } from "../shared/settings";
@@ -124,11 +127,11 @@ async function fixture(t: TestContext, cli: "claude" | "codex" = "claude", sourc
       error: { code: "rate_limit", message: message(hours) } } };
     return app.onTurnEnded(event as unknown as Parameters<typeof app.onTurnEnded>[0], paseo);
   };
-  const manual = async () => {
+  const manual = async (as: CallerPaseo = paseo) => {
     const j = await row();
-    return app.resumeNow(paseo, agent.id, { id: j.id, dueAt: j.dueAt });
+    return app.resumeNow(as, agent.id, { id: j.id, dueAt: j.dueAt });
   };
-  return { state, path, root, a, b, sent, probed, checked, rows, row, open, stop, manual,
+  return { state, path, root, a, b, sent, probed, checked, rows, row, open, stop, manual, paseo, agent,
     restart: async () => { app = build(); await app.attach(paseo); },
     scan: async (origin: "startup" | "background" | "direct" = "direct") => {
       if (origin === "background") await app.attach(paseo);
@@ -968,3 +971,42 @@ test("a failed last native read delays a pinless added login without saving the 
     });
   }
 });
+
+for (const source of ["oauth_token", "api_key"] as const) {
+  test(`a workspace writer resumes a verified Claude ${source} without snapshot access`, async t => {
+    const f = await fixture(t, "claude", source);
+    if (source === "api_key") f.state.url = gateway;
+    await f.open();
+    await f.stop();
+    assert.ok((await f.row()).identity);
+    const permissions = ["workspace.read", "workspace.write"];
+    const refused = Object.assign(new Error("refused"), {
+      code: "access_denied", requestId: "req", userMessage: "refused",
+    });
+    const asked: string[] = [], delivered: unknown[] = [];
+    const raw = rawPaseo({
+      agent: id => id === f.agent.id ? { agent: f.agent, project: null } : null,
+      access: () => ({ currentAccount: { permissions } }),
+      config: () => { throw refused; },
+      providers: () => { throw refused; },
+      tail: () => ({ entries: [], error: null }),
+      send: id => { delivered.push(id); },
+    }, request => { asked.push(request); });
+    const caller = callerPaseo(createPaseoBinder(), { paseo: raw, account: { permissions } }, f.paseo);
+    f.state.exists = false;
+    assert.deepEqual(await f.manual(caller), { result: "unverified", waiting: "auth" });
+    assert.deepEqual(delivered, []);
+    f.state.exists = true;
+    const from = f.checked.length;
+    assert.deepEqual(await f.manual(caller), { result: "sent" });
+    assert.deepEqual(f.checked.slice(from).map(r => r.mode), ["usage", "identity"]);
+    assert.deepEqual(delivered, [f.agent.id]);
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.probed, []);
+    for (const op of ["access", "agent agent", "tail agent", "send agent"]) assert.ok(asked.includes(op), op);
+    assert.ok(!asked.includes("providers") && !asked.includes("config"));
+    await assert.rejects(discoverProviders(caller), e => e === refused);
+    assert.deepEqual(await discoverGateway(caller, { id: "work", cli: "claude" }), { url: null });
+    assert.deepEqual(await caller.labels(), new Map());
+  });
+}
