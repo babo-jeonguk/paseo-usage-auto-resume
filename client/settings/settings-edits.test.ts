@@ -4,6 +4,7 @@ import {
   DEFAULT_PROVIDER_SETTINGS,
   DEFAULT_RESUME_SETTINGS,
   isProviderOn,
+  providerChoice,
   type ProviderSettings,
   type ResumeSettings,
   type TrustedGateways,
@@ -132,7 +133,7 @@ test("a switch saves the whole document it was shown with, at that revision", as
     },
     revision: "r2",
   });
-  const off = shown.provider(mine).save(false);
+  const off = shown.provider(mine).save("off");
   assert.deepEqual(p.doc.writes, [
     {
       op: "save",
@@ -161,7 +162,7 @@ test("a switch saves the whole document it was shown with, at that revision", as
   });
   await p.doc.answer(true);
   assert.deepEqual(p.said, [
-    "success: My Codex turned off",
+    "success: My Codex set to Off",
     "success: Background agents turned on",
   ]);
 
@@ -186,7 +187,7 @@ test("a failed save is told once, beside its own control, when its error arrives
     }),
   );
   const tick = p.edits.snapshot();
-  const saved = p.ready().provider(mine).save(false);
+  const saved = p.ready().provider(mine).save("off");
   await p.doc.answer(false);
   assert.equal(await saved, false);
   assert.ok(repaints > 0 && p.edits.snapshot() !== tick);
@@ -201,7 +202,7 @@ test("a failed save is told once, beside its own control, when its error arrives
   for (let i = 0; i < 3; i++) {
     const shown = p.ready();
     assert.deepEqual(shown.provider({ ...mine }).note, {
-      message: "Couldn’t turn off My Codex. Try again.",
+      message: "Couldn’t set My Codex to Off. Try again.",
       reload: null,
     });
     assert.deepEqual(
@@ -211,7 +212,7 @@ test("a failed save is told once, beside its own control, when its error arrives
   }
   assert.deepEqual(p.said, [
     "warn: [usage-auto-resume] settings save failed: EACCES /secret/path",
-    "error: Couldn’t turn off My Codex. Try again.",
+    "error: Couldn’t set My Codex to Off. Try again.",
   ]);
 
   void p.ready().background.save(true);
@@ -237,7 +238,7 @@ test("a failed save is told once, beside its own control, when its error arrives
 
 test("a render keeps its own failure and error when another save fails before its effects run", async (t) => {
   const p = providers(t);
-  void p.ready().provider(mine).save(false);
+  void p.ready().provider(mine).save("off");
   await p.doc.answer(false);
   p.doc.publish({ saveError: CONFLICT });
   const late = p.bind();
@@ -288,7 +289,7 @@ test("a conflict offers Reload, which clears the note and resends nothing", asyn
 test("one document's failure never shows for the other", async (t) => {
   const p = providers(t),
     r = resume(t);
-  void p.ready().provider({ id: "prompt", label: "Prompt" }).save(false);
+  void p.ready().provider({ id: "prompt", label: "Prompt" }).save("off");
   void r.ready().prompt.save("x", () => {});
   await r.doc.answer(true);
   await p.doc.answer(false);
@@ -427,7 +428,7 @@ test("a failed reset stays readable once the settings cannot be read at all", as
 
 test("a provider named like another control of the screen shares no failure with it", async (t) => {
   const named = (id: string) => ({ id, label: `My ${id}` });
-  const off = (id: string) => `Couldn’t turn off My ${id}. Try again.`;
+  const off = (id: string) => `Couldn’t set My ${id} to Off. Try again.`;
   const failing = async (p: ReturnType<typeof providers>, save: Promise<boolean>) => {
     await p.doc.answer(false);
     assert.equal(await save, false);
@@ -445,7 +446,7 @@ test("a provider named like another control of the screen shares no failure with
   });
   await t.test("the provider beside the background card fails", async (t) => {
     const p = providers(t);
-    await failing(p, p.ready().provider(named("background")).save(false));
+    await failing(p, p.ready().provider(named("background")).save("off"));
     const shown = p.ready();
     assert.deepEqual(
       [told(shown.provider(named("background")).note), told(shown.background.note)],
@@ -467,7 +468,7 @@ test("a provider named like another control of the screen shares no failure with
   });
   await t.test("the provider fails and the settings are damaged afterwards", async (t) => {
     const p = providers(t);
-    await failing(p, p.ready().provider(named("reset")).save(false));
+    await failing(p, p.ready().provider(named("reset")).save("off"));
     p.doc.publish({ status: "invalid" });
     assert.equal(p.render().documentReset.note, null);
     p.doc.publish({ status: "ready" });
@@ -568,7 +569,7 @@ test("turning a provider off or on keeps every other value, and one already so i
   const p = providers(t, before);
   const claude = { id: "claude", label: "Claude" },
     codex = { id: "codex", label: "Codex" };
-  const off = await saved(p, (shown) => shown.provider(claude).save(false));
+  const off = await saved(p, (shown) => shown.provider(claude).save("off"));
   assert.deepEqual(off, {
     disabledProviders: ["claude", "codex"],
     manualProviders: [],
@@ -576,9 +577,9 @@ test("turning a provider off or on keeps every other value, and one already so i
     trustedGateways,
   });
   assert.equal(isProviderOn("claude", off), false);
-  assert.deepEqual(await saved(p, (shown) => shown.provider(claude).save(true)), before);
-  assert.deepEqual(await saved(p, (shown) => shown.provider(codex).save(false)), before);
-  assert.deepEqual(await saved(p, (shown) => shown.provider(claude).save(true)), before);
+  assert.deepEqual(await saved(p, (shown) => shown.provider(claude).save("automatic")), before);
+  assert.deepEqual(await saved(p, (shown) => shown.provider(codex).save("off")), before);
+  assert.deepEqual(await saved(p, (shown) => shown.provider(claude).save("automatic")), before);
   assert.equal(p.doc.writes.length, 4);
 });
 
@@ -613,4 +614,39 @@ test("a provider's gateway list replaces its own entry, on another CLI too, and 
     await saved(p, (shown) => shown.trustedGateways(onCodex).save([], "removed")),
     before,
   );
+});
+
+test("each choice is saved in its own list, keeps the other providers and says which was saved", async (t) => {
+  const before: ProviderSettings = {
+    disabledProviders: ["zeta"],
+    manualProviders: ["alpha"],
+    resumeBackground: true,
+    trustedGateways: { other: { cli: "codex", urls: ["http://127.0.0.1:8080"] } },
+  };
+  const p = providers(t, before);
+  const choose = (choice: "automatic" | "manual" | "off") =>
+    saved(p, (shown) => shown.provider(mine).save(choice));
+  assert.deepEqual(await choose("manual"), { ...before, manualProviders: ["alpha", "mine"] });
+  assert.deepEqual(await choose("off"), { ...before, disabledProviders: ["mine", "zeta"] });
+  assert.deepEqual(await choose("manual"), { ...before, manualProviders: ["alpha", "mine"] });
+  assert.deepEqual(await choose("automatic"), before);
+  assert.deepEqual(p.said, [
+    "success: My Codex set to Manual",
+    "success: My Codex set to Off",
+    "success: My Codex set to Manual",
+    "success: My Codex set to Automatic",
+  ]);
+});
+
+test("a choice that could not be saved says so and leaves the saved choice", async (t) => {
+  const p = providers(t, { manualProviders: ["mine"] });
+  const saving = p.ready().provider(mine).save("automatic");
+  await p.doc.answer(false);
+  assert.equal(await saving, false);
+  p.doc.publish({ saveError: "no" });
+  assert.equal(
+    told(p.ready().provider(mine).note),
+    "Couldn’t set My Codex to Automatic. Try again.",
+  );
+  assert.equal(providerChoice("mine", p.doc.render().values), "manual");
 });

@@ -1,5 +1,12 @@
 import type { DiscoveredProvider } from "../../shared/rpc";
 import { DEFAULT_CONTINUE_PROMPT } from "../../shared/prompt";
+import type { ProviderChoice } from "../../shared/settings";
+
+export const PROVIDER_CHOICE_LABELS: Record<ProviderChoice, string> = {
+  automatic: "Automatic",
+  manual: "Manual",
+  off: "Off",
+};
 
 export function sortProviders(providers: readonly DiscoveredProvider[]): DiscoveredProvider[] {
   const rank = (provider: DiscoveredProvider) => (provider.id === provider.cli ? 0 : 1);

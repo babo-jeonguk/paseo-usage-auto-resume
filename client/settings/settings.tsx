@@ -9,13 +9,15 @@ import {
   SettingsAction,
   SettingsCard,
   SettingsSection,
+  SettingsSelect,
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Text, View } from "react-native";
 import { listProvidersRpc, listScheduledRpc } from "../../shared/rpc";
 import {
-  isProviderOn,
+  PROVIDER_CHOICES,
+  providerChoice,
   providerSettings,
   ProviderSettingsSchema,
   USAGE_SOURCES,
@@ -26,7 +28,7 @@ import { jobsQueryKey } from "../common/query-keys";
 import { ResumeSettings } from "./resume-settings";
 import { SaveFailureNote } from "./save-failure-note";
 import type { ProviderEdits } from "./settings-edits";
-import { providerHint, sortProviders } from "./settings-values";
+import { PROVIDER_CHOICE_LABELS, providerHint, sortProviders } from "./settings-values";
 import { headingText, mutedText, unsizedText } from "../common/text-styles";
 import { useProviderEdits } from "./use-settings-edits";
 
@@ -40,6 +42,11 @@ const CLI_NAMES = {
   opencode: "OpenCode",
 } as const;
 
+const CHOICE_OPTIONS = PROVIDER_CHOICES.map((value) => ({
+  label: PROVIDER_CHOICE_LABELS[value],
+  value,
+}));
+
 function useProviders(hostId: string) {
   const listProviders = useRpc(listProvidersRpc);
   return useQuery({
@@ -49,7 +56,7 @@ function useProviders(hostId: string) {
   });
 }
 
-function ProviderSwitches({
+function ProviderChoices({
   settings,
   edits,
   providers,
@@ -105,8 +112,9 @@ function ProviderSwitches({
           Automatic resume
         </Text>
         <Text style={mutedText(theme)}>
-          Choose which providers continue after a usage limit. Turning one off cancels its pending
-          reservations.
+          Choose what each provider does after a usage limit. Automatic continues on its own, Manual
+          waits for you, and Off cancels its pending reservations. Manual does not apply to overload
+          retries.
         </Text>
       </View>
       <SettingsSection title="Background agents">
@@ -130,13 +138,17 @@ function ProviderSwitches({
           <SettingsSection key={cli} title={CLI_NAMES[cli]}>
             <SettingsCard>
               {rows.map(({ provider, control }) => {
-                const on = isProviderOn(provider.id, settings.values);
+                const choice = providerChoice(provider.id, settings.values);
                 return (
                   <View key={provider.id}>
-                    <SettingsSwitch
+                    <SettingsSelect
                       label={provider.label}
-                      hint={providerHint(provider, on ? (pending.get(provider.id) ?? 0) : 0)}
-                      value={on}
+                      hint={providerHint(
+                        provider,
+                        choice === "off" ? 0 : (pending.get(provider.id) ?? 0),
+                      )}
+                      value={choice}
+                      options={CHOICE_OPTIONS}
                       onValueChange={(value) => void control.save(value)}
                       disabled={settings.saving}
                     />
@@ -190,7 +202,7 @@ export function ProviderSettingsScreen({ theme, host }: PluginSurfaceProps) {
           {settings.status === "ready" ? (
             ready ? (
               <View style={{ gap: 16 }}>
-                <ProviderSwitches
+                <ProviderChoices
                   {...ready}
                   providers={providers}
                   gateways={gateways}
@@ -213,7 +225,7 @@ export function ProviderSettingsScreen({ theme, host }: PluginSurfaceProps) {
                 {edits.status === "invalid" ? (
                   <SettingsAction
                     label="Reset provider settings"
-                    hint="Turns every Claude, Codex, Antigravity, and OpenCode provider back on and removes trusted gateways."
+                    hint="Sets every Claude, Codex, Antigravity, and OpenCode provider back to Automatic and removes trusted gateways."
                     actionLabel="Reset"
                     disabled={settings.saving}
                     onPress={() => void edits.documentReset.save()}

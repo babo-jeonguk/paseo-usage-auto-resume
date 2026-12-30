@@ -19,6 +19,13 @@ test("a provider switch that could not be turned on names the provider", () => {
   });
 });
 
+test("a provider choice that could not be saved names the provider and the choice", () => {
+  assert.deepEqual(saveFailure("boom", { kind: "choice", label: "Codex", choice: "Manual" }), {
+    message: "Couldn’t set Codex to Manual. Try again.",
+    reload: false,
+  });
+});
+
 test("a named setting that could not be saved is named", () => {
   assert.deepEqual(saveFailure("boom", { kind: "named", name: "continue prompt" }), {
     message: "Couldn’t save the continue prompt. Try again.",
