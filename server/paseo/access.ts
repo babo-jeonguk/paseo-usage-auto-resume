@@ -15,8 +15,14 @@ export class AccountDenied extends Error {
 
 export interface Account {
   readonly write: boolean;
-  /** Rejects with `AccountDenied` when refused. The answer says whether the confirmation still counts. */
-  confirm(agentId: string, need: "read" | "write"): Promise<() => boolean>;
+  /** Rejects with `AccountDenied` when refused. */
+  confirmRead(agentId: string): Promise<void>;
+  /**
+   * Offer `accept` the decision where the row is read or written: it runs only while the confirmation still counts.
+   * Otherwise access is confirmed again and `attempt` starts over, so nothing outside the decision may take effect in
+   * it. Rejects with `AccountDenied` when refused.
+   */
+  withWrite<T>(agentId: string, attempt: (accept: (decide: () => T) => void) => Promise<void>): Promise<T>;
   /** `project` of each conversation the account may read, all of them read at one moment. */
   readable<T>(agentIds: readonly string[], project: (read: AgentRead) => Promise<T>): Promise<Map<string, T>>;
 }
@@ -90,9 +96,21 @@ export function callerPaseo(
     throw new AccountDenied();
   };
 
-  const confirm = async (agentId: string, need: "read" | "write"): Promise<() => boolean> => {
-    const { at } = await reach(agentId, need);
-    return () => elapsed() - at <= ACCESS_CONFIRMED_MS;
+  const confirmRead = async (agentId: string): Promise<void> => {
+    await reach(agentId, "read");
+  };
+
+  const withWrite = async <T>(
+    agentId: string, attempt: (accept: (decide: () => T) => void) => Promise<void>,
+  ): Promise<T> => {
+    for (;;) {
+      const { at } = await reach(agentId, "write");
+      const pass: { accepted?: { value: T } } = {};
+      await attempt(decide => {
+        if (elapsed() - at <= ACCESS_CONFIRMED_MS) pass.accepted = { value: decide() };
+      });
+      if (pass.accepted) return pass.accepted.value;
+    }
   };
 
   const readable = async <T>(agentIds: readonly string[], project: (read: AgentRead) => Promise<T>): Promise<Map<string, T>> => {
@@ -137,7 +155,8 @@ export function callerPaseo(
     providerVerification,
     account: {
       write,
-      confirm,
+      confirmRead,
+      withWrite,
       readable,
     },
   };

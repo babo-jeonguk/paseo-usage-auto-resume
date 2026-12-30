@@ -3,7 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { AccountDenied, type Account } from "../paseo/access";
+import { AccountDenied, callerPaseo, type Account } from "../paseo/access";
+import { createPaseoBinder } from "../paseo/paseo-adapter";
+import { rawPaseo, scriptedPaseo } from "../paseo/test-paseo";
 import { canceled, NEW_MESSAGE } from "./decisions";
 import { createHistoryStore, type HistoryRecord } from "./history";
 import { evidenceAtStop, type Plan, type Stop } from "./reservation";
@@ -359,25 +361,29 @@ async function withNeighbour(t: TestContext) {
 }
 const storedRows = async (f: Awaited<ReturnType<typeof fixture>>) =>
   present((await f.store.list()).sort((a, b) => a.id.localeCompare(b.id)));
-const accountOf = (confirm: (agentId: string) => Promise<() => boolean>): Account => ({
-  write: true, readable: async () => new Map(),
-  confirm: async (agentId, need) => { assert.equal(need, "write"); return confirm(agentId); },
-});
+/** An account that may change conversations. `reached` runs while Paseo is asked for one, and refuses it by throwing. */
+function accountOf(reached: (agentId: string) => Promise<void>, elapsed: () => number = () => 0): Account {
+  const permissions = ["workspace.read", "workspace.write"];
+  const raw = rawPaseo({
+    agent: async (id) => { await reached(id as string); return { agent: { id }, project: null }; },
+    access: () => ({ currentAccount: { permissions } }),
+  });
+  return callerPaseo(createPaseoBinder(), { paseo: raw, account: { permissions } }, scriptedPaseo({}), elapsed).account!;
+}
 
 test("an account's change is stored on access that still counts then, and is confirmed again when it waited too long", { timeout: 5000 }, async (t) => {
   for (const [name, { make, answers, stores }] of Object.entries(CHANGES)) {
     const f = await withNeighbour(t);
-    let confirmed = 0;
+    let confirmed = 0, clock = 0;
     const account = accountOf(async () => {
       // Other changes must go on while Paseo is asked: this read waits for the same queue.
       await f.store.row("a1");
       confirmed += 1;
-      const late = confirmed < 3;
-      return () => !late;
-    });
+    }, () => confirmed < 3 ? clock += 1_001 : clock);
     assert.deepEqual(await make(f.rows, account), answers, name);
     assert.equal(confirmed, 3, name);
     assert.deepEqual(f.order, ["jobs"], name);
+    assert.equal(f.said.length, 1, `${name}: only the accepted change is logged`);
     assert.deepEqual(await storedRows(f), present([job(stores), neighbour]), name);
   }
 });
@@ -386,11 +392,8 @@ test("a refused change leaves the reservation as it is, also when access ends wh
   for (const [name, { make, refused = new AccountDenied() }] of Object.entries(CHANGES)) {
     for (const allowed of [0, 1]) {
       const f = await withNeighbour(t);
-      let confirmed = 0;
-      const account = accountOf(async () => {
-        if (confirmed++ >= allowed) throw new AccountDenied();
-        return () => false;
-      });
+      let confirmed = 0, clock = 0;
+      const account = accountOf(async () => { if (confirmed++ >= allowed) throw new AccountDenied(); }, () => clock += 1_001);
       assert.deepEqual(await make(f.rows, account).catch((error: unknown) => error), refused, name);
       assert.deepEqual([await storedRows(f), f.order, await f.results()], [present([job(), neighbour]), [], []], name);
     }
@@ -400,7 +403,7 @@ test("a refused change leaves the reservation as it is, also when access ends wh
 test("a new time is judged when it is stored, not when the account asked for it", async (t) => {
   let at = NOW;
   const f = await fixture(t, job(), { now: () => at });
-  const account = accountOf(async () => { at = new Date("2026-10-06T00:01:00.000Z"); return yes; });
+  const account = accountOf(async () => { at = new Date("2026-10-06T00:01:00.000Z"); });
   assert.deepEqual(await f.rows.reschedule("a1", fullPin(job()), "2026-10-06T00:01:30.000Z", account),
     { changed: false, reason: "too-early", earliest: "2026-10-06T00:02:00.000Z" });
   assert.deepEqual(present(await f.row()), present(job()));
@@ -414,7 +417,7 @@ test("a bulk switch passes over refused conversations, counts the rest and stops
   const busy = new Error("busy");
   await assert.rejects(f.rows.setAllEnabled(false, pins, accountOf(async () => { throw busy; })), (error) => error === busy);
   assert.deepEqual(await enabled(), { a1: true, a2: true });
-  const account = accountOf(async (agentId) => { if (agentId === "a1") throw new AccountDenied(); return yes; });
+  const account = accountOf(async (agentId) => { if (agentId === "a1") throw new AccountDenied(); });
   assert.equal(await f.rows.setAllEnabled(false, pins, account), 1);
   assert.deepEqual(await enabled(), { a1: true, a2: false });
 });

@@ -49,7 +49,7 @@ export function createChangeSubscriptions(feed: ChangeFeed) {
           // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 require `account` and remove this check.
           if (subscriber.account) {
             try {
-              await subscriber.account.confirm(agentId, "read");
+              await subscriber.account.confirmRead(agentId);
             } catch (error) {
               if (error instanceof AccountDenied) return;
               finish({ error });

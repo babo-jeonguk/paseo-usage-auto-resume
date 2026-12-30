@@ -105,18 +105,18 @@ export function createStoredReservations(deps: {
     account: Account | undefined,
     decide: (current: ResumeJob | null, row: StoredRow | null) => Decision<T>,
   ): Promise<T> {
-    // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 remove the branch without an account and require
-    // `account` in the four changes.
+    // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 require account in the four changes and drop this branch.
     if (!account) return transact(agentId, decide);
-    for (;;) {
-      const counts = await account.confirm(agentId, "write");
-      const decided = await transact<{ value: T } | null>(agentId, (current, row) => {
-        if (!counts()) return { kind: "leave", result: null };
-        const decision = decide(current, row);
-        return { ...decision, result: { value: decision.result } };
-      });
-      if (decided !== null) return decided.value;
-    }
+    return account.withWrite<T>(agentId, accept =>
+      transact<void>(agentId, (current, row) => {
+        let change: Decision<void> = { kind: "leave", result: undefined };
+        accept(() => {
+          const next = decide(current, row);
+          change = { ...next, result: undefined };
+          return next.result;
+        });
+        return change;
+      }));
   }
 
   async function plan(

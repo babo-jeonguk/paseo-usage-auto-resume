@@ -319,12 +319,14 @@ export function createResumer(options: {
 
   async function resumeNow(paseo: CallerPaseo, agentId: string, pin: Required<Pin>): Promise<ResumeNowResult> {
     await ready();
-    let job: ResumeJob | null, counts: (() => boolean) | undefined;
-    // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 require `paseo.account` and remove `counts &&`.
-    do {
-      counts = await paseo.account?.confirm(agentId, "write");
-      job = (await rows.list()).find((entry) => entry.agentId === agentId) ?? null;
-    } while (counts && !counts());
+    const find = (entries: ResumeJob[]) => entries.find(entry => entry.agentId === agentId) ?? null;
+    // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 require the account and retain only withWrite.
+    const job = paseo.account
+      ? await paseo.account.withWrite<ResumeJob | null>(agentId, async accept => {
+        const current = find(await rows.list());
+        accept(() => current);
+      })
+      : find(await rows.list());
     const state = pinned(job, pin);
     if (!job || state !== "pending") return { result: state === "pending" ? "changed" : state };
     log(`resume now requested for ${agentId}`);
