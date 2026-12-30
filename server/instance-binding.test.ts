@@ -18,6 +18,7 @@ import { DEFAULT_PROVIDER_SETTINGS } from "../shared/settings";
 const start = new Date("2026-12-28T10:00:00Z");
 const gateway = "https://gateway.example/v1";
 const hour = 3_600_000;
+const privateLabel = "Private work";
 const hash = (...parts: (string | null)[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 
 async function fixture(t: TestContext, cli: "claude" | "codex" = "claude", source = "oauth_token") {
@@ -49,19 +50,20 @@ async function fixture(t: TestContext, cli: "claude" | "codex" = "claude", sourc
   const entry = () => ({ extends: cli, env: { ...(state.added ? {} : { [homeKey]: state.folder }), ...state.env },
     ...(state.added ? { instanceSettings: settings() } : {}) });
   const message = (hours: number) => "Usage limit reached. Retry in " + hours + (hours === 1 ? " hour." : " hours.");
+  const serviceAsked: string[] = [];
   const paseo = scriptedPaseo({
     configuration: [() => {
       if (state.failConfiguration) throw Error("configuration unavailable");
       return { config: { providers: { work: entry() } } };
     }],
-    providers: [() => ({ entries: [{ provider: "work", instanceSettings: {
+    providers: [() => ({ entries: [{ provider: "work", label: privateLabel, instanceSettings: {
       values: settings(), secretStatus: { oauthToken: state.exists, apiKey: state.exists } } }] })],
     scanCandidates: [() => ({ entries: state.scanning
       ? [{ agent: { ...agent, status: "closed" as const, lastError: message(1) } }] : [] })],
-    agent: [agent], isBackground: [false], labels: [new Map()],
+    agent: [agent], isBackground: [false], labels: [new Map([["work", privateLabel]])],
     tail: [async () => { const f = state.afterTail; state.afterTail = undefined; await f?.(); return []; }],
     sendContinue: [(id) => { sent.push(id); return { sent: true }; }],
-  });
+  }, call => { serviceAsked.push(call); });
   const seat = (env: NodeJS.ProcessEnv) => {
     const dir = env[homeKey];
     if (dir !== a && dir !== b) throw Error("wrong home");
@@ -131,7 +133,7 @@ async function fixture(t: TestContext, cli: "claude" | "codex" = "claude", sourc
     const j = await row();
     return app.resumeNow(as, agent.id, { id: j.id, dueAt: j.dueAt });
   };
-  return { state, path, root, a, b, sent, probed, checked, rows, row, open, stop, manual, paseo, agent,
+  return { state, path, root, a, b, sent, probed, checked, rows, row, open, stop, manual, paseo, agent, serviceAsked,
     restart: async () => { app = build(); await app.attach(paseo); },
     scan: async (origin: "startup" | "background" | "direct" = "direct") => {
       if (origin === "background") await app.attach(paseo);
@@ -985,10 +987,11 @@ for (const [source, closed] of [["oauth_token", false], ["api_key", false], ["oa
     });
     const asked: string[] = [], delivered: unknown[] = [];
     const raw = rawPaseo({
-      agent: id => id === f.agent.id ? { agent: { ...f.agent }, project: null } : null,
+      agent: id => id === f.agent.id ? { agent: { ...f.agent, workspaceId: "w1" }, project: null } : null,
       access: () => ({ currentAccount: { permissions } }),
       config: () => { throw refused; },
       providers: () => { throw refused; },
+      workspace: () => ({ background: false }),
       tail: async () => {
         if (f.agent.status === "closed") {
           f.agent.status = "idle";
@@ -999,21 +1002,41 @@ for (const [source, closed] of [["oauth_token", false], ["api_key", false], ["oa
       send: id => { delivered.push(id); },
     }, request => { asked.push(request); });
     const caller = callerPaseo(createPaseoBinder(), { paseo: raw, account: { permissions } }, f.paseo);
+    const serviceFrom = f.serviceAsked.length;
     f.state.exists = false;
     assert.deepEqual(await f.manual(caller), { result: "unverified", waiting: "auth" });
     assert.deepEqual(delivered, []);
+    assert.ok(asked.includes("access") && asked.includes("agent agent"));
+    assert.ok(f.serviceAsked.slice(serviceFrom).includes("providers"));
     f.state.exists = true;
     if (closed) f.agent.status = "closed";
-    const from = f.checked.length;
+    const from = f.checked.length, callerFrom = asked.length, positiveServiceFrom = f.serviceAsked.length;
     assert.deepEqual(await f.manual(caller), { result: "sent" });
     assert.deepEqual(f.checked.slice(from).map(r => r.mode), closed ? ["usage", "usage", "identity"] : ["usage", "identity"]);
     assert.deepEqual(delivered, [f.agent.id]);
     assert.deepEqual(f.sent, []);
     assert.deepEqual(f.probed, []);
-    for (const op of ["access", "agent agent", "tail agent", "send agent"]) assert.ok(asked.includes(op), op);
+    const positive = asked.slice(callerFrom);
+    for (const op of ["access", "agent agent", "workspace w1", "tail agent", "send agent"]) {
+      assert.ok(positive.includes(op), op);
+    }
+    assert.ok(f.serviceAsked.slice(positiveServiceFrom).includes("providers"));
     assert.ok(!asked.includes("providers") && !asked.includes("config"));
+    assert.deepEqual(f.serviceAsked.slice(serviceFrom).filter(op =>
+      ["agent", "background", "tail", "send", "labels"].includes(op)), []);
+
+    assert.equal((await f.paseo.providers()).entries.find(e => e.provider === "work")?.label, privateLabel);
+    assert.deepEqual(await f.paseo.labels(), new Map([["work", privateLabel]]));
     await assert.rejects(discoverProviders(caller), e => e === refused);
-    assert.deepEqual(await discoverGateway(caller, { id: "work", cli: "claude" }), { url: null });
+    if (source === "api_key") {
+      const selection = { id: "work", cli: "claude" } as const;
+      assert.deepEqual(await discoverGateway(f.paseo, selection), { url: gateway });
+      const before = asked.length;
+      assert.deepEqual(await discoverGateway(caller, selection), { url: null });
+      assert.deepEqual(asked.slice(before), ["providers"]);
+    }
+    const before = asked.length;
     assert.deepEqual(await caller.labels(), new Map());
+    assert.deepEqual(asked.slice(before), ["providers"]);
   });
 }
