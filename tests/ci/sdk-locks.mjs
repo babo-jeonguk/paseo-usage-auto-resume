@@ -169,10 +169,7 @@ export const plannedLanes = async (profile) => lanes(await readPins(), await loc
 async function resolvePatch(npm, version) {
   const folder = await mkdtemp(join(tmpdir(), "usage-sdk-lock-"));
   try {
-    // `npm run` exports the user's allow-scripts setting; npm reads it as a flag and fails.
-    const env = { ...process.env };
-    delete env.npm_config_allow_scripts;
-    const run = async (command, args, timeout) =>
+    const run = async (command, args, timeout, env) =>
       (
         await promisify(execFile)(command, args, {
           cwd: folder,
@@ -192,6 +189,9 @@ async function resolvePatch(npm, version) {
     for (const location of Object.keys(lock.packages))
       if (location.startsWith("node_modules/@getpaseo/")) delete lock.packages[location];
     await writeFile(join(folder, "package-lock.json"), JSON.stringify(lock));
+    // `npm run` exports the user's allow-scripts setting; npm reads it as a flag and fails.
+    const npmEnv = { ...process.env };
+    delete npmEnv.npm_config_allow_scripts;
     await run(
       process.execPath,
       [
@@ -206,6 +206,7 @@ async function resolvePatch(npm, version) {
         ...SDK_PACKAGES.map((name) => `${name}@${version}`),
       ],
       RESOLVE_MS,
+      npmEnv,
     );
     for (const name of SDK_PACKAGES) expected.devDependencies[name] = version;
     if (!isDeepStrictEqual(await readJson(join(folder, "package.json")), expected))

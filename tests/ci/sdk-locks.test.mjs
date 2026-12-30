@@ -346,6 +346,7 @@ async function generatorFixture(t, edit) {
         ...process.env,
         npm_execpath: fileURLToPath(new URL("./fake-lock-npm.mjs", import.meta.url)),
         npm_config_allow_scripts: "esbuild",
+        npm_config_registry: "https://registry.test",
       },
     });
   return { ...files, present, locks, run };
