@@ -58,7 +58,7 @@ function paseoCli(version) {
 async function prepare() {
   const sha = git('rev-parse', 'HEAD');
   recorder.learned({ sha });
-  root = await mkdtemp(join(realpathSync(tmpdir()), 'uar-sim-'));
+  root = await mkdtemp(join(realpathSync.native(tmpdir()), 'uar-sim-'));
   const sandbox = await makeSandbox(root, process.platform === 'win32' ? [dirname(execFileSync('where', ['git'], { encoding: 'utf8' }).split(/\r?\n/)[0])] : []);
   const { binary, providerVersion } = await setupStep('cli-not-started', async () => {
     const found = realpathSync(cliPath), digest = createHash('sha256');
