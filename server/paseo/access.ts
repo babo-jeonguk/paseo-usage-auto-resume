@@ -25,6 +25,8 @@ export interface Account {
 export interface CallerPaseo extends Paseo {
   // COMPAT(serverPaseo): added in v0.23.0; once floor >= v0.23.0 make `account` required.
   readonly account?: Account;
+  /** Internal evidence for subscription checks, never a source for caller-visible discovery. */
+  readonly providerVerification?: Pick<Paseo, "configuration" | "providers">;
 }
 
 export interface CallerContext {
@@ -125,9 +127,14 @@ export function callerPaseo(
     return new Map([...kept].map(([id, { value }]) => [id, value]));
   };
 
+  const providerVerification = {
+    configuration: () => service.configuration(),
+    providers: () => service.providers(),
+  };
   return {
     ...connection,
-    configuration: () => service.configuration(),
+    configuration: providerVerification.configuration,
+    providerVerification,
     account: {
       write,
       confirm,

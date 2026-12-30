@@ -1,6 +1,6 @@
 import type { ResumeNowResult, Waiting } from "../../shared/rpc";
 import { isProviderOn, type ProviderSettings, type ResumeSettings, type UsageSource } from "../../shared/settings";
-import { forGatewayCheck, type SubscriptionReader } from "../accounts/account-request";
+import { forGatewayCheck, type AccountRequest, type SubscriptionReader } from "../accounts/account-request";
 import { ACCOUNT_CHANGED, agentGate, API_ROUTE, backgroundOff, canceled, CLI_CHANGED, laterTime, NEW_MESSAGE, providerOff, subagentCanceled, type Cancellation } from "./decisions";
 import { continuePrompt } from "./continue-prompt";
 import type { GatewayTrust, ProviderTrust } from "../accounts/gateway-trust";
@@ -26,7 +26,7 @@ type UsageDecision =
 
 interface ReservationDelivery {
   attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "auto"): Promise<AutoResult>;
-  attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "manual"): Promise<ResumeNowResult>;
+  attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "manual", verification?: AccountRequest["paseo"]): Promise<ResumeNowResult>;
 }
 
 function routeCancellation(job: ResumeJob, check: SubscriptionCheck, trust: ProviderTrust): Cancellation | null {
@@ -107,12 +107,12 @@ export function createReservationDelivery(deps: {
     check.identity && !unprovenGateway(job, check) && session.holds() ? { identity: check.identity, launch: session.launch } : {};
 
   function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "auto"): Promise<AutoResult>;
-  function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "manual"): Promise<ResumeNowResult>;
-  async function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: Mode): Promise<AutoResult> {
-    return deliver(job, paseo, at, mode, "first");
+  function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: "manual", verification?: AccountRequest["paseo"]): Promise<ResumeNowResult>;
+  async function attempt(job: ResumeJob, paseo: Paseo, at: Date, mode: Mode, verification: AccountRequest["paseo"] = paseo): Promise<AutoResult> {
+    return deliver(job, paseo, at, mode, "first", verification);
   }
 
-  async function deliver(job: ResumeJob, paseo: Paseo, at: Date, mode: Mode, pass: "first" | "reopened"): Promise<AutoResult> {
+  async function deliver(job: ResumeJob, paseo: Paseo, at: Date, mode: Mode, pass: "first" | "reopened", verification: AccountRequest["paseo"]): Promise<AutoResult> {
     const manual = mode === "manual";
     const trigger = manual ? "manual" : undefined;
     const stale = (): AutoResult => ({ result: "changed" });
@@ -179,7 +179,7 @@ export function createReservationDelivery(deps: {
     const session = await observation.settledRoute(job.provider, job, source);
     if (!observation.current()) return stale();
     const purpose = { for: "delivery" as const, identity: job.identity, stopSelection: job.stopSelection };
-    const check = await readSubscription({ paseo, agent, source, at, ...forGatewayCheck(first, session, purpose) });
+    const check = await readSubscription({ paseo: verification, agent, source, at, ...forGatewayCheck(first, session, purpose) });
     if (!observation.current()) return stale();
     const withdraw = async (title: string | null): Promise<AutoResult> => {
       if (!job.gatewayUrl || !(await readSettingsOrUnreadable())) return stale();
@@ -227,7 +227,7 @@ export function createReservationDelivery(deps: {
     }
     // The checks above describe the session before that opening, so all of them must run again. Only once: an agent
     // whose session keeps changing must not hold this attempt.
-    if (pass === "first" && agent.status === "closed" && !observation.current()) return deliver(job, paseo, at, mode, "reopened");
+    if (pass === "first" && agent.status === "closed" && !observation.current()) return deliver(job, paseo, at, mode, "reopened", verification);
     // The agent and the switches must be read again: the usage check took seconds, and Paseo's send unarchives an
     // agent, clears its permission requests and can replace a running turn. The agent comes first and the Labs switch
     // last, so that a switch turned off during the reads before it is still seen.
@@ -243,7 +243,7 @@ export function createReservationDelivery(deps: {
     if (onGateway(check) || check.recheckSelection !== undefined) {
       const finalPurpose = check.recheckSelection === undefined ? purpose
         : { ...purpose, checkedSelection: check.recheckSelection };
-      const latest = await readSubscription({ paseo, agent: rechecked, source, at, mode: "identity",
+      const latest = await readSubscription({ paseo: verification, agent: rechecked, source, at, mode: "identity",
         ...forGatewayCheck(latestRead, session, finalPurpose) });
       if (!observation.current()) return stale();
       // The settings must be read once more after this second `readSubscription`, which takes seconds: the provider may

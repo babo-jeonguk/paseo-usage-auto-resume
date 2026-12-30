@@ -334,7 +334,7 @@ export function createResumer(options: {
     const state = pinned(job, pin);
     if (!job || state !== "pending") return { result: state === "pending" ? "changed" : state };
     log(`resume now requested for ${agentId}`);
-    return delivery.attempt(job, paseo, now(), "manual");
+    return delivery.attempt(job, paseo, now(), "manual", paseo.providerVerification);
   }
 
   async function tick(): Promise<void> {
