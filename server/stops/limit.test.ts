@@ -18,12 +18,19 @@ test("Codex usage-limit failure carries a relative reset", () => {
 });
 
 test("gateway rate-limit wording is detected with its retry delay", () => {
-  const stop = detectLimitStop(
-    latestPromptEvidence(completed, [prompt, { type: "assistant_message", text: "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later. (retry after 58m40s)" }]),
-    observedAt,
-  );
+  const retryAfter = "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later. (retry after 58m40s)";
+  const stop = detectLimitStop(latestPromptEvidence(completed, [prompt, { type: "assistant_message", text: retryAfter }]), observedAt);
   assert.deepEqual(stop, { resetAt: new Date("2026-10-06T03:58:40.000Z") });
   assert.equal(parseResetAt("This request would exceed your account's rate limit.", observedAt), null);
+  const cases: Array<[message: string, resetAt: string]> = [
+    ["API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.) (retry after 57m52s)", "2026-10-06T03:57:52.000Z"],
+    [retryAfter, "2026-10-06T03:58:40.000Z"],
+    ["API Error: Request rejected (429) · [claude/claude-opus-5-5] This request would exceed your account's rate limit. Please try again later. (reset after 4h 57m 2s)", "2026-10-06T07:57:02.000Z"],
+  ];
+  for (const [message, resetAt] of cases) {
+    const coded = { kind: "failed" as const, error: { code: "rate_limit", message } };
+    assert.deepEqual(detectLimitStop(latestPromptEvidence(coded, []), observedAt), { resetAt: new Date(resetAt) }, message);
+  }
 });
 
 test("Codex wall-clock reset is the next such local time", () => {
@@ -340,6 +347,11 @@ test("one notice read as a provider's structured error and as a notice in the tu
     ["Resets in 2 hours or 3 hours", null, iso("05:00:00")],
     ["Resets in 2 hours or later", null, iso("05:00:00")],
     ["Resets in 2 hours (request 9)", null, iso("05:00:00")],
+    ["(Retry after 5m) only if capacity returns", null, iso("03:05:00")],
+    ["(Retry after 5m) or 10m", null, iso("03:05:00")],
+    ["(Retry after 1h) or 60m", iso("04:00:00"), iso("04:00:00")],
+    ["Gateway (limit (retry after 5m))", iso("03:05:00"), iso("03:05:00")],
+    ["(Resets 3pm (Asia/Seoul))", iso("06:00:00"), iso("06:00:00")],
     ["Resets at 2026-10-06T05:30:00Z", iso("05:30:00"), iso("05:30:00")],
     ["Resets at 2026-10-06T01:00:00Z", iso("01:00:00"), iso("01:00:00")],
     ["Request at 2026-10-06T05:30:00Z failed", null, iso("05:30:00")],
