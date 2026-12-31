@@ -97,14 +97,20 @@ function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: 
       const change = undo.rows.find(
         (row) => row.before.agentId === entry.agentId && row.before.id === entry.id,
       );
-      if (!change || entry.dueAt !== change.after.dueAt || entry.enabled !== change.after.enabled)
+      if (
+        !change ||
+        entry.dueAt !== change.after.dueAt ||
+        entry.enabled !== change.after.enabled ||
+        Boolean(entry.waitingForYou) !== Boolean(change.after.waitingForYou)
+      )
         return entry;
       restored = true;
+      const { waitingForYou: _waitingForYou, ...rest } = entry;
       const { waitingForYou } = change.before;
       const switches = { enabled: change.before.enabled, ...(waitingForYou && { waitingForYou }) };
       return undo.kind === "move"
-        ? { ...entry, dueAt: change.before.dueAt, ...switches }
-        : { ...entry, ...switches };
+        ? { ...rest, dueAt: change.before.dueAt, ...switches }
+        : { ...rest, ...switches };
     });
     if (!restored) return jobs;
     return undo.kind === "move" ? byDueAt(next) : next;

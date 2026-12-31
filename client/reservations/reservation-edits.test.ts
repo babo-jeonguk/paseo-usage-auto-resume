@@ -273,6 +273,62 @@ test("a failed list change leaves a row that moved or was replaced since alone",
   }
 });
 
+test("a failed list change keeps the waiting that a refresh brought meanwhile", async (t) => {
+  const a = job("a", 1),
+    b = job("b", 2);
+  const waits = { ...a, enabled: false, waitingForYou: true, note: "new" };
+  for (const change of ["toggle", "bulk"] as const) {
+    const f = fixture(t, [a, b]);
+    const answer = deferred<never>();
+    const edits = list(f, {
+      setEnabled: () => answer.promise,
+      setAllEnabled: () => answer.promise,
+    });
+    const done =
+      change === "toggle"
+        ? f.run(edits.toggle, { job: a, enabled: false })
+        : f.run(edits.bulk, { jobs: [a, b], enabled: false });
+    await settle();
+    const shown = f.jobs()!;
+    assert.deepEqual(shown[0], { ...a, enabled: false }, change);
+    f.setJobs([waits, shown[1]!]);
+    answer.reject(new Error("offline"));
+    await assert.rejects(done, /offline/);
+    assert.deepEqual(f.jobs(), [waits, b], change);
+    assert.ok(f.log.includes("toast error: offline"), change);
+  }
+});
+
+test("a failed move of a waiting row brings back its time and waiting, unless a refresh changed either", async (t) => {
+  const a = job("a", 1, { enabled: false, waitingForYou: true }),
+    b = job("b", 2);
+  const moved = { ...job("a", 5), note: "new" };
+  const waitsThere = { ...a, dueAt: at(5) };
+  for (const [refreshed, left] of [
+    [
+      [b, moved],
+      [{ ...a, note: "new" }, b],
+    ],
+    [
+      [b, waitsThere],
+      [b, waitsThere],
+    ],
+  ] as const) {
+    const f = fixture(t, [a, b]);
+    const answer = deferred<never>();
+    const done = f.run(list(f, { reschedule: () => answer.promise }).move, {
+      job: a,
+      dueAt: at(5),
+    });
+    await settle();
+    assert.deepEqual(f.jobs(), [b, job("a", 5)]);
+    f.setJobs([...refreshed]);
+    answer.reject(new Error("offline"));
+    await assert.rejects(done, /offline/);
+    assert.deepEqual(f.jobs(), left);
+  }
+});
+
 test("turning a waiting row on ends its waiting at once, and a failure brings it back", async (t) => {
   const a = job("a", 1, { enabled: false, waitingForYou: true });
   const f = fixture(t, [a]);
