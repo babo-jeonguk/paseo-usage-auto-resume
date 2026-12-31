@@ -317,6 +317,12 @@ test("a due-time cancellation ends only the row it checked, whatever its switch 
       ending("model_changed", "model changed"),
     ],
     ...changes.map((change): Case => [JSON.stringify(change), job(change), request, "kept"]),
+    [
+      "another selection",
+      job({ stopSelection: "b".repeat(64) }),
+      { ...request, checked: job({ stopSelection: "a".repeat(64) }) },
+      "kept",
+    ],
   ]);
 });
 
@@ -391,6 +397,12 @@ test("a clean-up ends whatever pending reservation a disabled provider has by th
       job({ id: "B", provider: "claude" }),
       listed(off("codex")),
       "kept",
+    ],
+    [
+      "listed, replaced for another provider that is off",
+      job({ id: "B", provider: "claude" }),
+      listed(off("codex", "claude")),
+      ending("provider_off", "automatic resume is turned off for codex", { provider: "claude" }),
     ],
     ["listed as sent", job(), listed(off("codex"), job({ state: "sent" })), "kept"],
     ["another provider is off", job(), listed(off("claude")), "kept"],
@@ -646,7 +658,6 @@ test("two cancellations of the same checked row remove it once and record it onc
 });
 
 test("a guard that no longer holds keeps the row, and one lost after the write keeps the result", async (t) => {
-  const f = await fixture(t, job());
   const guarded: [string, (rows: Rows, current: () => boolean) => Promise<boolean>][] = [
     [
       "model_changed",
@@ -665,6 +676,7 @@ test("a guard that no longer holds keeps the row, and one lost after the write k
     ],
   ];
   for (const [reason, act] of guarded) {
+    const f = await fixture(t, job());
     assert.equal(await act(f.rows, no), false, reason);
     assert.deepEqual([present(await f.row()), f.order, f.said], [present(job()), [], []]);
     const g = await fixture(t, job());
@@ -689,14 +701,35 @@ test("a slow history write does not hold the reservations, and a failed one is o
     return result;
   });
   await t.waitFor(async () => assert.equal(await f.row(), null));
-  await f.put(job({ id: "B" }));
+  const next = job({ id: "B", provider: "claude" });
+  await f.put(next);
   assert.equal(finished, false);
   release();
   assert.equal(await done, true);
+  assert.deepEqual(present(await f.row()), present(next));
+  assert.deepEqual(
+    (await f.results()).map((entry) => [entry.provider, entry.reason]),
+    [["codex", "archived"]],
+  );
 
   const g = await fixture(t, job(), { append: () => Promise.reject(new Error("disk full")) });
   assert.equal(await g.rows.retire("a1", { kind: "archived" }), true);
-  assert.ok(g.said.some((line) => line.includes("could not record history")));
+  assert.equal(await g.row(), null);
+  assert.deepEqual(g.said, [
+    "[usage-auto-resume] canceled a1: agent was archived",
+    "[usage-auto-resume] could not record history Error: disk full",
+  ]);
+});
+
+test("an ending whose row cannot be written is neither recorded nor logged", async (t) => {
+  const busy = new Error("busy");
+  const f = await fixture(t, job(), {
+    queued: () => {
+      throw busy;
+    },
+  });
+  await assert.rejects(f.rows.retire("a1", { kind: "archived" }), (error) => error === busy);
+  assert.deepEqual([present(await f.row()), await f.results(), f.said], [present(job()), [], []]);
 });
 
 test("a plan is stored before the reservation it ends is recorded", async (t) => {

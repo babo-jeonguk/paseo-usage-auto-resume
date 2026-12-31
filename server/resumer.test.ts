@@ -11105,11 +11105,31 @@ for (const [name, old] of [
     overtaken();
     await resumer.tick();
     assert.equal(onRead, undefined);
+    assert.deepEqual([await store.list(), sent, await recorded()], [planned, [], []]);
     await resumer.tick();
     assert.equal(sent.length, 1);
     assert.deepEqual(await recorded(), ["a1 continued"]);
   });
 }
+
+test("another provider's choice changed while the continue prompt is read does not hold the send", async () => {
+  let claimed = false;
+  const { api, sent, resumer, announce } = await withChoice(AUTOMATIC_CODEX, {
+    readResumeSettings: async () => {
+      if ((await store.list())[0]?.state === "sending") {
+        claimed = true;
+        announce({ ...DEFAULT_PROVIDER_SETTINGS, manualProviders: ["claude"] });
+      }
+      return DEFAULT_RESUME_SETTINGS;
+    },
+  });
+  await resumer.onTurnEnded(limitStop(), api);
+  clock = new Date(CODEX_DUE);
+  await resumer.tick();
+  assert.equal(claimed, true);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(await recorded(), ["a1 continued"]);
+});
 
 for (const mode of ["due check", "Resume now"] as const) {
   test(`a background switch turned off and on again during the last checks keeps the resume for the next attempt (${mode})`, async () => {
