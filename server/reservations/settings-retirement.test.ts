@@ -39,6 +39,8 @@ async function fixture(
   given: {
     settings?: () => ProviderSettings | null;
     labs?: boolean | null;
+    /** Whether the settings of this read, counted from 1, still hold. */
+    current?: (read: number) => boolean;
     agent?: (agentId: string) => PaseoAgent | AgentRead | null;
     afterList?: () => Promise<unknown>;
   },
@@ -75,7 +77,11 @@ async function fixture(
     },
     readSettings: async () => {
       reads.push("settings");
-      return given.settings ? given.settings() : settings();
+      const read = reads.filter((name) => name === "settings").length;
+      return {
+        settings: given.settings ? given.settings() : settings(),
+        current: () => given.current?.(read) ?? true,
+      };
     },
     overloadRetry: async () => {
       reads.push("labs");
@@ -175,6 +181,46 @@ test("a background sweep ends when the switch is found on again or unreadable", 
     await f.retirement.reconcileProviders();
     assert.deepEqual(await f.left(), ["a-1", "b-1"]);
     assert.deepEqual(f.reads, ["settings", "a", "settings"]);
+  }
+});
+
+test("a sweep applies Manual to every reservation from the settings it read once", async (t) => {
+  const f = await fixture(t, [row("a"), row("b"), row("other", { provider: "claude" })], {
+    settings: () => settings({ manualProviders: ["codex"] }),
+  });
+  await f.retirement.reconcileProviders();
+  assert.deepEqual(
+    (await f.store.list()).map((job) => [job.agentId, job.enabled, !!job.waitingForYou]).sort(),
+    [
+      ["a", false, true],
+      ["b", false, true],
+      ["other", true, false],
+    ],
+  );
+  assert.deepEqual(f.reads, ["settings"]);
+});
+
+test("the check after a plan starts over when the settings change under it, and reads Labs once at the end", async (t) => {
+  const automatic = settings(),
+    manual = settings({ manualProviders: ["codex"] }),
+    off = settings({ disabledProviders: ["codex"] });
+  for (const [name, last, left, reads] of [
+    ["to Manual", manual, [["a-1", false, true]], ["settings", "settings", "labs"]],
+    ["to Off", off, [], ["settings", "settings"]],
+    ["to unreadable", null, [["a-1", true, false]], ["settings", "settings", "labs"]],
+  ] as const) {
+    let reading = 0;
+    const f = await fixture(t, [row("a")], {
+      settings: () => (++reading === 1 ? automatic : last),
+      current: (read) => read > 1,
+    });
+    await f.retirement.afterPlan(row("a"), true);
+    assert.deepEqual(
+      (await f.store.list()).map((job) => [job.id, job.enabled, !!job.waitingForYou]),
+      left,
+      name,
+    );
+    assert.deepEqual(f.reads, reads, name);
   }
 });
 

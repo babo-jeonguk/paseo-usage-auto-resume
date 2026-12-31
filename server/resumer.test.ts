@@ -10898,6 +10898,216 @@ test("a resume planned while the choice changes follows the new choice", async (
   }
 });
 
+/** Holds the first write of a reservation once `when` says so, until `release`. */
+function holdWrite(when: () => Promise<boolean> = async () => true) {
+  let reach!: () => void;
+  const reached = new Promise<void>((resolve) => {
+    reach = resolve;
+  });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const update = store.update.bind(store);
+  let held = false;
+  store.update = async (...args) => {
+    if (!held && (await when()) && !held) {
+      held = true;
+      reach();
+      await released;
+    }
+    return update(...args);
+  };
+  return { reached, release };
+}
+
+const OFF_CODEX: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, disabledProviders: ["codex"] };
+const AUTOMATIC_CODEX = DEFAULT_PROVIDER_SETTINGS;
+const LATER_DUE = "2026-10-06T07:02:00.000Z";
+const dueAtOf = async () => (await store.list())[0]?.dueAt;
+
+/** A resumer whose settings `save` changes as Paseo does: stored, then announced, then cleaned up. */
+async function withChoice(
+  first: ProviderSettings,
+  options: FakeOptions = {},
+  agent: Partial<PaseoAgent> = {},
+) {
+  let selection: ProviderSettings | null = first;
+  const world = await setup(
+    { a1: { provider: "codex", ...agent } },
+    { ...options, readSettings: async () => selection },
+  );
+  const announce = (next: ProviderSettings | null) => {
+    selection = next;
+    world.resumer.providerSettingsChanged(next);
+  };
+  const save = (next: ProviderSettings | null) => {
+    announce(next);
+    return world.resumer.reconcileProviders();
+  };
+  return { ...world, announce, save };
+}
+
+for (const [name, before, after, listed, expected] of [
+  ["Manual, a new resume", AUTOMATIC_CODEX, MANUAL_CODEX, false, ["a1", false, true]],
+  ["Automatic, a new resume", MANUAL_CODEX, AUTOMATIC_CODEX, false, ["a1", true, false]],
+  ["Automatic, a listed resume", MANUAL_CODEX, AUTOMATIC_CODEX, true, ["a1", false, true]],
+] as const) {
+  test(`a new resume follows the choice saved while its planning finishes, a listed one keeps its state (${name})`, async () => {
+    const { api, sent, resumer, save } = await withChoice(before);
+    if (listed) await resumer.onTurnEnded(limitStop(), api);
+    const write = holdWrite(async () => (await dueAtOf()) === LATER_DUE);
+    const planning = resumer.onTurnEnded(limitStop("a1", LATER_LIMIT), api);
+    await write.reached;
+    await save(after);
+    assert.deepEqual(await switches(), [["a1", false, true]]);
+    write.release();
+    await planning;
+    assert.deepEqual(await switches(), [expected]);
+    assert.equal(await dueAtOf(), LATER_DUE);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(await recorded(), []);
+  });
+}
+
+for (const on of [true, false]) {
+  test(`the user's switch made after Manual was applied stays when the planning finishes (${on ? "on" : "off"})`, async () => {
+    const { api, resumer, save } = await withChoice(AUTOMATIC_CODEX);
+    const write = holdWrite(async () => (await dueAtOf()) !== undefined);
+    const planning = resumer.onTurnEnded(limitStop(), api);
+    await write.reached;
+    await save(MANUAL_CODEX);
+    await resumer.setEnabled("a1", await pinOf(store, "a1"), true);
+    if (!on) await resumer.setEnabled("a1", await pinOf(store, "a1"), false);
+    write.release();
+    await planning;
+    assert.deepEqual(await switches(), [["a1", on, false]]);
+    await resumer.reconcileProviders();
+    assert.deepEqual(await switches(), [["a1", on, false]]);
+  });
+}
+
+for (const [name, before, after, expected, results] of [
+  ["Manual", AUTOMATIC_CODEX, MANUAL_CODEX, [["a1", false, true]], []],
+  ["Automatic", MANUAL_CODEX, AUTOMATIC_CODEX, [["a1", true, false]], []],
+  ["Off", AUTOMATIC_CODEX, OFF_CODEX, [], ["a1 canceled/provider_off"]],
+] as const) {
+  test(`a choice whose clean-up finds no resume yet applies once it is written (${name})`, async () => {
+    const { api, resumer, save } = await withChoice(before);
+    const write = holdWrite();
+    const planning = resumer.onTurnEnded(limitStop(), api);
+    await write.reached;
+    await save(after);
+    assert.deepEqual(await store.list(), []);
+    write.release();
+    await planning;
+    assert.deepEqual(await switches(), expected);
+    assert.deepEqual(await recorded(), results);
+  });
+}
+
+const BACKGROUND_ON: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, resumeBackground: true };
+
+for (const [name, old, next, background] of [
+  ["Manual, then Automatic", MANUAL_CODEX, AUTOMATIC_CODEX, false],
+  ["Manual, then unreadable", MANUAL_CODEX, null, false],
+  ["Off, then Automatic", OFF_CODEX, AUTOMATIC_CODEX, false],
+  ["background off, then on", AUTOMATIC_CODEX, BACKGROUND_ON, true],
+] as const) {
+  test(`a clean-up overtaken by another choice changes nothing, and the resume is sent once at its time (${name})`, async () => {
+    const { api, sent, resumer, announce, save } = await withChoice(
+      background ? BACKGROUND_ON : AUTOMATIC_CODEX,
+      background ? { backgroundWorkspaces: ["wks-bg"] } : {},
+      background ? { workspaceId: "wks-bg" } : {},
+    );
+    await resumer.onTurnEnded(limitStop(), api);
+    const planned = await store.list();
+    const write = holdWrite();
+    const cleaning = save(old);
+    await write.reached;
+    await save(next);
+    write.release();
+    await cleaning;
+    assert.deepEqual(await store.list(), planned);
+    announce(next ?? AUTOMATIC_CODEX);
+    clock = new Date(CODEX_DUE);
+    await resumer.tick();
+    await resumer.tick();
+    assert.equal(sent.length, 1);
+  });
+}
+
+for (const [name, first, old, background] of [
+  ["Manual", AUTOMATIC_CODEX, MANUAL_CODEX, "never"],
+  ["Off", AUTOMATIC_CODEX, OFF_CODEX, "never"],
+  ["background off", BACKGROUND_ON, AUTOMATIC_CODEX, "planned"],
+  ["background off, moved there since", BACKGROUND_ON, AUTOMATIC_CODEX, "since"],
+] as const) {
+  test(`a due check overtaken by another choice leaves the resume to the next check (${name})`, async () => {
+    const backgroundWorkspaces = background === "planned" ? ["wks-1"] : [];
+    const { api, sent, resumer, announce, save } = await withChoice(
+      first,
+      { backgroundWorkspaces },
+      { workspaceId: "wks-1" },
+    );
+    await resumer.onTurnEnded(limitStop(), api);
+    const planned = await store.list();
+    if (background === "since") backgroundWorkspaces.push("wks-1");
+    clock = new Date(CODEX_DUE);
+    announce(old);
+    const write = holdWrite();
+    const checking = resumer.tick();
+    await write.reached;
+    await save(first);
+    write.release();
+    await checking;
+    assert.deepEqual(await store.list(), planned);
+    assert.deepEqual(sent, []);
+    await resumer.tick();
+    assert.equal(sent.length, 1);
+    assert.deepEqual(await recorded(), ["a1 continued"]);
+  });
+}
+
+for (const mode of ["due check", "Resume now"] as const) {
+  test(`a background switch turned off and on again during the last checks keeps the resume for the next attempt (${mode})`, async () => {
+    let onRefresh: (() => void) | undefined;
+    let refreshes = 0;
+    const { api, sent, resumer, announce, save } = await withChoice(
+      BACKGROUND_ON,
+      {
+        backgroundWorkspaces: ["wks-bg"],
+        duringAgentRefresh: async () => {
+          refreshes += 1;
+          if (refreshes === 2) onRefresh?.();
+        },
+      },
+      { workspaceId: "wks-bg" },
+    );
+    await resumer.onTurnEnded(limitStop(), api);
+    const planned = await store.list();
+    const pin = await pinOf(store, "a1");
+    clock = new Date(CODEX_DUE);
+    const attempt = () =>
+      mode === "due check" ? resumer.tick() : resumer.resumeNow(api, "a1", pin);
+    refreshes = 0;
+    onRefresh = () => announce(AUTOMATIC_CODEX);
+    const write = holdWrite();
+    const checking = attempt();
+    await write.reached;
+    assert.equal(refreshes, 2);
+    await save(BACKGROUND_ON);
+    write.release();
+    const answer = await checking;
+    if (mode === "Resume now") assert.deepEqual(answer, { result: "changed" });
+    assert.deepEqual(await store.list(), planned);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(await recorded(), []);
+    await attempt();
+    assert.equal(sent.length, 1);
+  });
+}
+
 test("a stop after a Manual resume was sent waits again", async () => {
   const { api, resumer } = await setup(
     { a1: { provider: "codex" } },

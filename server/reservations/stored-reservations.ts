@@ -77,12 +77,13 @@ export interface StoredReservations {
     guard?: AtWrite,
   ): Promise<boolean>;
   clearFinished(agentId: string, seen: ResumeJob | null): Promise<void>;
-  /** Applies the provider's choice to the reservation with this ID; `planning` when it was just planned. */
+  /** Applies the provider's choice to the reservation with this ID; `created` when it was just planned. */
   follow(
     agentId: string,
     id: string,
     settings: ProviderSettings,
-    planning?: boolean,
+    current: AtWrite,
+    created?: boolean,
   ): Promise<void>;
   reroute(
     agentId: string,
@@ -272,13 +273,14 @@ export function createStoredReservations(deps: {
     agentId: string,
     id: string,
     settings: ProviderSettings,
-    planning?: boolean,
+    current: AtWrite,
+    created?: boolean,
   ): Promise<void> {
-    await transact(agentId, (current) => {
-      if (current?.id !== id) return { kind: "leave", result: undefined };
-      const next = underChoice(current, providerChoice(current.provider, settings), planning);
+    await transact(agentId, (row) => {
+      if (!current() || row?.id !== id) return { kind: "leave", result: undefined };
+      const next = underChoice(row, providerChoice(row.provider, settings), created);
       if (!next) return { kind: "leave", result: undefined };
-      if (next.enabled !== current.enabled)
+      if (next.enabled !== row.enabled)
         log(`${next.enabled ? "turned on" : "waiting for you"} ${agentId}`);
       return { kind: "save", job: next, result: undefined };
     });

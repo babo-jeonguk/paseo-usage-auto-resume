@@ -145,10 +145,11 @@ export function createReservationDelivery(deps: {
   rows: StoredReservations;
   sessions: SessionFreshness;
   trust: GatewayTrust;
+  settingsGuard: () => AtWrite;
   readResumeSettings: () => Promise<ResumeSettings | null>;
   readSubscription: SubscriptionReader;
 }): ReservationDelivery {
-  const { rows, sessions, trust, readResumeSettings, readSubscription } = deps;
+  const { rows, sessions, trust, settingsGuard, readResumeSettings, readSubscription } = deps;
   /**
    * Must not throw: after a claim, an error would leave the reservation `sending`, which is never sent again and is
    * dropped at the next start. Settings that cannot be read authorize nothing instead.
@@ -219,30 +220,33 @@ export function createReservationDelivery(deps: {
         return cancel({ ...canceled("overload_off", "overload retry turned off"), title });
       return null;
     };
-    const providerGate = async (title: string | null): Promise<ProviderTrust | AutoResult> => {
+    const providerGate = async (
+      title: string | null,
+    ): Promise<(ProviderTrust & { current: AtWrite }) | AutoResult> => {
+      const current = settingsGuard();
       const read = await trust.read(job.provider);
       if (!read) return { result: "unavailable" };
       if (!isProviderOn(job.provider, read.settings))
-        return cancel({ ...providerOff(job.provider), title });
+        return cancel({ ...providerOff(job.provider), title }, current);
       // The clean-up after a change to Manual may not have reached this reservation yet.
       const choice = providerChoice(job.provider, read.settings);
       if (!manual && job.enabled && underChoice(job, choice)?.waitingForYou) {
-        await rows.follow(job.agentId, job.id, read.settings);
+        await rows.follow(job.agentId, job.id, read.settings, current);
         return { result: "held" };
       }
-      return read;
+      return { ...read, current };
     };
     const liveCheck = async (
       agent: PaseoAgent | null,
-      settings: ProviderSettings,
+      { settings, current }: { settings: ProviderSettings; current: AtWrite },
       source: UsageSource,
       title: string | null,
     ): Promise<AutoResult | PaseoAgent> => {
       if (agent && isSubagent(agent)) return cancel({ ...subagentCanceled(), title });
       if (!settings.resumeBackground) {
-        if (job.background === true) return cancel({ ...backgroundOff(), title });
+        if (job.background === true) return cancel({ ...backgroundOff(), title }, current);
         if (agent && (await paseo.isBackground(agent)))
-          return cancel({ ...backgroundOff(), title });
+          return cancel({ ...backgroundOff(), title }, current);
       }
       const gate = agentGate(job, agent, mode, source);
       if (gate && typeof gate === "object") return cancel({ ...gate, title });
@@ -268,7 +272,6 @@ export function createReservationDelivery(deps: {
     if (labs) return labs;
     const first = await providerGate(null);
     if ("result" in first) return first;
-    const { settings } = first;
     const source = cliFor((await paseo.configuration()).config, job.provider);
     if (!source)
       return cancel(
@@ -282,7 +285,7 @@ export function createReservationDelivery(deps: {
     const preAgent = agentOrThrow(await paseo.agent(job.agentId));
     observation.bindFirst(preAgent);
     const title = preAgent && titleOf(preAgent);
-    const agent = await liveCheck(preAgent, settings, source, title);
+    const agent = await liveCheck(preAgent, first, source, title);
     if ("result" in agent) return agent;
     if (!observation.current()) return stale();
     // A cancellation or a hold must be dropped when the agent's session was replaced during the usage check, because
@@ -370,7 +373,7 @@ export function createReservationDelivery(deps: {
     const latestTitle = (latestAgent && titleOf(latestAgent)) ?? title;
     const latestRead = await providerGate(latestTitle);
     if ("result" in latestRead) return latestRead;
-    const rechecked = await liveCheck(latestAgent, latestRead.settings, source, latestTitle);
+    const rechecked = await liveCheck(latestAgent, latestRead, source, latestTitle);
     if ("result" in rechecked) return rechecked;
     const latestLabs = await labsGate(latestTitle);
     if (latestLabs) return latestLabs;
