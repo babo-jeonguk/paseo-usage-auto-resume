@@ -21,12 +21,6 @@ export function providerLabel(row: { provider: string; providerLabel?: string })
 export const byDueAt = (jobs: ScheduledJob[]) =>
   [...jobs].sort((left, right) => left.dueAt.localeCompare(right.dueAt));
 
-// COMPAT(serverPaseo): added in v0.23.0; remove once floor >= v0.23.0 and no app or daemon still runs a
-// plugin version without `editable` (they update separately).
-export function isChangeable(job: ScheduledJob): boolean {
-  return job.editable !== false;
-}
-
 interface DayGroup {
   label: string;
   jobs: ScheduledJob[];
@@ -118,17 +112,6 @@ export function reservationStateLine(
 export function placeLabel(job: ScheduledJob): string | null {
   const parts = [job.projectName, job.workspaceName].filter((part): part is string => !!part);
   return [...new Set(parts)].join(" · ") || null;
-}
-
-export function bulkAction(jobs: readonly ScheduledJob[]): {
-  enabled: boolean;
-  label: string;
-  shortLabel: string;
-} {
-  const anyOn = jobs.some((job) => job.enabled && !job.sending);
-  return anyOn
-    ? { enabled: false, label: "Turn all off", shortLabel: "All off" }
-    : { enabled: true, label: "Turn all on", shortLabel: "All on" };
 }
 
 export function notePreview(note: string, maxChars: number): string {

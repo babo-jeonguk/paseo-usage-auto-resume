@@ -482,25 +482,27 @@ test("a refused switch or move says that only Resume now sends it when the answe
 test("a bulk switch sends the shown pins and reports the server's count, zero included", async (t) => {
   const a = job("a", 1),
     off = job("off", 2, { enabled: false }),
-    late = job("late", 3);
+    late = job("late", 3),
+    held = job("held", 4, { enabled: false, waitingForYou: true });
   for (const [changed, message] of [
     [0, "0 schedules turned off"],
     [1, "1 schedule turned off"],
     [2, "2 schedules turned off"],
   ] as const) {
-    const f = fixture(t, [a, off, late]);
+    const f = fixture(t, [a, off, late, held]);
     const sent: unknown[] = [];
     await f.run(
       list(f, {
         setAllEnabled: async (input) => {
+          assert.deepEqual(f.jobs(), [{ ...a, enabled: false }, off, late, held]);
           sent.push(input);
           return { changed };
         },
       }).bulk,
-      { enabled: false, jobs: [a, off] },
+      { enabled: false, jobs: [a, off, held] },
     );
-    assert.deepEqual(sent, [{ enabled: false, jobs: [pin(a), pin(off)] }]);
-    assert.deepEqual(f.jobs(), [{ ...a, enabled: false }, off, late]);
+    assert.deepEqual(sent, [{ enabled: false, jobs: [pin(a), pin(off), pin(held)] }]);
+    assert.deepEqual(f.jobs(), [{ ...a, enabled: false }, off, late, held]);
     assert.deepEqual(steps(f.log), [
       "cancel",
       `toast plain: ${message}`,
