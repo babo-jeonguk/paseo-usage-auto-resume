@@ -214,7 +214,7 @@ test("the check after a plan starts over when the settings change under it, and 
       settings: () => (++reading === 1 ? automatic : last),
       current: (read) => read > 1,
     });
-    await f.retirement.afterPlan(row("a"), true);
+    await f.retirement.afterPlan({ row: row("a"), proposedId: "a-1" });
     assert.deepEqual(
       (await f.store.list()).map((job) => [job.id, job.enabled, !!job.waitingForYou]),
       left,
@@ -262,7 +262,7 @@ test("a reservation just planned goes for the first switch that is off, and the 
   ];
   for (const [name, job, current, labs, reason, reads] of cases) {
     const f = await fixture(t, [job], { settings: () => current, labs });
-    await f.retirement.afterPlan(job);
+    await f.retirement.afterPlan({ row: job, proposedId: "candidate" });
     assert.deepEqual(await f.recorded(), reason ? [`a canceled/${reason}`] : [], name);
     assert.deepEqual(await f.left(), reason ? [] : ["a-1"], name);
     assert.deepEqual(f.reads, reads, name);
@@ -297,9 +297,9 @@ test("a sweep takes the row stored when it writes; the check after a plan only t
   }
 
   const next = await fixture(t, [replaced], { settings: () => off, labs: false });
-  await next.retirement.afterPlan(planned);
+  await next.retirement.afterPlan({ row: planned, proposedId: "candidate" });
   assert.deepEqual(await next.left(), ["a-2"]);
   const same = await fixture(t, [moved], { settings: () => off, labs: false });
-  await same.retirement.afterPlan(planned);
+  await same.retirement.afterPlan({ row: planned, proposedId: "candidate" });
   assert.deepEqual(await same.recorded(), ["a canceled/provider_off"]);
 });

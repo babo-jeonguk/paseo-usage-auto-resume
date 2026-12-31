@@ -160,6 +160,7 @@ export interface Stop {
   background?: boolean;
   /** The provider's choice is Manual, which decides how a new reservation starts. */
   manual?: boolean;
+  choice?: Exclude<ProviderChoice, "off">;
 }
 
 export type PlannedStop = Omit<Stop, "plan"> & { plan: Plan | (() => Plan | null) };

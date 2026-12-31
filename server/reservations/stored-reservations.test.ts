@@ -45,6 +45,7 @@ const stop = (fields: Partial<Stop> = {}): Stop => ({
   at: NOW,
   baseline: T1,
   stoppedAt: NOW.toISOString(),
+  choice: "automatic",
   evidence: evidenceAtStop(
     { auth: "unknown", status: "unknown" },
     { observed: false },
@@ -118,28 +119,34 @@ const present = <T extends object>(value: T | null) =>
 const T1_TEXT = "2026-10-06T01:00:00Z";
 const SETTLED: StoredRow = { state: "settled", agentId: "a1", provider: "codex", through: T0 };
 const CHECKED = canceled("model_changed", "model changed");
+/** A plan's receipt. The reservation is new when it has the ID the plan proposed. */
+const plannedAs = (row: ResumeJob, proposedId = row.id) => ({ row, proposedId });
 const off = (...providers: string[]): ProviderSettings => ({
   ...DEFAULT_PROVIDER_SETTINGS,
   disabledProviders: providers,
 });
+const MANUAL: ProviderSettings = { ...DEFAULT_PROVIDER_SETTINGS, manualProviders: ["codex"] };
 const background = (resumeBackground: boolean): ProviderSettings => ({
   ...DEFAULT_PROVIDER_SETTINGS,
   resumeBackground,
 });
 
+type Rows = Awaited<ReturnType<typeof fixture>>["rows"];
+type Act = Parameters<Rows["retire"]>[1] | ((rows: Rows) => Promise<boolean | void>);
 /**
- * What a retirement did to the row: "kept" left it as it was, "cleared" removed it without a word. An ending gives its
- * history entry, its log line and the row it left.
+ * What an act that can end a reservation did to the row: "kept" left it as it was, "cleared" removed it without a word.
+ * An ending gives its history entry, its log line and the row it left.
  */
-async function retired(t: TestContext, current: StoredRow | null, request: Retire) {
+async function became(t: TestContext, current: StoredRow | null, act: Act) {
   const f = await fixture(t);
   await f.store.update("a1", () => current);
   f.order.length = 0;
   const before = await f.store.row("a1");
-  const ended = await f.rows.retire("a1", request);
+  const answer = await (typeof act === "function" ? act(f.rows) : f.rows.retire("a1", act));
   const left = await f.store.row("a1");
   const results = await f.results();
-  if (ended) {
+  if (answer !== undefined) assert.equal(answer, results.length > 0);
+  if (results.length) {
     assert.deepEqual(f.order, ["jobs", "history"]);
     assert.equal(results.length, 1);
     return { result: results[0], said: f.said, left };
@@ -161,14 +168,14 @@ const ending = (reason: string, detail: string, fields: object = {}) => ({
   said: [`[usage-auto-resume] canceled a1: ${detail}`],
   left: null,
 });
-type Case = [name: string, current: StoredRow | null, request: Retire, becomes: unknown];
+type Case = [name: string, current: StoredRow | null, act: Act, becomes: unknown];
 async function check(t: TestContext, cases: Case[]) {
-  for (const [name, current, request, becomes] of cases)
-    assert.deepEqual(await retired(t, current, request), becomes, name);
+  for (const [name, current, act, becomes] of cases)
+    assert.deepEqual(await became(t, current, act), becomes, name);
 }
 
 test("nothing ends in an empty slot or after a settled stop", async (t) => {
-  const requests: Retire[] = [
+  const requests: Parameters<Rows["retire"]>[1][] = [
     { kind: "turnPending", seen: job() },
     { kind: "turnSent", seen: job({ state: "sent" }) },
     { kind: "newer", seen: job(), marker: T2 },
@@ -177,15 +184,17 @@ test("nothing ends in an empty slot or after a settled stop", async (t) => {
     { kind: "checkedSkip", checked: job({ enabled: false }), startedAt: T2 },
     { kind: "archived" },
     { kind: "interrupted", id: "A", claimId: undefined },
-    { kind: "providerOff", provider: "codex", settings: off("codex"), current: yes },
     { kind: "backgroundOff", id: "A", current: yes },
     { kind: "overloadOff" },
   ];
+  const read = { settings: off("codex"), current: yes };
   await check(
     t,
-    [null, SETTLED].flatMap((slot) =>
-      requests.map((request): Case => [request.kind, slot, request, "kept"]),
-    ),
+    [null, SETTLED].flatMap((slot): Case[] => [
+      ...requests.map((request): Case => [request.kind, slot, request, "kept"]),
+      ["listed", slot, (rows) => rows.applyListedChoices([job()], read), "kept"],
+      ["planned", slot, (rows) => rows.applyPlannedSettings(plannedAs(job()), read), "kept"],
+    ]),
   );
 });
 
@@ -362,24 +371,222 @@ test("recovery ends the send it found, not one that replaced it since", async (t
   ]);
 });
 
-test("a provider turned off ends pending reservations of disabled providers; with an id, only that one", async (t) => {
-  const request = (settings: ProviderSettings, id?: string): Retire => ({
-    kind: "providerOff",
-    provider: "codex",
-    settings,
-    current: yes,
-    ...(id && { id }),
-  });
+test("a clean-up ends whatever pending reservation a disabled provider has by then; the check after a plan only its own", async (t) => {
   const ends = ending("provider_off", "automatic resume is turned off for codex");
+  const listed =
+    (settings: ProviderSettings, seen = job()): Act =>
+    (rows) =>
+      rows.applyListedChoices([seen], { settings, current: yes });
+  const planned: Act = (rows) =>
+    rows.applyPlannedSettings(plannedAs(job()), { settings: off("codex"), current: yes });
   await check(t, [
-    ["a replacement", job({ id: "B" }), request(off("codex")), ends],
-    ["switched off by the user", job({ enabled: false }), request(off("codex")), ends],
-    ["another provider is off", job(), request(off("claude")), "kept"],
-    ["sent", job({ state: "sent" }), request(off("codex")), "kept"],
-    ["being sent", job({ state: "sending" }), request(off("codex")), "kept"],
-    ["the named one", job(), request(off("codex"), "A"), ends],
-    ["not the named one", job({ id: "B" }), request(off("codex"), "A"), "kept"],
+    ["listed", job(), listed(off("codex")), ends],
+    ["listed, replaced since", job({ id: "B" }), listed(off("codex")), ends],
+    ["listed, switched off by the user", job({ enabled: false }), listed(off("codex")), ends],
+    ["listed, sent since", job({ state: "sent" }), listed(off("codex")), "kept"],
+    ["listed, being sent by now", job({ state: "sending" }), listed(off("codex")), "kept"],
+    [
+      "listed, replaced for a provider that is on",
+      job({ id: "B", provider: "claude" }),
+      listed(off("codex")),
+      "kept",
+    ],
+    ["listed as sent", job(), listed(off("codex"), job({ state: "sent" })), "kept"],
+    ["another provider is off", job(), listed(off("claude")), "kept"],
+    ["Off wins over Manual", job(), listed({ ...off("codex"), manualProviders: ["codex"] }), ends],
+    ["planned", job(), planned, ends],
+    ["planned, moved since", job({ dueAt: LATER }), planned, ends],
+    ["planned, replaced since", job({ id: "B" }), planned, "kept"],
+    ["planned, being sent by now", job({ state: "sending" }), planned, "kept"],
   ]);
+});
+
+const switches = (row: ResumeJob | null) =>
+  row && [row.enabled, !!row.waitingForYou, !!row.underManual];
+
+test("a new reservation is stored under its provider's choice at once, and one planned again keeps its switch", async (t) => {
+  const seen = { row: null, initialMarker: T1 };
+  for (const [kind, choice, expected] of [
+    ["limit", "automatic", [true, false, false]],
+    ["limit", "manual", [false, true, true]],
+    ["overload", "automatic", [true, false, false]],
+    ["overload", "manual", [true, false, true]],
+  ] as const) {
+    const f = await fixture(t);
+    const written = await f.rows.plan(stop({ choice }), kind, { kind: "turn", seen }, yes, null);
+    assert.equal(written?.proposedId, "S");
+    assert.deepEqual(switches(await f.row()), expected, `${kind}, ${choice}`);
+    assert.deepEqual(f.order, ["jobs"]);
+  }
+  const later: Partial<Stop> = { plan: { kind: "reset", resetAt: new Date(LATER) } };
+  for (const [name, row, expected] of [
+    ["turned off by the user", job({ enabled: false }), [false, false, false]],
+    [
+      "an overload retry that becomes a limit resume",
+      job({ kind: "overload", overloadStep: 1, underManual: true }),
+      [true, false, true],
+    ],
+  ] as const) {
+    const f = await fixture(t, row);
+    const written = await f.rows.plan(
+      stop({ ...later, choice: "manual" }),
+      "limit",
+      { kind: "turn", seen: { row, initialMarker: T1 } },
+      yes,
+      null,
+    );
+    assert.deepEqual([written?.proposedId, written?.row.id], ["S", "A"], name);
+    assert.deepEqual(switches(await f.row()), expected, name);
+  }
+});
+
+test("a clean-up applies Manual to a listed reservation once, and Automatic turns none on", async (t) => {
+  for (const [name, row, manual, line, automatic] of [
+    ["on", job(), [false, true, true], ["waiting for you"], [false, true, false]],
+    ["off", job({ enabled: false }), [false, false, true], [], [false, false, false]],
+    ["overload", job({ kind: "overload" }), [true, false, true], [], [true, false, false]],
+    ["turned on since", job({ underManual: true }), [true, false, true], [], [true, false, false]],
+  ] as const) {
+    const f = await fixture(t, row);
+    const apply = async (settings: ProviderSettings) =>
+      f.rows.applyListedChoices(await f.store.list(), { settings, current: yes });
+    await apply(MANUAL);
+    assert.deepEqual(switches(await f.row()), manual, name);
+    f.order.length = 0;
+    await apply(MANUAL);
+    assert.deepEqual(f.order, [], `${name}: applied once`);
+    await apply(DEFAULT_PROVIDER_SETTINGS);
+    assert.deepEqual(switches(await f.row()), automatic, name);
+    assert.deepEqual(
+      f.said,
+      line.map((said) => `[usage-auto-resume] ${said} a1`),
+      name,
+    );
+    assert.deepEqual(await f.results(), []);
+  }
+});
+
+test("a clean-up changes the reservation stored when it writes, and queues no write for one it leaves alone", async (t) => {
+  let queued = 0;
+  const f = await fixture(t, job({ dueAt: LATER, note: "go on" }), { queued: () => queued++ });
+  const manual = { settings: MANUAL, current: yes };
+  await f.rows.applyListedChoices(
+    [job({ underManual: true }), job({ provider: "claude" }), job({ state: "sending" })],
+    manual,
+  );
+  assert.equal(queued, 0);
+  await f.rows.applyListedChoices([job()], { ...manual, current: no });
+  await f.rows.applyListedChoices([job({ id: "B" })], manual);
+  assert.equal(queued, 2);
+  assert.deepEqual(switches(await f.row()), [true, false, false]);
+  await f.rows.applyListedChoices([job()], manual);
+  const stored = (await f.row())!;
+  assert.deepEqual([stored.dueAt, stored.note], [LATER, "go on"]);
+  assert.deepEqual(switches(stored), [false, true, true]);
+});
+
+test("the check after a plan ends it for the first switch that is off, or applies the choice there is now", async (t) => {
+  const waiting = job({ enabled: false, waitingForYou: true, underManual: true });
+  const cases: [
+    string,
+    ReturnType<typeof plannedAs>,
+    ProviderSettings,
+    string | null,
+    boolean[] | null,
+  ][] = [
+    ["both off", plannedAs(job({ background: true })), off("codex"), "provider_off", null],
+    [
+      "the background switch",
+      plannedAs(job({ background: true })),
+      background(false),
+      "background_off",
+      null,
+    ],
+    ["a foreground agent", plannedAs(job()), background(false), null, [true, false, false]],
+    ["to Manual", plannedAs(job()), MANUAL, null, [false, true, true]],
+    ["to Automatic, new", plannedAs(waiting), background(true), null, [true, false, false]],
+    ["to Automatic, listed", plannedAs(waiting, "S"), background(true), null, [false, true, false]],
+    [
+      "turned on by the user since",
+      plannedAs(job({ underManual: true })),
+      MANUAL,
+      null,
+      [true, false, true],
+    ],
+  ];
+  for (const [name, plan, settings, reason, expected] of cases) {
+    const f = await fixture(t, plan.row);
+    const ended = await f.rows.applyPlannedSettings(plan, { settings, current: yes });
+    assert.equal(ended, reason !== null, name);
+    assert.deepEqual(
+      (await f.results()).map((entry) => entry.reason),
+      reason ? [reason] : [],
+      name,
+    );
+    assert.deepEqual(switches(await f.row()), expected, name);
+  }
+});
+
+test("a due check goes on unless its provider is off or Manual has yet to hold the resume", async (t) => {
+  let queued = 0;
+  const f = await fixture(t, job(), { queued: () => queued++ });
+  for (const [name, row, settings, trigger] of [
+    ["Automatic", job(), DEFAULT_PROVIDER_SETTINGS, undefined],
+    ["Resume now under Manual", job(), MANUAL, "manual"],
+    ["an overload retry", job({ kind: "overload" }), MANUAL, undefined],
+    ["turned on under Manual", job({ underManual: true }), MANUAL, undefined],
+    ["turned off by the user", job({ enabled: false }), MANUAL, undefined],
+  ] as const)
+    assert.equal(f.rows.stopForChoice(row, { settings, current: yes }, trigger, null), null, name);
+  assert.equal(queued, 0);
+
+  for (const trigger of ["manual", undefined] as const) {
+    const ended = await fixture(t, job());
+    assert.deepEqual(
+      await ended.rows.stopForChoice(
+        job(),
+        { settings: off("codex"), current: yes },
+        trigger,
+        "Fix CI",
+      ),
+      { result: "canceled", reason: "provider_off" },
+    );
+    assert.deepEqual(await ended.results(), [
+      {
+        agentId: "a1",
+        provider: "codex",
+        outcome: "canceled",
+        reason: "provider_off",
+        title: "Fix CI",
+        ...(trigger && { trigger }),
+      },
+    ]);
+  }
+  const moved = job({ dueAt: LATER });
+  const g = await fixture(t, moved);
+  assert.deepEqual(
+    await g.rows.stopForChoice(job(), { settings: off("codex"), current: yes }, "manual", null),
+    { result: "changed" },
+  );
+  assert.deepEqual([present(await g.row()), await g.results()], [present(moved), []]);
+});
+
+test("a due check that Manual holds sends nothing, even when its write finds the resume changed", async (t) => {
+  const waits = { enabled: false, waitingForYou: true, underManual: true } as const;
+  for (const [name, row, current, left] of [
+    ["as checked", job(), yes, job(waits)],
+    ["moved", job({ dueAt: LATER }), yes, job({ dueAt: LATER, ...waits })],
+    ["replaced", job({ id: "B" }), yes, job({ id: "B" })],
+    ["the choice changed again", job(), no, job()],
+  ] as const) {
+    const f = await fixture(t, row);
+    assert.deepEqual(
+      await f.rows.stopForChoice(job(), { settings: MANUAL, current }, undefined, null),
+      { result: "held" },
+      name,
+    );
+    assert.deepEqual([present(await f.row()), await f.results()], [present(left), []], name);
+  }
 });
 
 test("background resumes turned off end only the named background reservation, unless the latest settings turn them on", async (t) => {
@@ -439,19 +646,29 @@ test("two cancellations of the same checked row remove it once and record it onc
 
 test("a guard that no longer holds keeps the row, and one lost after the write keeps the result", async (t) => {
   const f = await fixture(t, job());
-  const guarded = (current: () => boolean): Retire[] => [
-    { kind: "checked", checked: job(), cancellation: CHECKED, current },
-    { kind: "api", provider: "codex", title: null, current },
-    { kind: "providerOff", provider: "codex", settings: off("codex"), current },
+  const guarded: [string, (rows: Rows, current: () => boolean) => Promise<boolean>][] = [
+    [
+      "model_changed",
+      (rows, current) =>
+        rows.retire("a1", { kind: "checked", checked: job(), cancellation: CHECKED, current }),
+    ],
+    [
+      "api_route",
+      (rows, current) =>
+        rows.retire("a1", { kind: "api", provider: "codex", title: null, current }),
+    ],
+    [
+      "provider_off",
+      (rows, current) =>
+        rows.applyPlannedSettings(plannedAs(job()), { settings: off("codex"), current }),
+    ],
   ];
-  for (const request of guarded(no)) {
-    assert.equal(await f.rows.retire("a1", request), false, request.kind);
+  for (const [reason, act] of guarded) {
+    assert.equal(await act(f.rows, no), false, reason);
     assert.deepEqual([present(await f.row()), f.order, f.said], [present(job()), [], []]);
-  }
-  for (const [at, reason] of ["model_changed", "api_route", "provider_off"].entries()) {
     const g = await fixture(t, job());
     let asked = 0;
-    assert.equal(await g.rows.retire("a1", guarded(() => ++asked === 1)[at]!), true, reason);
+    assert.equal(await act(g.rows, () => ++asked === 1), true, reason);
     assert.deepEqual(
       [await g.row(), (await g.results()).map((entry) => entry.reason)],
       [null, [reason]],
@@ -484,8 +701,8 @@ test("a slow history write does not hold the reservations, and a failed one is o
 test("a plan is stored before the reservation it ends is recorded", async (t) => {
   const f = await fixture(t, job({ provider: "claude" }));
   const planned = await f.rows.plan(stop(), "limit", { kind: "scan" }, yes, "Fix CI");
-  assert.equal(planned?.id, "S");
-  assert.deepEqual(present(await f.row()), present(planned));
+  assert.equal(planned?.row.id, "S");
+  assert.deepEqual(present(await f.row()), present(planned?.row ?? null));
   assert.deepEqual(f.order, ["jobs", "history"]);
   assert.deepEqual(await f.results(), [
     {
@@ -628,7 +845,7 @@ test("a live stop after a settled one starts a new reservation", async (t) => {
     null,
   );
   assert.deepEqual(
-    [written?.id, written?.enabled, written?.attempts, written?.note],
+    [written?.row.id, written?.row.enabled, written?.row.attempts, written?.row.note],
     ["S", true, 0, undefined],
   );
 });
@@ -680,8 +897,8 @@ test("an overload is planned as its own bounded retry", async (t) => {
     yes,
     null,
   );
-  assert.equal(planned?.kind, "overload");
-  assert.equal(planned?.overloadStep, 1);
+  assert.equal(planned?.row.kind, "overload");
+  assert.equal(planned?.row.overloadStep, 1);
 });
 
 test("a held check saves only what it newly verified, and says when its session was replaced", async (t) => {
@@ -858,7 +1075,6 @@ test("a new time turns the reservation on and stays inside its window", async (t
   assert.deepEqual([stored.dueAt, stored.enabled, stored.userChosenTime], [LATER, true, true]);
 });
 
-type Rows = Awaited<ReturnType<typeof fixture>>["rows"];
 const CHANGES: Record<
   string,
   {

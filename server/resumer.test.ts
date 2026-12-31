@@ -11069,6 +11069,48 @@ for (const [name, first, old, background] of [
   });
 }
 
+for (const [name, old] of [
+  ["Manual", MANUAL_CODEX],
+  ["Off", OFF_CODEX],
+] as const) {
+  test(`settings that change while they are being read apply neither in a clean-up nor in a due check (${name})`, async () => {
+    let selection: ProviderSettings = AUTOMATIC_CODEX;
+    let onRead: (() => void) | undefined;
+    const { api, sent, resumer } = await setup(
+      { a1: { provider: "codex" } },
+      {
+        readSettings: async () => {
+          const answer = selection;
+          onRead?.();
+          return answer;
+        },
+      },
+    );
+    /** The next read still answers with `old`, and Automatic is announced before that answer arrives. */
+    const overtaken = () => {
+      selection = old;
+      onRead = () => {
+        onRead = undefined;
+        selection = AUTOMATIC_CODEX;
+        resumer.providerSettingsChanged(AUTOMATIC_CODEX);
+      };
+    };
+    await resumer.onTurnEnded(limitStop(), api);
+    const planned = await store.list();
+    overtaken();
+    await resumer.reconcileProviders();
+    assert.equal(onRead, undefined);
+    assert.deepEqual(await store.list(), planned);
+    clock = new Date(CODEX_DUE);
+    overtaken();
+    await resumer.tick();
+    assert.equal(onRead, undefined);
+    await resumer.tick();
+    assert.equal(sent.length, 1);
+    assert.deepEqual(await recorded(), ["a1 continued"]);
+  });
+}
+
 for (const mode of ["due check", "Resume now"] as const) {
   test(`a background switch turned off and on again during the last checks keeps the resume for the next attempt (${mode})`, async () => {
     let onRefresh: (() => void) | undefined;

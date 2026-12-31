@@ -2,8 +2,7 @@ import { isProviderOn, providerChoice, type ProviderSettings } from "../../share
 import { isConnectionClosed } from "../paseo/connection";
 import type { AgentRead, Paseo } from "../paseo/paseo";
 import type { AtWrite } from "../session/session-freshness";
-import type { ResumeJob } from "./reservation-row";
-import type { StoredReservations } from "./stored-reservations";
+import type { StoredReservations, WrittenPlan } from "./stored-reservations";
 import { underChoice } from "./reservation";
 import { isSubagent } from "../paseo/subagent";
 
@@ -16,7 +15,7 @@ export function createSettingsRetirement(deps: {
 }): {
   reconcileProviders(): Promise<void>;
   reconcileOverload(): Promise<void>;
-  afterPlan(written: ResumeJob, created?: boolean): Promise<void>;
+  afterPlan(plan: WrittenPlan): Promise<void>;
 } {
   const { rows, readSettings, overloadRetry, currentPaseo } = deps;
 
@@ -92,7 +91,8 @@ export function createSettingsRetirement(deps: {
    * removes the reservations stored at that moment, so a reservation written just afterwards would stay. The pass
    * repeats because a change during it makes the settings it read stale.
    */
-  async function afterPlan(written: ResumeJob, created?: boolean): Promise<void> {
+  async function afterPlan({ row: written, proposedId }: WrittenPlan): Promise<void> {
+    const created = written.id === proposedId;
     for (;;) {
       const { settings, current } = await readSettings();
       if (

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RescheduleResult, SetEnabledResult, SetNoteResult, Waiting } from "../../shared/rpc";
 import { resumeNowOnly, RETRY_DELAYS_MS, rescheduleWindow } from "../../shared/schedule";
-import { laterTime, type Outcome } from "./decisions";
+import { laterTime, type Cancellation, type Outcome } from "./decisions";
 import type { HistoryStore } from "./history";
 import {
   canSwitch,
@@ -56,6 +56,21 @@ type SendEnd =
   | { kind: "sent"; title: string | null; trigger?: "manual" }
   | { kind: "failed"; title: string | null; trigger?: "manual"; cause: unknown };
 
+export interface WrittenPlan {
+  readonly row: ResumeJob;
+  readonly proposedId: string;
+}
+
+interface SettingsAtRead {
+  readonly settings: ProviderSettings;
+  readonly current: AtWrite;
+}
+
+type ChoiceStop =
+  | { result: "changed" }
+  | { result: "canceled"; reason: Cancellation["reason"] }
+  | { result: "held" };
+
 export interface StoredReservations {
   list(): Promise<ResumeJob[]>;
   /** Reads the agent's row once: tells a scan to leave its stop alone, or gives the reservation it has now. */
@@ -69,8 +84,16 @@ export interface StoredReservations {
     origin: Origin,
     guard: AtWrite,
     title: string | null,
-  ): Promise<ResumeJob | null>;
+  ): Promise<WrittenPlan | null>;
   retire(agentId: string, request: Retire): Promise<boolean>;
+  applyListedChoices(jobs: readonly ResumeJob[], read: SettingsAtRead): Promise<void>;
+  applyPlannedSettings(plan: WrittenPlan, read: SettingsAtRead): Promise<boolean>;
+  stopForChoice(
+    checked: ResumeJob,
+    read: SettingsAtRead,
+    trigger: "manual" | undefined,
+    title: string | null,
+  ): Promise<ChoiceStop> | null;
   /** Applies the provider's choice to the reservation with this ID; `created` when it was just planned. */
   follow(
     agentId: string,
@@ -203,7 +226,7 @@ export function createStoredReservations(deps: {
     origin: Origin,
     guard: AtWrite,
     title: string | null,
-  ): Promise<ResumeJob | null> {
+  ): Promise<WrittenPlan | null> {
     const outcome = await transact<PlanFacts>(planned.agentId, (current, row) => {
       if (!guard()) return { kind: "leave", result: { ended: null, written: null } };
       const owned =
@@ -229,7 +252,7 @@ export function createStoredReservations(deps: {
     // The history must be written after `transact`, not inside it: every other change of a reservation would otherwise
     // wait for the history file.
     if (outcome.ended) await record(outcome.ended.row, { ...outcome.ended.outcome, title });
-    return outcome.written;
+    return outcome.written ? { row: outcome.written, proposedId: planned.id } : null;
   }
 
   async function retire(agentId: string, request: Retire): Promise<boolean> {
@@ -516,6 +539,9 @@ export function createStoredReservations(deps: {
     },
     plan,
     retire,
+    applyListedChoices: async () => {},
+    applyPlannedSettings: async () => false,
+    stopForChoice: () => null,
     follow,
     reroute,
     rerouteAgain,

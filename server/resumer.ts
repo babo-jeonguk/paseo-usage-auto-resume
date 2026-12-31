@@ -360,7 +360,7 @@ export function createResumer(options: {
       admitted.guard,
       titleOf(agent),
     );
-    if (written) await settingsRetirement.afterPlan(written, written.id === stop.id);
+    if (written) await settingsRetirement.afterPlan(written);
   }
 
   async function considerLiveStop(paseo: Paseo, offer: LiveStopOpportunity): Promise<void> {

@@ -58,6 +58,7 @@ const stop = (plan: Plan, fields: Partial<Stop> = {}): Stop => ({
   at: AT,
   baseline: BASELINE,
   stoppedAt: AT.toISOString(),
+  choice: "automatic",
   ...proves(),
   ...fields,
 });
