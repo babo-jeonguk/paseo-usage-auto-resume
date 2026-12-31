@@ -158,7 +158,7 @@ function AgentControls({
           </>
         ) : (
           <>
-            {actions?.instructions === "view" ? <Text style={muted}>{READ_ONLY}</Text> : null}
+            {actions?.readOnly ? <Text style={muted}>{READ_ONLY}</Text> : null}
             {editing === "time" && !busy && session?.time ? (
               <TimeEditor
                 key={job.dueAt}
@@ -320,7 +320,7 @@ function AgentControls({
             {actions?.dismiss
               ? button("Dismiss", () => remove.mutate(job), "X", changeLocked)
               : null}
-            {actions?.instructions === "edit" && action.isPending ? (
+            {actions && !actions.readOnly && action.isPending ? (
               <ActivityIndicator size="small" color={colors.foregroundMuted} />
             ) : null}
           </>

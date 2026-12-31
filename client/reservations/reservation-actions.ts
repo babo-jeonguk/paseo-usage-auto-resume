@@ -106,7 +106,7 @@ export function conversationActions(
   return {
     ...row.common,
     resumeNow: row.writable,
-    readOnly: false,
+    readOnly: !row.writable,
     schedule: row.schedule ? { delays: () => delayChoices(job, row.time) } : null,
   };
 }
