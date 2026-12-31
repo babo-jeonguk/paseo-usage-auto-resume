@@ -63,6 +63,8 @@ async function fixture(
     append?: (record: HistoryRecord) => Promise<void>;
     now?: () => Date;
     queued?: () => void;
+    /** Fails a write once its change is decided, before anything is stored. */
+    unwritable?: Error;
   } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), "usage-auto-resume-rows-"));
@@ -101,7 +103,11 @@ async function fixture(
         ...store,
         update: (agentId, change) => {
           options.queued?.();
-          return store.update(agentId, change);
+          return store.update(agentId, (row) => {
+            const next = change(row);
+            if (options.unwritable && next !== undefined) throw options.unwritable;
+            return next;
+          });
         },
       },
       history,
@@ -723,11 +729,7 @@ test("a slow history write does not hold the reservations, and a failed one is o
 
 test("an ending whose row cannot be written is neither recorded nor logged", async (t) => {
   const busy = new Error("busy");
-  const f = await fixture(t, job(), {
-    queued: () => {
-      throw busy;
-    },
-  });
+  const f = await fixture(t, job(), { unwritable: busy });
   await assert.rejects(f.rows.retire("a1", { kind: "archived" }), (error) => error === busy);
   assert.deepEqual([present(await f.row()), await f.results(), f.said], [present(job()), [], []]);
 });
