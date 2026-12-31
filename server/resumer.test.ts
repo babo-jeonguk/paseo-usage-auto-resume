@@ -10658,26 +10658,54 @@ test("a waiting resume turned on before its time continues once at that time, al
     { readSettings: async () => MANUAL_CODEX },
   );
   const { api, sent } = world;
+  const continued = async (...agentIds: string[]) => {
+    assert.deepEqual(
+      sent.map((message) => message.agentId),
+      agentIds,
+    );
+    assert.deepEqual(
+      await recorded(),
+      agentIds.map((agentId) => `${agentId} continued`),
+    );
+  };
   await world.resumer.onTurnEnded(limitStop("a1"), api);
   await world.resumer.onTurnEnded(limitStop("a2"), api);
   assert.equal(await world.resumer.setEnabled("a1", await pinOf(store, "a1"), true), true);
+  await continued();
   assert.equal(
     (await world.resumer.reschedule("a2", await pinOf(store, "a2"), "2026-10-06T06:00:00.000Z"))
       .changed,
     true,
   );
+  await continued();
   await world.resumer.onTurnEnded(limitStop("a1", LATER_LIMIT), api);
+  await continued();
   const resumer = await restarted(world);
+  await continued();
   await resumer.reconcileProviders();
+  await continued();
   assert.deepEqual((await switches()).sort(), [
     ["a1", true, false],
     ["a2", true, false],
   ]);
+  assert.deepEqual((await store.list()).map((job) => [job.agentId, job.dueAt]).sort(), [
+    ["a1", "2026-10-06T07:02:00.000Z"],
+    ["a2", "2026-10-06T06:00:00.000Z"],
+  ]);
 
-  advance(5 * 60 * MINUTE);
-  await resumer.tick();
-  await resumer.tick();
-  assert.deepEqual(sent.map((message) => message.agentId).sort(), ["a1", "a2"]);
+  for (const [time, ...agentIds] of [
+    ["2026-10-06T05:02:00.000Z"],
+    ["2026-10-06T05:59:59.999Z"],
+    ["2026-10-06T06:00:00.000Z", "a2"],
+    ["2026-10-06T06:00:00.000Z", "a2"],
+    ["2026-10-06T07:01:59.999Z", "a2"],
+    ["2026-10-06T07:02:00.000Z", "a2", "a1"],
+    ["2026-10-06T07:02:00.000Z", "a2", "a1"],
+  ] as const) {
+    clock = new Date(time);
+    await resumer.tick();
+    await continued(...agentIds);
+  }
 });
 
 test("a Manual resume switched off is skipped at its time; turning all off leaves waiting ones waiting", async () => {
@@ -10916,8 +10944,27 @@ test("dismissing a waiting resume removes it without sending, and no restart res
 });
 
 test("only a resume that waits for the user can be dismissed", async () => {
-  const { api, resumer } = await setup({ a1: { provider: "codex" } });
+  const { api, sent, resumer } = await setup({ a1: { provider: "codex" } });
   await resumer.onTurnEnded(limitStop(), api);
+  const planned = await store.list();
+  const pin = await pinOf(store, "a1");
+  assert.equal(await resumer.dismiss("a1", pin), false);
+  assert.deepEqual(await store.list(), planned);
+
+  assert.equal(await resumer.setEnabled("a1", pin, false), true);
+  const off = await store.list();
   assert.equal(await resumer.dismiss("a1", await pinOf(store, "a1")), false);
-  assert.equal((await store.list()).length, 1);
+  assert.deepEqual(await store.list(), off);
+  assert.deepEqual(await switches(), [["a1", false, false]]);
+  assert.deepEqual(await recorded(), []);
+
+  clock = new Date("2026-10-06T05:02:00.000Z");
+  await resumer.tick();
+  assert.deepEqual(await store.list(), []);
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await recorded(), ["a1 skipped"]);
+  assert.deepEqual(
+    (await history.list()).map((entry) => [entry.outcome, !!entry.dismissed]),
+    [["skipped", false]],
+  );
 });
