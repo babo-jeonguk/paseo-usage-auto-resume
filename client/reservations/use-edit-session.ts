@@ -2,7 +2,7 @@ import { useEffect, useMemo, useReducer } from "react";
 import type { ScheduledJob } from "../../shared/rpc";
 import { isDenied, type Denied } from "../common/access";
 import { editSession, synced } from "./edit-session";
-import { isChangeable } from "./reservation-labels";
+import { isChangeable } from "./reservation-actions";
 
 export function useEditSession(answer: ScheduledJob[] | Denied | undefined) {
   const [stored, dispatch] = useReducer(editSession, null);

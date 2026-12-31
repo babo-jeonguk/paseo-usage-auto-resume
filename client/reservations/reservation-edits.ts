@@ -14,7 +14,7 @@ import { granted, NO_ACCESS, type Denied } from "../common/access";
 import { historyQueryKey, jobsQueryKey } from "../common/query-keys";
 import { byDueAt } from "./reservation-labels";
 import { outcomeLabel } from "./reservation-history";
-import { RESUME_NOW_ONLY, TOO_LATE, tooEarlyLabel } from "./reservation-time";
+import { RESUME_NOW_ONLY, TOO_LATE, tooEarlyLabel } from "./reservation-actions";
 import { notifyScheduleChanged } from "./schedule-changes";
 
 type Pin = Pick<ScheduledJob, "agentId" | "id" | "dueAt">;
