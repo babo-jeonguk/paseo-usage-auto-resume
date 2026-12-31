@@ -1,6 +1,7 @@
 import type { ScheduledJob } from "../../shared/rpc";
+import { resumeNowOnly } from "../../shared/schedule";
 import { clockLabel, dayLabel, dayOffset } from "./local-time";
-import { rescheduleProblem } from "./reservation-time";
+import { RESUME_NOW_ONLY, rescheduleProblem } from "./reservation-time";
 
 export type EditorKind = "time" | "note";
 
@@ -167,6 +168,7 @@ type EntryCheck =
  * could differ from it and move the reservation.
  */
 function checkTime(time: TimeDraft, job: ScheduledJob, now: number): EntryCheck {
+  if (resumeNowOnly(job, now)) return { kind: "problem", message: RESUME_NOW_ONLY };
   const typed = parseTime(time.entry.text);
   if (!typed) return { kind: "problem", message: "Enter a time like 07:30." };
   const opened = parseTime(time.start.text);

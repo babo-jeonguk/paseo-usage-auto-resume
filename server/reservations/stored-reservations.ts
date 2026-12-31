@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { RescheduleResult, SetNoteResult, Waiting } from "../../shared/rpc";
+import type { RescheduleResult, SetEnabledResult, SetNoteResult, Waiting } from "../../shared/rpc";
 import { resumeNowOnly, RETRY_DELAYS_MS, rescheduleWindow } from "../../shared/schedule";
 import { laterTime, type Outcome } from "./decisions";
 import type { HistoryStore } from "./history";
@@ -100,7 +100,12 @@ export interface StoredReservations {
     guard: AtWrite,
   ): Promise<Claim>;
   finish(ticket: ClaimTicket, end: SendEnd): Promise<void>;
-  setEnabled(agentId: string, pin: FullPin, enabled: boolean, account?: Account): Promise<boolean>;
+  setEnabled(
+    agentId: string,
+    pin: FullPin,
+    enabled: boolean,
+    account?: Account,
+  ): Promise<SetEnabledResult>;
   dismiss(agentId: string, pin: FullPin, account?: Account): Promise<boolean>;
   setAllEnabled(enabled: boolean, jobs: readonly NamedPin[], account?: Account): Promise<number>;
   setNote(
@@ -402,12 +407,13 @@ export function createStoredReservations(deps: {
     pin: FullPin,
     enabled: boolean,
     account?: Account,
-  ): Promise<boolean> {
-    return transactConfirmed<boolean>(agentId, account, (current) => {
-      if (pinned(current, pin) !== "pending" || !canSwitch(current!, enabled, now()))
-        return { kind: "leave", result: false };
+  ): Promise<SetEnabledResult> {
+    return transactConfirmed<SetEnabledResult>(agentId, account, (current) => {
+      if (pinned(current, pin) !== "pending") return { kind: "leave", result: { changed: false } };
+      if (!canSwitch(current!, enabled, now()))
+        return { kind: "leave", result: { changed: false, resumeNowOnly: true } };
       log(`${enabled ? "turned on" : "turned off"} ${agentId}`);
-      return { kind: "save", job: switched(current!, enabled), result: true };
+      return { kind: "save", job: switched(current!, enabled), result: { changed: true } };
     });
   }
 
@@ -485,7 +491,10 @@ export function createStoredReservations(deps: {
       if (!current) return { kind: "leave", result: { changed: false, reason: "changed" } };
       const at = now();
       if (resumeNowOnly(current, at.getTime()))
-        return { kind: "leave", result: { changed: false, reason: "changed" } };
+        return {
+          kind: "leave",
+          result: { changed: false, reason: "changed", resumeNowOnly: true },
+        };
       const { earliest, earliestMinute, latest } = rescheduleWindow(current.resetAt, at.getTime());
       if (target.getTime() < earliest) {
         return {

@@ -385,6 +385,44 @@ test("a refused move says why, naming the earliest time the server gave", async 
   }
 });
 
+test("a refused switch or move says that only Resume now sends it when the answer says so, whatever the row shows", async (t) => {
+  const LATE = "Its time has passed. Only Resume now sends it.";
+  const waits = { enabled: false, waitingForYou: true };
+  const shown = [
+    job("a", 1, { ...waits, dueAt: "2020-01-01T00:00:00.000Z" }),
+    job("a", 1, { ...waits, dueAt: "2099-01-01T00:00:00.000Z" }),
+  ];
+  for (const row of shown) {
+    for (const [late, message] of [
+      [{ resumeNowOnly: true }, LATE],
+      [{}, CHANGED],
+    ] as const) {
+      const rpc = {
+        setEnabled: async () => ({ changed: false, ...late }) as const,
+        reschedule: async () => ({ changed: false, reason: "changed", ...late }) as const,
+      };
+      for (const action of [
+        { kind: "toggle", job: row, enabled: true },
+        { kind: "move", job: row, dueAt: at(3) },
+      ] as const) {
+        const f = fixture(t, [row]);
+        const edits = list(f, rpc);
+        await assert.rejects(
+          action.kind === "toggle" ? f.run(edits.toggle, action) : f.run(edits.move, action),
+          { message },
+        );
+        const g = fixture(t, [row]);
+        await assert.rejects(g.run(controls(g, rpc).action, action), { message });
+        for (const surface of [f, g]) {
+          assert.ok(surface.log.includes(`toast error: ${message}`), message);
+          assert.ok(surface.log.includes("invalidate jobs"));
+          assert.deepEqual(surface.jobs(), [row]);
+        }
+      }
+    }
+  }
+});
+
 test("a bulk switch sends the shown pins and reports the server's count, zero included", async (t) => {
   const a = job("a", 1),
     off = job("off", 2, { enabled: false }),

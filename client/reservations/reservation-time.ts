@@ -1,5 +1,5 @@
 import type { ScheduledJob } from "../../shared/rpc";
-import { rescheduleWindow, wholeMinuteAtOrAfter } from "../../shared/schedule";
+import { rescheduleWindow, resumeNowOnly, wholeMinuteAtOrAfter } from "../../shared/schedule";
 import { clockLabel } from "./local-time";
 
 export function tooEarlyLabel(job: ScheduledJob, earliest: number): string {
@@ -11,7 +11,10 @@ export function tooEarlyLabel(job: ScheduledJob, earliest: number): string {
 
 export const TOO_LATE = "Pick a time within 7 days.";
 
+export const RESUME_NOW_ONLY = "Its time has passed. Only Resume now sends it.";
+
 export function rescheduleProblem(job: ScheduledJob, dueAt: string, now: number): string | null {
+  if (resumeNowOnly(job, now)) return RESUME_NOW_ONLY;
   const { earliest, latest } = rescheduleWindow(job.resetAt, now);
   const target = Date.parse(dueAt);
   if (target < earliest) return tooEarlyLabel(job, earliest);

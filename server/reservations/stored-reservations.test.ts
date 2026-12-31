@@ -495,7 +495,7 @@ test("a switch and a time need the shown time; a note needs only the reservation
   const shown = job(),
     moved = job({ dueAt: LATER });
   const f = await fixture(t, moved);
-  assert.equal(await f.rows.setEnabled("a1", fullPin(shown), false), false);
+  assert.deepEqual(await f.rows.setEnabled("a1", fullPin(shown), false), { changed: false });
   assert.deepEqual(await f.rows.reschedule("a1", fullPin(shown), LATER), {
     changed: false,
     reason: "changed",
@@ -519,12 +519,12 @@ test("a switch and a time need the shown time; a note needs only the reservation
     changed: false,
     reason: "sending",
   });
-  assert.equal(await f.rows.setEnabled("a1", fullPin(shown), false), false);
+  assert.deepEqual(await f.rows.setEnabled("a1", fullPin(shown), false), { changed: false });
 });
 
 test("one switch answers for its reservation even when it already had that value; a bulk switch counts flips", async (t) => {
   const f = await fixture(t, job());
-  assert.equal(await f.rows.setEnabled("a1", fullPin(job()), true), true);
+  assert.deepEqual(await f.rows.setEnabled("a1", fullPin(job()), true), { changed: true });
   assert.deepEqual(f.order, ["jobs"]);
   assert.equal(await f.rows.setAllEnabled(true, [{ agentId: "a1", ...fullPin(job()) }]), 0);
   assert.deepEqual(f.order, ["jobs"]);
@@ -570,8 +570,8 @@ const CHANGES: Record<
 > = {
   "a switch": {
     make: (rows, account) => rows.setEnabled("a1", fullPin(job()), false, account),
-    answers: true,
-    replaced: false,
+    answers: { changed: true },
+    replaced: { changed: false },
     stores: { enabled: false },
   },
   "a time": {

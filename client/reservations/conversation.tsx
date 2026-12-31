@@ -14,7 +14,7 @@ import {
 import { resumeNowOnly } from "../../shared/schedule";
 import { clockLabel, dayLabel, relativeLabel, relativeSpoken } from "./local-time";
 import { isChangeable, notePreview, reservationStateLine } from "./reservation-labels";
-import { delayChoices } from "./reservation-time";
+import { delayChoices, RESUME_NOW_ONLY } from "./reservation-time";
 import { editorLocks, openEditor } from "./edit-session";
 import { NoteEditor } from "./note-editor";
 import { SpokenText } from "./spoken-text";
@@ -209,9 +209,7 @@ function AgentControls({
                 >
                   {reservationStateLine("controls", job, relativeLabel(job.dueAt, now))}
                 </SpokenText>
-                {late ? (
-                  <Text style={muted}>Its time has passed. Only Resume now sends it.</Text>
-                ) : null}
+                {late ? <Text style={muted}>{RESUME_NOW_ONLY}</Text> : null}
                 {job.waiting && !job.waitingForYou ? (
                   <SpokenText style={muted} spoken={`Next check ${relativeSpoken(job.dueAt, now)}`}>
                     Next check {relativeLabel(job.dueAt, now)}

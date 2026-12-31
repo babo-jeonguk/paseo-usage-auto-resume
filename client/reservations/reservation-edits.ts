@@ -3,6 +3,7 @@ import type {
   RescheduleResult,
   ResumeNowResult,
   ScheduledJob,
+  SetEnabledResult,
   SetNoteResult,
   Waiting,
 } from "../../shared/rpc";
@@ -13,7 +14,7 @@ import { granted, NO_ACCESS, type Denied } from "../common/access";
 import { historyQueryKey, jobsQueryKey } from "../common/query-keys";
 import { byDueAt } from "./reservation-labels";
 import { outcomeLabel } from "./reservation-history";
-import { TOO_LATE, tooEarlyLabel } from "./reservation-time";
+import { RESUME_NOW_ONLY, TOO_LATE, tooEarlyLabel } from "./reservation-time";
 import { notifyScheduleChanged } from "./schedule-changes";
 
 type Pin = Pick<ScheduledJob, "agentId" | "id" | "dueAt">;
@@ -30,7 +31,7 @@ type Toast = {
 };
 type Common = { hostId: string; queryClient: QueryClient; toast: Toast; dispatch: Dispatch };
 type ScheduleRpc = {
-  setEnabled(input: Pin & { enabled: boolean }): Promise<{ changed: boolean }>;
+  setEnabled(input: Pin & { enabled: boolean }): Promise<SetEnabledResult>;
   dismiss(input: Pin): Promise<{ changed: boolean }>;
   reschedule(input: Pin & { newDueAt: string }): Promise<RescheduleResult>;
 };
@@ -58,8 +59,10 @@ export function resumeConfirmKey(job: ScheduledJob): string {
   return JSON.stringify(pin(job));
 }
 
-function assertChanged(result: { changed: boolean }) {
-  if (!result.changed) throw new Error(SCHEDULE_CHANGED);
+function assertChanged(result: { changed: boolean; resumeNowOnly?: true }) {
+  if (!result.changed) {
+    throw new Error(result.resumeNowOnly ? RESUME_NOW_ONLY : SCHEDULE_CHANGED);
+  }
 }
 
 function assertRescheduled(job: ScheduledJob, result: RescheduleResult) {
@@ -363,7 +366,7 @@ function refusalLabel(
     case "sending":
       return SENDING;
     case "changed":
-      return SCHEDULE_CHANGED;
+      return result.resumeNowOnly ? RESUME_NOW_ONLY : SCHEDULE_CHANGED;
   }
 }
 

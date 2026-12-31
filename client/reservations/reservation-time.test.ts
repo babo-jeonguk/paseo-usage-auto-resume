@@ -56,3 +56,17 @@ test("delay presets add to the reservation's time and are offered only within th
     [false, false, true],
   );
 });
+
+test("from its time on, no delay is offered for a reservation that waits for the user, and each says why", () => {
+  const due = new Date(2026, 9, 6, 18, 53);
+  const waits = job({ enabled: false, waitingForYou: true });
+  const problems = (row: ScheduledJob, at: number) =>
+    delayChoices(row, at).map((choice) => choice.problem);
+  assert.deepEqual(problems(waits, due.getTime() - 1), [null, null, null]);
+  for (const at of [due.getTime(), due.getTime() + 3_600_000])
+    assert.deepEqual(
+      problems(waits, at),
+      Array(3).fill("Its time has passed. Only Resume now sends it."),
+    );
+  assert.deepEqual(problems(job({}), due.getTime()), [null, null, null]);
+});

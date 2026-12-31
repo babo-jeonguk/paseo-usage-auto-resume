@@ -159,9 +159,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(
     admitting(server, setEnabledRpc, WRITE_PERMISSION),
     async ({ agentId, id, dueAt, enabled }, context) => {
-      return {
-        changed: await resumer.setEnabled(agentId, { id, dueAt }, enabled, caller(context).account),
-      };
+      return resumer.setEnabled(agentId, { id, dueAt }, enabled, caller(context).account);
     },
   );
   server.handle(

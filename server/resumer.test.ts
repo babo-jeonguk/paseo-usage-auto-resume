@@ -3682,7 +3682,9 @@ test("a job turned off is skipped at its time and leaves the list", async () => 
   );
   assert.equal(shown?.enabled, true, "scheduled jobs start turned on");
 
-  assert.equal(await resumer.setEnabled("a1", await pinOf(store, "a1", shown!.dueAt), false), true);
+  assert.deepEqual(await resumer.setEnabled("a1", await pinOf(store, "a1", shown!.dueAt), false), {
+    changed: true,
+  });
   assert.equal((await resumer.listScheduled(api))[0]?.enabled, false);
 
   advance(3 * 60 * MINUTE);
@@ -3720,7 +3722,9 @@ async function skippedStop(duringSkip?: () => void) {
   );
   world.agents.set("a1", stopped);
   await world.resumer.onTurnEnded(turnEnded("a1", "codex", failed(OUT_OF_CREDITS)), world.api);
-  assert.equal(await world.resumer.setEnabled("a1", await pinOf(store, "a1"), false), true);
+  assert.deepEqual(await world.resumer.setEnabled("a1", await pinOf(store, "a1"), false), {
+    changed: true,
+  });
   advance(15 * MINUTE);
   skipping = true;
   await world.resumer.tick();
@@ -3833,21 +3837,21 @@ test("toggling a job that ran or changed reports no change", async () => {
   const { api, resumer } = await setup({ a1: { provider: "codex" } });
   await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), api);
   const dueAt = (await store.list())[0]!.dueAt;
-  assert.equal(
+  assert.deepEqual(
     await resumer.setEnabled("a1", await pinOf(store, "a1", "2026-10-06T09:00:00.000Z"), false),
-    false,
+    { changed: false },
     "stale dueAt",
   );
   advance(3 * 60 * MINUTE);
   await resumer.tick();
-  assert.equal(
+  assert.deepEqual(
     await resumer.setEnabled("a1", await pinOf(store, "a1", dueAt), false),
-    false,
+    { changed: false },
     "already sent",
   );
-  assert.equal(
+  assert.deepEqual(
     await resumer.setEnabled("missing", await pinOf(store, "missing", dueAt), false),
-    false,
+    { changed: false },
   );
 });
 
@@ -3940,7 +3944,9 @@ test("turning a provider off cancels its pending reservations, including ones tu
   await resumer.onTurnEnded(turnEnded("m2", "claude-main", failed(CLAUDE_LIMIT)), api);
   await resumer.onTurnEnded(turnEnded("c1", "codex", failed(CODEX_LIMIT)), api);
   const m2 = (await store.list()).find((job) => job.agentId === "m2")!;
-  assert.equal(await resumer.setEnabled("m2", await pinOf(store, "m2", m2.dueAt), false), true);
+  assert.deepEqual(await resumer.setEnabled("m2", await pinOf(store, "m2", m2.dueAt), false), {
+    changed: true,
+  });
   selection = CLAUDE_MAIN_OFF;
   await resumer.reconcileProviders();
   await resumer.reconcileProviders();
@@ -4751,14 +4757,14 @@ test("after rescheduling, the toggle follows the new time", async () => {
     "2026-10-06T05:30:00.000Z",
   );
 
-  assert.equal(
+  assert.deepEqual(
     await resumer.setEnabled("a1", await pinOf(store, "a1", "2026-10-06T05:02:00.000Z"), false),
-    false,
+    { changed: false },
     "old time",
   );
-  assert.equal(
+  assert.deepEqual(
     await resumer.setEnabled("a1", await pinOf(store, "a1", "2026-10-06T05:30:00.000Z"), false),
-    true,
+    { changed: true },
   );
 
   clock = new Date("2026-10-06T05:30:00.000Z");
@@ -10627,24 +10633,41 @@ test("a Manual provider's resume waits past its time, over replanning and a rest
   assert.equal((await store.list())[0]?.dueAt, "2026-10-06T07:02:00.000Z");
   assert.deepEqual(await switches(), [["a1", false, true]]);
 
+  const pin = await pinOf(store, "a1");
+  const waits = await store.list();
+  const target = "2026-10-08T03:00:00.000Z";
+  const refusesLate = async (resumer: typeof world.resumer) => {
+    const late = { resumeNowOnly: true };
+    assert.deepEqual(await resumer.setEnabled("a1", pin, true), { changed: false, ...late });
+    assert.deepEqual(await resumer.reschedule("a1", pin, target), {
+      changed: false,
+      reason: "changed",
+      ...late,
+    });
+    assert.equal(await resumer.setAllEnabled(true, [{ agentId: "a1", ...pin }]), 0);
+    for (const old of [
+      { ...pin, dueAt: "2026-10-06T05:02:00.000Z" },
+      { ...pin, id: "replaced" },
+    ]) {
+      assert.deepEqual(await resumer.setEnabled("a1", old, true), { changed: false });
+      assert.deepEqual(await resumer.reschedule("a1", old, target), {
+        changed: false,
+        reason: "changed",
+      });
+    }
+    await resumer.tick();
+    assert.deepEqual(await store.list(), waits);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(await recorded(), []);
+  };
+  clock = new Date("2026-10-06T07:02:00.000Z");
+  await refusesLate(world.resumer);
   advance(24 * 60 * MINUTE);
   await world.resumer.tick();
   const resumer = await restarted(world);
-  await resumer.tick();
-  assert.deepEqual(sent, []);
-  assert.deepEqual(await recorded(), []);
-  assert.deepEqual(await switches(), [["a1", false, true]]);
-
-  const pin = await pinOf(store, "a1");
-  assert.equal(await resumer.setEnabled("a1", pin, true), false);
-  assert.equal(await resumer.setAllEnabled(true, [{ agentId: "a1", ...pin }]), 0);
-  assert.deepEqual(await resumer.reschedule("a1", pin, "2026-10-08T03:00:00.000Z"), {
-    changed: false,
-    reason: "changed",
-  });
+  await refusesLate(resumer);
   advance(2 * 24 * 60 * MINUTE);
-  await resumer.tick();
-  assert.deepEqual(sent, []);
+  await refusesLate(resumer);
 
   assert.deepEqual(await resumer.resumeNow(api, "a1", pin), { result: "sent" });
   await resumer.tick();
@@ -10670,7 +10693,9 @@ test("a waiting resume turned on before its time continues once at that time, al
   };
   await world.resumer.onTurnEnded(limitStop("a1"), api);
   await world.resumer.onTurnEnded(limitStop("a2"), api);
-  assert.equal(await world.resumer.setEnabled("a1", await pinOf(store, "a1"), true), true);
+  assert.deepEqual(await world.resumer.setEnabled("a1", await pinOf(store, "a1"), true), {
+    changed: true,
+  });
   await continued();
   assert.equal(
     (await world.resumer.reschedule("a2", await pinOf(store, "a2"), "2026-10-06T06:00:00.000Z"))
@@ -10951,7 +10976,7 @@ test("only a resume that waits for the user can be dismissed", async () => {
   assert.equal(await resumer.dismiss("a1", pin), false);
   assert.deepEqual(await store.list(), planned);
 
-  assert.equal(await resumer.setEnabled("a1", pin, false), true);
+  assert.deepEqual(await resumer.setEnabled("a1", pin, false), { changed: true });
   const off = await store.list();
   assert.equal(await resumer.dismiss("a1", await pinOf(store, "a1")), false);
   assert.deepEqual(await store.list(), off);

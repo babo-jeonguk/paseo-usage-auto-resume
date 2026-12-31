@@ -527,13 +527,13 @@ for (const profile of profiles) {
     assert.equal(await h.resumer.setAllEnabled(false, shown), 1);
     assert.equal((await h.store.list())[0]?.enabled, false);
     assert.equal(await h.resumer.setAllEnabled(true, shown), 1);
-    assert.equal(
+    assert.deepEqual(
       await h.resumer.setEnabled(
         h.agent.id,
         await pinOf(h.store, h.agent.id, shown[0]!.dueAt),
         false,
       ),
-      true,
+      { changed: true },
     );
     assert.equal(
       (

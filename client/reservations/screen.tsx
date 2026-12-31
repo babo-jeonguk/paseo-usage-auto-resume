@@ -34,7 +34,7 @@ import {
   reservationStateLine,
   summaryLabels,
 } from "./reservation-labels";
-import { delayChoices } from "./reservation-time";
+import { delayChoices, RESUME_NOW_ONLY } from "./reservation-time";
 import {
   granted,
   isDenied,
@@ -340,7 +340,8 @@ function JobRow(props: {
 }) {
   const { job, now, styles, theme, onOpen, session, dispatch } = props;
   const changeable = isChangeable(job);
-  const schedulable = changeable && !resumeNowOnly(job, now);
+  const late = resumeNowOnly(job, now);
+  const schedulable = changeable && !late;
   const editing = session?.reservation === job.id ? session.kind : null;
   const on = job.enabled;
   const busy = job.sending;
@@ -428,6 +429,9 @@ function JobRow(props: {
               </SpokenText>
             </View>
           )}
+          {late && editing !== "time" ? (
+            <Text style={styles.relative}>{RESUME_NOW_ONLY}</Text>
+          ) : null}
           <View style={styles.titleLine}>
             <Text style={[styles.title, styles.titleText, { color: tone }]} numberOfLines={1}>
               {title}

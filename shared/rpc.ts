@@ -44,10 +44,17 @@ export const listScheduledRpc = defineRpc({
   output: z.object({ jobs: z.array(ScheduledJobSchema) }),
 });
 
+const SetEnabledResultSchema = z.discriminatedUnion("changed", [
+  z.object({ changed: z.literal(true) }),
+  z.object({ changed: z.literal(false), resumeNowOnly: z.literal(true).optional() }),
+]);
+
+export type SetEnabledResult = z.infer<typeof SetEnabledResultSchema>;
+
 export const setEnabledRpc = defineRpc({
   name: "auto-resume.set-enabled",
   input: z.object({ agentId: z.string(), id: z.string(), dueAt: z.string(), enabled: z.boolean() }),
-  output: z.object({ changed: z.boolean() }),
+  output: SetEnabledResultSchema,
 });
 
 const RescheduleResultSchema = z.discriminatedUnion("changed", [
@@ -56,6 +63,7 @@ const RescheduleResultSchema = z.discriminatedUnion("changed", [
     changed: z.literal(false),
     reason: z.enum(["changed", "sending", "too-early", "too-late"]),
     earliest: z.string().optional(),
+    resumeNowOnly: z.literal(true).optional(),
   }),
 ]);
 
