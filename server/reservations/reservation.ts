@@ -8,11 +8,15 @@ import {
 } from "../../shared/schedule";
 import {
   ACCOUNT_CHANGED,
+  API_ROUTE,
+  backgroundOff,
   canceled,
   CLI_CHANGED,
   isLater,
   laterTime,
   NEW_MESSAGE,
+  OVERLOAD_OFF,
+  providerOff,
   type Cancellation,
   type Outcome,
 } from "./decisions";
@@ -399,22 +403,20 @@ export type Retire =
   | { kind: "turnPending"; seen: ResumeJob | null }
   | { kind: "turnSent"; seen: ResumeJob | null }
   | { kind: "newer"; seen: ResumeJob | null; marker: string }
-  | { kind: "api"; provider: string; seen?: TurnSeen; title?: string | null; current?: AtWrite }
-  | { kind: "checked"; checked: ResumeJob; cancellation?: Cancellation; current?: AtWrite }
-  | { kind: "checkedSkip"; checked: ResumeJob; startedAt?: string }
+  | { kind: "api"; provider: string; seen?: TurnSeen; title: string | null; current: AtWrite }
+  | { kind: "checked"; checked: ResumeJob; cancellation: Cancellation; current?: AtWrite }
+  | { kind: "checkedSkip"; checked: ResumeJob; startedAt: string }
   | { kind: "archived" }
   | { kind: "interrupted"; id: string; claimId: string | undefined }
   | {
       kind: "providerOff";
-      provider?: string;
+      provider: string;
       settings: ProviderSettings;
       id?: string;
-      current?: AtWrite;
+      current: AtWrite;
     }
-  | { kind: "backgroundOff"; settings?: ProviderSettings; id: string; current?: AtWrite }
+  | { kind: "backgroundOff"; settings?: ProviderSettings; id: string; current: AtWrite }
   | { kind: "overloadOff"; id?: string };
-
-export type Retirement = "removed" | "cleared" | "kept";
 
 const sawRow = (
   current: ResumeJob,
@@ -431,67 +433,63 @@ const apiPinned = (current: ResumeJob, provider: string, seen: TurnSeen | undefi
   (!seen ||
     (!!seen.row && current.id === seen.row.id && !isLater(current.baseline, seen.row.baseline)));
 
-export function retirement(current: ResumeJob | null, request: Retire): Retirement {
-  if (!current) return "kept";
-  const removes = (() => {
-    switch (request.kind) {
-      case "turnPending":
-        return sawRow(current, request.seen, "pending");
-      case "turnSent":
-        return false;
-      case "newer":
-        return (
-          !!request.seen &&
-          current.id === request.seen.id &&
-          current.state === "pending" &&
-          isLater(request.marker, current.baseline)
-        );
-      case "api":
-        return current.state === "pending" && apiPinned(current, request.provider, request.seen);
-      case "checked":
-        return isSameJob(current, request.checked);
-      case "checkedSkip":
-        return isSameJob(current, request.checked) && !current.enabled && !current.waitingForYou;
-      case "archived":
-        return current.state === "pending";
-      case "interrupted":
-        return (
-          current.state === "sending" &&
-          current.id === request.id &&
-          current.claimId === request.claimId
-        );
-      case "providerOff":
-        return (
-          current.state === "pending" &&
-          !isProviderOn(current.provider, request.settings) &&
-          (request.id === undefined || current.id === request.id)
-        );
-      case "backgroundOff":
-        return (
-          current.state === "pending" &&
-          current.id === request.id &&
-          current.background === true &&
-          (!request.settings || !request.settings.resumeBackground)
-        );
-      case "overloadOff":
-        return (
-          current.state === "pending" &&
-          current.kind === "overload" &&
-          (request.id === undefined || current.id === request.id)
-        );
-    }
-  })();
-  if (removes) return "removed";
-  if (current.state !== "sent") return "kept";
+export function retirement(current: ResumeJob, request: Retire): Outcome | "clearSent" | null {
   switch (request.kind) {
+    case "turnPending":
+      return sawRow(current, request.seen, "pending")
+        ? canceled("turn_finished", "a turn finished before the scheduled continue")
+        : null;
     case "turnSent":
-      return sawRow(current, request.seen, "sent") ? "cleared" : "kept";
+      return sawRow(current, request.seen, "sent") ? "clearSent" : null;
+    case "newer":
+      return request.seen &&
+        current.id === request.seen.id &&
+        current.state === "pending" &&
+        isLater(request.marker, current.baseline)
+        ? NEW_MESSAGE
+        : null;
     case "api":
-      return apiPinned(current, request.provider, request.seen) ? "cleared" : "kept";
+      if (!apiPinned(current, request.provider, request.seen)) return null;
+      if (current.state === "sent") return "clearSent";
+      return current.state === "pending" ? { ...API_ROUTE, title: request.title } : null;
+    case "checked":
+      return isSameJob(current, request.checked) ? request.cancellation : null;
+    case "checkedSkip":
+      return isSameJob(current, request.checked) && !current.enabled && !current.waitingForYou
+        ? {
+            outcome: "skipped",
+            detail: "turned off in Auto Resume",
+            through: laterTime(current.baseline, request.startedAt),
+          }
+        : null;
     case "archived":
-      return "cleared";
-    default:
-      return "kept";
+      if (current.state === "sent") return "clearSent";
+      return current.state === "pending" ? canceled("archived", "agent was archived") : null;
+    case "interrupted":
+      return current.state === "sending" &&
+        current.id === request.id &&
+        current.claimId === request.claimId
+        ? { outcome: "interrupted" }
+        : null;
+    case "providerOff":
+      return current.state === "pending" &&
+        !isProviderOn(current.provider, request.settings) &&
+        (request.id === undefined || current.id === request.id)
+        ? providerOff(request.provider)
+        : null;
+    case "backgroundOff":
+      return current.state === "pending" &&
+        current.id === request.id &&
+        current.background === true &&
+        (!request.settings || !request.settings.resumeBackground)
+        ? backgroundOff()
+        : null;
+    case "overloadOff":
+      return current.state === "pending" &&
+        current.kind === "overload" &&
+        (request.id === undefined || current.id === request.id)
+        ? OVERLOAD_OFF
+        : null;
   }
 }
 

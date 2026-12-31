@@ -10,15 +10,8 @@ import {
 } from "./paseo/paseo-types";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
-import { API_ROUTE, canceled, NEW_MESSAGE, turnAction } from "./reservations/decisions";
-import {
-  evidenceAtStop,
-  pinned,
-  planFor,
-  type Pin,
-  type Plan,
-  type Retire,
-} from "./reservations/reservation";
+import { turnAction } from "./reservations/decisions";
+import { evidenceAtStop, pinned, planFor, type Pin, type Plan } from "./reservations/reservation";
 import { createReservationDelivery } from "./reservations/reservation-delivery";
 import { createSettingsRetirement } from "./reservations/settings-retirement";
 import { createStoredReservations } from "./reservations/stored-reservations";
@@ -318,15 +311,13 @@ export function createResumer(options: {
       // must be judged by the same route.
       const admitted = await admitStop();
       if (!admitted) return;
-      const request: Exclude<Retire, { kind: "turnSent" }> = admitted.seen
-        ? { kind: "api", provider: seen.provider, seen: admitted.seen }
-        : { kind: "api", provider: seen.provider };
-      await rows.retire(
-        agent.id,
-        request,
-        { ...API_ROUTE, title: titleOf(agent) },
-        () => admitted.guard() && read.unchanged(),
-      );
+      await rows.retire(agent.id, {
+        kind: "api",
+        provider: seen.provider,
+        ...(admitted.seen && { seen: admitted.seen }),
+        title: titleOf(agent),
+        current: () => admitted.guard() && read.unchanged(),
+      });
       return;
     }
     if (!isProviderOn(agent.provider, settings)) return;
@@ -391,7 +382,7 @@ export function createResumer(options: {
     marker: string | null,
   ): Promise<boolean> {
     if (!row || row.state !== "pending" || !marker) return false;
-    return rows.retire(agentId, { kind: "newer", seen: row, marker }, NEW_MESSAGE);
+    return rows.retire(agentId, { kind: "newer", seen: row, marker });
   }
 
   /** The timeline of a closed agent must not be read: on Paseo 0.18 and earlier that loads the agent again. */
@@ -447,7 +438,7 @@ export function createResumer(options: {
 
   async function forget(agentId: string): Promise<void> {
     const forgotten = sessions.forgotten(agentId);
-    await rows.retire(agentId, { kind: "archived" }, canceled("archived", "agent was archived"));
+    await rows.retire(agentId, { kind: "archived" });
     await forgotten;
   }
 
@@ -554,11 +545,7 @@ export function createResumer(options: {
   const ready = untilDone(async () => {
     for (const job of await recall()) {
       await rows
-        .retire(
-          job.agentId,
-          { kind: "interrupted", id: job.id, claimId: job.claimId },
-          { outcome: "interrupted" },
-        )
+        .retire(job.agentId, { kind: "interrupted", id: job.id, claimId: job.claimId })
         .catch(dropFailed);
     }
   });

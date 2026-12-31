@@ -70,8 +70,7 @@ export interface StoredReservations {
     guard: AtWrite,
     title: string | null,
   ): Promise<ResumeJob | null>;
-  retire(agentId: string, request: Retire, outcome?: Outcome, guard?: AtWrite): Promise<boolean>;
-  clearFinished(agentId: string, seen: ResumeJob | null): Promise<void>;
+  retire(agentId: string, request: Retire): Promise<boolean>;
   /** Applies the provider's choice to the reservation with this ID; `created` when it was just planned. */
   follow(
     agentId: string,
@@ -233,35 +232,25 @@ export function createStoredReservations(deps: {
     return outcome.written;
   }
 
-  async function retire(
-    agentId: string,
-    request: Retire,
-    outcome?: Outcome,
-    guard?: AtWrite,
-  ): Promise<boolean> {
-    const removed = await transact<ResumeJob | null>(agentId, (current) => {
-      if (guard && !guard()) return { kind: "leave", result: null };
-      const r = retirement(current, request);
-      if (r === "removed" && outcome) return { kind: "end", ending: outcome, result: current };
-      if (r === "cleared") return { kind: "clearSent", result: null };
-      return { kind: "leave", result: null };
+  async function retire(agentId: string, request: Retire): Promise<boolean> {
+    const removed = await transact<{ row: ResumeJob; ending: Outcome } | null>(agentId, (row) => {
+      if ("current" in request && request.current && !request.current())
+        return { kind: "leave", result: null };
+      if (!row) return { kind: "leave", result: null };
+      const ending = retirement(row, request);
+      if (ending === "clearSent") return { kind: "clearSent", result: null };
+      if (ending === null) return { kind: "leave", result: null };
+      return { kind: "end", ending, result: { row, ending } };
     });
-    if (!removed || !outcome) return false;
+    if (!removed) return false;
+    const { row, ending } = removed;
     log(
-      outcome.outcome === "interrupted"
+      ending.outcome === "interrupted"
         ? `dropped interrupted continue for ${agentId}`
-        : `${outcome.outcome} ${agentId}: ${outcome.detail}`,
+        : `${ending.outcome} ${agentId}: ${ending.detail}`,
     );
-    await record(removed, outcome);
+    await record(row, ending);
     return true;
-  }
-
-  async function clearFinished(agentId: string, seen: ResumeJob | null): Promise<void> {
-    await transact(agentId, (current) => {
-      if (retirement(current, { kind: "turnSent", seen }) === "cleared")
-        return { kind: "clearSent", result: undefined };
-      return { kind: "leave", result: undefined };
-    });
   }
 
   async function follow(
@@ -527,7 +516,6 @@ export function createStoredReservations(deps: {
     },
     plan,
     retire,
-    clearFinished,
     follow,
     reroute,
     rerouteAgain,

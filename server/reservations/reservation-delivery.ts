@@ -19,8 +19,8 @@ import {
   backgroundOff,
   canceled,
   CLI_CHANGED,
-  laterTime,
   NEW_MESSAGE,
+  OVERLOAD_OFF,
   providerOff,
   subagentCanceled,
   type Cancellation,
@@ -204,20 +204,19 @@ export function createReservationDelivery(deps: {
     const trigger = manual ? "manual" : undefined;
     const stale = (): AutoResult => ({ result: "changed" });
     const cancel = async (outcome: Cancellation, guard?: AtWrite): Promise<AutoResult> => {
-      const removed = await rows.retire(
-        job.agentId,
-        { kind: "checked", checked: job },
-        { ...outcome, trigger },
-        guard,
-      );
+      const removed = await rows.retire(job.agentId, {
+        kind: "checked",
+        checked: job,
+        cancellation: { ...outcome, trigger },
+        ...(guard && { current: guard }),
+      });
       return removed ? { result: "canceled", reason: outcome.reason } : stale();
     };
     const labsGate = async (title: string | null): Promise<AutoResult | null> => {
       if (job.kind !== "overload") return null;
       const on = await overloadRetry();
       if (on === null) return { result: "unavailable" };
-      if (on === false)
-        return cancel({ ...canceled("overload_off", "overload retry turned off"), title });
+      if (on === false) return cancel({ ...OVERLOAD_OFF, title });
       return null;
     };
     const providerGate = async (
@@ -254,15 +253,11 @@ export function createReservationDelivery(deps: {
       // The cancellations above apply to a waiting resume too; the usage check and the send are left to the user.
       if (gate === "hold") return { result: "held" };
       if (gate === "skip") {
-        const removed = await rows.retire(
-          job.agentId,
-          { kind: "checkedSkip", checked: job },
-          {
-            outcome: "skipped",
-            detail: "turned off in Auto Resume",
-            through: laterTime(job.baseline, at.toISOString()),
-          },
-        );
+        const removed = await rows.retire(job.agentId, {
+          kind: "checkedSkip",
+          checked: job,
+          startedAt: at.toISOString(),
+        });
         return removed ? { result: "skipped" } : stale();
       }
       return agent!;

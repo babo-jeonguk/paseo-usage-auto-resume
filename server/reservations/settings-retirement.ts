@@ -1,4 +1,3 @@
-import { backgroundOff, canceled, providerOff } from "./decisions";
 import { isProviderOn, providerChoice, type ProviderSettings } from "../../shared/settings";
 import { isConnectionClosed } from "../paseo/connection";
 import type { AgentRead, Paseo } from "../paseo/paseo";
@@ -25,43 +24,6 @@ export function createSettingsRetirement(deps: {
     console.log(`[usage-auto-resume] ${message}`);
   }
 
-  const only = (id?: string) => (id === undefined ? {} : { id });
-
-  function retireProvider(
-    job: ResumeJob,
-    settings: ProviderSettings,
-    current: AtWrite,
-    id?: string,
-  ): Promise<boolean> {
-    return rows.retire(
-      job.agentId,
-      { kind: "providerOff", settings, ...only(id) },
-      providerOff(job.provider),
-      current,
-    );
-  }
-
-  function retireBackground(
-    job: ResumeJob,
-    current: AtWrite,
-    settings?: ProviderSettings,
-  ): Promise<boolean> {
-    return rows.retire(
-      job.agentId,
-      { kind: "backgroundOff", id: job.id, ...(settings && { settings }) },
-      backgroundOff(),
-      current,
-    );
-  }
-
-  function retireOverload(job: ResumeJob, id?: string): Promise<boolean> {
-    return rows.retire(
-      job.agentId,
-      { kind: "overloadOff", ...only(id) },
-      canceled("overload_off", "overload retry turned off"),
-    );
-  }
-
   /**
    * Pending reservations of a provider that is turned off must go without reading the agent, so that a closed
    * connection or a failed read cannot keep them. For background agents the agent has to be read: a subagent is left to
@@ -73,7 +35,13 @@ export function createSettingsRetirement(deps: {
     const jobs = await rows.list();
     for (const job of jobs) {
       if (job.state !== "pending") continue;
-      if (!isProviderOn(job.provider, settings)) await retireProvider(job, settings, current);
+      if (!isProviderOn(job.provider, settings))
+        await rows.retire(job.agentId, {
+          kind: "providerOff",
+          provider: job.provider,
+          settings,
+          current,
+        });
       else if (underChoice(job, providerChoice(job.provider, settings)))
         await rows.follow(job.agentId, job.id, settings, current);
     }
@@ -102,7 +70,12 @@ export function createSettingsRetirement(deps: {
       // was read. Only the reservation that was checked may be removed, since another one may have replaced it.
       const { settings: latest, current: latestCurrent } = await readSettings();
       if (!latest || latest.resumeBackground) return;
-      await retireBackground(job, latestCurrent, latest);
+      await rows.retire(job.agentId, {
+        kind: "backgroundOff",
+        id: job.id,
+        settings: latest,
+        current: latestCurrent,
+      });
     }
   }
 
@@ -110,7 +83,7 @@ export function createSettingsRetirement(deps: {
     if ((await overloadRetry()) !== false) return;
     for (const job of await rows.list()) {
       if (job.kind !== "overload" || job.state !== "pending") continue;
-      await retireOverload(job);
+      await rows.retire(job.agentId, { kind: "overloadOff" });
     }
   }
 
@@ -125,15 +98,26 @@ export function createSettingsRetirement(deps: {
       if (
         settings &&
         !isProviderOn(written.provider, settings) &&
-        (await retireProvider(written, settings, current, written.id))
+        (await rows.retire(written.agentId, {
+          kind: "providerOff",
+          provider: written.provider,
+          settings,
+          id: written.id,
+          current,
+        }))
       )
         return;
-      if (settings && !settings.resumeBackground && (await retireBackground(written, current)))
+      if (
+        settings &&
+        !settings.resumeBackground &&
+        (await rows.retire(written.agentId, { kind: "backgroundOff", id: written.id, current }))
+      )
         return;
       if (settings) await rows.follow(written.agentId, written.id, settings, current, created);
       if (current()) break;
     }
-    if ((await overloadRetry()) === false) await retireOverload(written, written.id);
+    if ((await overloadRetry()) === false)
+      await rows.retire(written.agentId, { kind: "overloadOff", id: written.id });
   }
 
   return { reconcileProviders, reconcileOverload, afterPlan };
