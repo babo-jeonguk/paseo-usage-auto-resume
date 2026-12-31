@@ -91,6 +91,7 @@ test("the two surfaces offer the actions of the shown account and waiting time",
     ["reader, before", { ...held, editable: false }, due - 1, "view", false, false, false, null],
     ["reader, due", { ...held, editable: false }, due, "view", false, false, false, notice],
     ["not held, off", { ...held, waitingForYou: false }, due, "edit", true, false, true, null],
+    ["on, due", job({ dueAt: "2026-10-06T18:53:00Z" }), due, "edit", true, false, true, null],
     [
       "being sent",
       { ...held, enabled: true, waitingForYou: false, sending: true },
@@ -137,7 +138,7 @@ test("the two surfaces offer the actions of the shown account and waiting time",
         [null, null, null],
       );
     }
-    if (name === "not held, off") {
+    if (name === "not held, off" || name === "on, due") {
       assert.deepEqual(
         controls.schedule?.delays().map((delay) => delay.problem),
         [null, null, null],
