@@ -56,15 +56,15 @@ If you share the host with others on Paseo 0.23 or later, they see the reservati
 
 If you see **Waiting for account verification** or **Waiting for usage verification**, the time shown is the next check. The plugin waits for verification before sending.
 
-| Action                     | In Auto Resume                                                                                                                                                                  |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Skip this resume           | Turn off its switch. You can turn it back on before it's due.                                                                                                                   |
-| Decide on a waiting resume | Turn it on before its time. Afterwards, use **Resume now** in the conversation, or select **Dismiss**.                                                                          |
-| Change several at once     | Use the header switch for all pending resumes shown.                                                                                                                            |
-| Resume later               | Select **+10m** or choose a time. Changing the time turns the resume on.                                                                                                        |
-| Add a one-time message     | Add **Extra instructions** to the reservation.                                                                                                                                  |
-| Return to the conversation | Select the arrow on a reservation or in **Recent activity**, when available. Your sidebar filters stay as they are, so the conversation may open without appearing in the list. |
-| Check what happened        | Expand **Recent activity** for results from the last 24 hours.                                                                                                                  |
+| Action                                 | In Auto Resume                                                                                                                                                                  |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Skip this resume                       | Turn off its switch. You can turn it back on before it's due.                                                                                                                   |
+| Decide on a **Waiting for you** resume | Turn it on before its time. Afterwards, use **Resume now** in the conversation, or select **Dismiss**.                                                                          |
+| Change several at once                 | Use the header switch. [Some resumes](docs/behavior.md#time-and-switches) stay as they are.                                                                                     |
+| Resume later                           | Select **+10m** or choose a time. Changing the time turns the resume on.                                                                                                        |
+| Add a one-time message                 | Add **Extra instructions** to the reservation.                                                                                                                                  |
+| Return to the conversation             | Select the arrow on a reservation or in **Recent activity**, when available. Your sidebar filters stay as they are, so the conversation may open without appearing in the list. |
+| Check what happened                    | Expand **Recent activity** for results from the last 24 hours.                                                                                                                  |
 
 In the conversation, select **Auto Resume** beside the message box. If your limit lifted early, select **Resume now** and confirm. This also works when the switch is off. Required account and usage checks still apply.
 
@@ -76,13 +76,13 @@ Open **Settings → Plugins → Usage Auto Resume**.
 
 ![Background agent and provider settings in Paseo](assets/settings.png)
 
-- Under **Automatic resume**, choose what each provider or profile does after a usage limit. Changing to **Manual** also moves its pending resumes that are on to **Waiting for you**. Retries after a provider overload stay automatic.
+- Under **Automatic resume**, choose what each provider or profile does after a usage limit. A change can also [move or cancel pending resumes](docs/behavior.md#automatic-manual-and-off).
 
-  | Choice                  | After a usage limit                                                                                                                                      |
-  | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | **Automatic** (default) | The resume continues at its scheduled time.                                                                                                              |
-  | **Manual**              | The resume is listed as **Waiting for you**. Turn it on before its time to resume then. After that time nothing is sent until you select **Resume now**. |
-  | **Off**                 | No resume is made, and pending ones are canceled.                                                                                                        |
+  | Choice                  | After a usage limit                                                                |
+  | ----------------------- | ---------------------------------------------------------------------------------- |
+  | **Automatic** (default) | The resume continues at its scheduled time.                                        |
+  | **Manual**              | The resume starts as **Waiting for you**, and you [decide on it](#manage-resumes). |
+  | **Off**                 | No resume is made.                                                                 |
 
 - **Resume background agents** is off by default. Enable it to include hidden background agents and agents in background workspaces. Turning it off cancels their pending resumes.
 - **Continue prompt** sets the message for usage limits. **Reset to default** restores the request to continue unfinished work, including unfinished subagents. The plugin sends only to the parent agent.
