@@ -125,9 +125,10 @@ test("the two surfaces offer the actions of the shown account and waiting time",
         !!controls.schedule,
         controls.dismiss,
         controls.resumeNow,
+        controls.readOnly,
         controls.notice,
       ],
-      [instructions, schedule, dismiss, resume, message],
+      [instructions, schedule, dismiss, resume, !resume, message],
       name,
     );
     if (row === held && at === due - 1) {

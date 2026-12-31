@@ -99,12 +99,14 @@ export function conversationActions(
   notice: Notice;
   dismiss: boolean;
   resumeNow: boolean;
+  readOnly: boolean;
   schedule: { delays(): readonly DelayChoice[] } | null;
 } {
   const row = rowAt(job, now);
   return {
     ...row.common,
     resumeNow: row.writable,
+    readOnly: false,
     schedule: row.schedule ? { delays: () => delayChoices(job, row.time) } : null,
   };
 }
