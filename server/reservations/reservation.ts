@@ -25,6 +25,7 @@ import {
   withRoute,
   type LaunchContext,
 } from "../session/session-launch";
+import type { AtWrite } from "../session/session-freshness";
 import type { ResumeJob, StoredRow } from "./reservation-row";
 import { isProviderOn, type ProviderChoice, type ProviderSettings } from "../../shared/settings";
 
@@ -398,13 +399,19 @@ export type Retire =
   | { kind: "turnPending"; seen: ResumeJob | null }
   | { kind: "turnSent"; seen: ResumeJob | null }
   | { kind: "newer"; seen: ResumeJob | null; marker: string }
-  | { kind: "api"; provider: string; seen?: TurnSeen }
-  | { kind: "checked"; checked: ResumeJob }
-  | { kind: "checkedSkip"; checked: ResumeJob }
+  | { kind: "api"; provider: string; seen?: TurnSeen; title?: string | null; current?: AtWrite }
+  | { kind: "checked"; checked: ResumeJob; cancellation?: Cancellation; current?: AtWrite }
+  | { kind: "checkedSkip"; checked: ResumeJob; startedAt?: string }
   | { kind: "archived" }
   | { kind: "interrupted"; id: string; claimId: string | undefined }
-  | { kind: "providerOff"; settings: ProviderSettings; id?: string }
-  | { kind: "backgroundOff"; settings?: ProviderSettings; id: string }
+  | {
+      kind: "providerOff";
+      provider?: string;
+      settings: ProviderSettings;
+      id?: string;
+      current?: AtWrite;
+    }
+  | { kind: "backgroundOff"; settings?: ProviderSettings; id: string; current?: AtWrite }
   | { kind: "overloadOff"; id?: string };
 
 export type Retirement = "removed" | "cleared" | "kept";

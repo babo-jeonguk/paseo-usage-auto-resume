@@ -70,12 +70,7 @@ export interface StoredReservations {
     guard: AtWrite,
     title: string | null,
   ): Promise<ResumeJob | null>;
-  retire(
-    agentId: string,
-    request: Exclude<Retire, { kind: "turnSent" }>,
-    outcome: Outcome,
-    guard?: AtWrite,
-  ): Promise<boolean>;
+  retire(agentId: string, request: Retire, outcome?: Outcome, guard?: AtWrite): Promise<boolean>;
   clearFinished(agentId: string, seen: ResumeJob | null): Promise<void>;
   /** Applies the provider's choice to the reservation with this ID; `created` when it was just planned. */
   follow(
@@ -240,18 +235,18 @@ export function createStoredReservations(deps: {
 
   async function retire(
     agentId: string,
-    request: Exclude<Retire, { kind: "turnSent" }>,
-    outcome: Outcome,
+    request: Retire,
+    outcome?: Outcome,
     guard?: AtWrite,
   ): Promise<boolean> {
     const removed = await transact<ResumeJob | null>(agentId, (current) => {
       if (guard && !guard()) return { kind: "leave", result: null };
       const r = retirement(current, request);
-      if (r === "removed") return { kind: "end", ending: outcome, result: current };
+      if (r === "removed" && outcome) return { kind: "end", ending: outcome, result: current };
       if (r === "cleared") return { kind: "clearSent", result: null };
       return { kind: "leave", result: null };
     });
-    if (!removed) return false;
+    if (!removed || !outcome) return false;
     log(
       outcome.outcome === "interrupted"
         ? `dropped interrupted continue for ${agentId}`

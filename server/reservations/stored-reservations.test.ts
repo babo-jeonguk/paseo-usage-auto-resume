@@ -6,12 +6,13 @@ import { test, type TestContext } from "node:test";
 import { AccountDenied, callerPaseo, type Account } from "../paseo/access";
 import { createPaseoBinder } from "../paseo/paseo-adapter";
 import { rawPaseo, scriptedPaseo } from "../paseo/test-paseo";
-import { canceled, NEW_MESSAGE } from "./decisions";
+import { canceled } from "./decisions";
 import { createHistoryStore, type HistoryRecord } from "./history";
-import { evidenceAtStop, type Plan, type Stop } from "./reservation";
-import type { ResumeJob } from "./reservation-row";
+import { evidenceAtStop, type Plan, type Retire, type Stop } from "./reservation";
+import type { ResumeJob, StoredRow } from "./reservation-row";
 import { createJobStore } from "./store";
 import { createStoredReservations } from "./stored-reservations";
+import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings } from "../../shared/settings";
 
 const NOW = new Date("2026-10-06T00:00:00.000Z");
 const T0 = "2026-10-05T23:00:00.000Z",
@@ -114,19 +115,316 @@ async function fixture(
 const present = <T extends object>(value: T | null) =>
   value && (JSON.parse(JSON.stringify(value)) as T);
 
+const T1_TEXT = "2026-10-06T01:00:00Z";
+const SETTLED: StoredRow = { state: "settled", agentId: "a1", provider: "codex", through: T0 };
+const CHECKED = canceled("model_changed", "model changed");
+const off = (...providers: string[]): ProviderSettings => ({
+  ...DEFAULT_PROVIDER_SETTINGS,
+  disabledProviders: providers,
+});
+const background = (resumeBackground: boolean): ProviderSettings => ({
+  ...DEFAULT_PROVIDER_SETTINGS,
+  resumeBackground,
+});
+
+/**
+ * What a retirement did to the row: "kept" left it as it was, "cleared" removed it without a word. An ending gives its
+ * history entry, its log line and the row it left.
+ */
+async function retired(t: TestContext, current: StoredRow | null, request: Retire) {
+  const f = await fixture(t);
+  await f.store.update("a1", () => current);
+  f.order.length = 0;
+  const before = await f.store.row("a1");
+  const ended = await f.rows.retire("a1", request);
+  const left = await f.store.row("a1");
+  const results = await f.results();
+  if (ended) {
+    assert.deepEqual(f.order, ["jobs", "history"]);
+    assert.equal(results.length, 1);
+    return { result: results[0], said: f.said, left };
+  }
+  assert.deepEqual([results, f.said], [[], []]);
+  if (before && !left) return "cleared";
+  assert.deepEqual([left, f.order], [before, []]);
+  return "kept";
+}
+const ending = (reason: string, detail: string, fields: object = {}) => ({
+  result: {
+    agentId: "a1",
+    provider: "codex",
+    outcome: "canceled",
+    reason,
+    title: null,
+    ...fields,
+  },
+  said: [`[usage-auto-resume] canceled a1: ${detail}`],
+  left: null,
+});
+type Case = [name: string, current: StoredRow | null, request: Retire, becomes: unknown];
+async function check(t: TestContext, cases: Case[]) {
+  for (const [name, current, request, becomes] of cases)
+    assert.deepEqual(await retired(t, current, request), becomes, name);
+}
+
+test("nothing ends in an empty slot or after a settled stop", async (t) => {
+  const requests: Retire[] = [
+    { kind: "turnPending", seen: job() },
+    { kind: "turnSent", seen: job({ state: "sent" }) },
+    { kind: "newer", seen: job(), marker: T2 },
+    { kind: "api", provider: "codex", title: null, current: yes },
+    { kind: "checked", checked: job(), cancellation: CHECKED },
+    { kind: "checkedSkip", checked: job({ enabled: false }), startedAt: T2 },
+    { kind: "archived" },
+    { kind: "interrupted", id: "A", claimId: undefined },
+    { kind: "providerOff", provider: "codex", settings: off("codex"), current: yes },
+    { kind: "backgroundOff", id: "A", current: yes },
+    { kind: "overloadOff" },
+  ];
+  await check(
+    t,
+    [null, SETTLED].flatMap((slot) =>
+      requests.map((request): Case => [request.kind, slot, request, "kept"]),
+    ),
+  );
+});
+
+test("a finished turn ends the pending reservation it saw, only with its prompt and state", async (t) => {
+  const request: Retire = { kind: "turnPending", seen: job() };
+  await check(t, [
+    [
+      "moved meanwhile",
+      job({ dueAt: LATER }),
+      request,
+      ending("turn_finished", "a turn finished before the scheduled continue"),
+    ],
+    ["an earlier prompt", job({ baseline: T0 }), request, "kept"],
+    ["a later prompt", job({ baseline: T2 }), request, "kept"],
+    ["another reservation", job({ id: "B" }), request, "kept"],
+    ["sent meanwhile", job({ state: "sent" }), request, "kept"],
+    ["being sent", job({ state: "sending" }), request, "kept"],
+    ["none was seen", job(), { kind: "turnPending", seen: null }, "kept"],
+  ]);
+});
+
+test("a finished turn clears the sent record it saw without a result, and nothing else", async (t) => {
+  const seen = job({ state: "sent" });
+  const request: Retire = { kind: "turnSent", seen };
+  await check(t, [
+    ["the seen record", seen, request, "cleared"],
+    ["pending", job(), request, "kept"],
+    ["being sent", job({ state: "sending" }), request, "kept"],
+    ["another record", job({ state: "sent", id: "B" }), request, "kept"],
+    ["another prompt", job({ state: "sent", baseline: T2 }), request, "kept"],
+  ]);
+});
+
+test("a newer message is compared with the prompt stored now, not with the one it was seen with", async (t) => {
+  const request: Retire = { kind: "newer", seen: job(), marker: T2 };
+  const ends = ending("new_message", "a newer message reached the agent");
+  await check(t, [
+    [
+      "a later prompt before the message",
+      job({ baseline: "2026-10-06T01:30:00.000Z" }),
+      request,
+      ends,
+    ],
+    ["no prompt time", job({ baseline: null }), request, ends],
+    ["planned for that message", job({ baseline: T2 }), request, "kept"],
+    ["planned for a later one", job({ baseline: "2026-10-06T03:00:00.000Z" }), request, "kept"],
+    ["another reservation", job({ id: "B", baseline: T0 }), request, "kept"],
+    ["being sent", job({ state: "sending", baseline: T0 }), request, "kept"],
+    ["sent", job({ state: "sent", baseline: T0 }), request, "kept"],
+  ]);
+});
+
+test("an API billing stop from a turn ends its seen pending reservation and clears its seen sent record, on its provider only", async (t) => {
+  const request: Retire = {
+    kind: "api",
+    provider: "codex",
+    seen: { row: job(), initialMarker: T1 },
+    title: "Fix CI",
+    current: yes,
+  };
+  const ends = ending("api_route", "authentication uses API billing", { title: "Fix CI" });
+  await check(t, [
+    ["the seen row", job(), request, ends],
+    ["an earlier prompt", job({ baseline: T0 }), request, ends],
+    ["the same prompt time in another spelling", job({ baseline: T1_TEXT }), request, ends],
+    ["a later prompt", job({ baseline: T2 }), request, "kept"],
+    ["another reservation", job({ id: "B" }), request, "kept"],
+    ["sent", job({ state: "sent" }), request, "cleared"],
+    ["another sent record", job({ state: "sent", id: "B" }), request, "kept"],
+    ["being sent", job({ state: "sending" }), request, "kept"],
+    ["another provider", job({ provider: "claude" }), request, "kept"],
+    ["another provider, sent", job({ provider: "claude", state: "sent" }), request, "kept"],
+    [
+      "none was seen",
+      job(),
+      { ...request, seen: { row: null, initialMarker: null } } as Retire,
+      "kept",
+    ],
+  ]);
+});
+
+test("an API billing stop found by the startup scan acts on its provider's row whatever its id", async (t) => {
+  const request: Retire = { kind: "api", provider: "codex", title: null, current: yes };
+  await check(t, [
+    [
+      "pending",
+      job({ id: "B", baseline: T2 }),
+      request,
+      ending("api_route", "authentication uses API billing"),
+    ],
+    ["sent", job({ state: "sent", id: "B" }), request, "cleared"],
+    ["being sent", job({ state: "sending" }), request, "kept"],
+    ["another provider", job({ provider: "claude" }), request, "kept"],
+  ]);
+});
+
+test("a due-time cancellation ends only the row it checked, whatever its switch and instructions", async (t) => {
+  const request: Retire = { kind: "checked", checked: job(), cancellation: CHECKED };
+  const changes: Partial<ResumeJob>[] = [
+    { id: "B" },
+    { state: "sending" },
+    { dueAt: LATER },
+    { resetAt: T2 },
+    { identity: "x" },
+    { stopSelection: "a".repeat(64) },
+    { model: "m" },
+    { kind: "overload" },
+    { overloadStep: 1 },
+    { retries: 1 },
+    { waiting: "usage" },
+    { baseline: T2 },
+    { stoppedAt: T2 },
+  ];
+  await check(t, [
+    [
+      "only the switch and the instructions changed",
+      job({ enabled: false, note: "keep going" }),
+      request,
+      ending("model_changed", "model changed"),
+    ],
+    ...changes.map((change): Case => [JSON.stringify(change), job(change), request, "kept"]),
+  ]);
+});
+
+test("a skip covers its stop up to the attempt or a later prompt, and needs the row still off", async (t) => {
+  const late = "2026-10-06T00:04:00.000Z";
+  const skip = (baseline: string): Retire => ({
+    kind: "checkedSkip",
+    checked: job({ enabled: false, baseline }),
+    startedAt: NOW.toISOString(),
+  });
+  const through = (time: string) => ({
+    result: { agentId: "a1", provider: "codex", outcome: "skipped", title: null },
+    said: ["[usage-auto-resume] skipped a1: turned off in Auto Resume"],
+    left: { state: "settled", agentId: "a1", provider: "codex", through: time },
+  });
+  const row = (fields: Partial<ResumeJob> = {}) => job({ enabled: false, baseline: T0, ...fields });
+  await check(t, [
+    ["an earlier prompt", row(), skip(T0), through("2026-10-06T00:00:00.000Z")],
+    ["a later prompt", row({ baseline: late }), skip(late), through(late)],
+    ["turned on", row({ enabled: true }), skip(T0), "kept"],
+    ["waiting for the user", row({ waitingForYou: true }), skip(T0), "kept"],
+    ["moved", row({ dueAt: LATER }), skip(T0), "kept"],
+    ["replaced", row({ id: "B" }), skip(T0), "kept"],
+    ["another prompt", row({ baseline: late }), skip(T0), "kept"],
+  ]);
+});
+
+test("archiving ends any pending reservation, clears a sent record quietly, and lets a send finish", async (t) => {
+  const request: Retire = { kind: "archived" };
+  await check(t, [
+    ["pending", job({ id: "B" }), request, ending("archived", "agent was archived")],
+    ["sent", job({ state: "sent" }), request, "cleared"],
+    ["being sent", job({ state: "sending" }), request, "kept"],
+  ]);
+});
+
+test("recovery ends the send it found, not one that replaced it since", async (t) => {
+  const found: Retire = { kind: "interrupted", id: "A", claimId: "c1" };
+  const legacy: Retire = { kind: "interrupted", id: "A", claimId: undefined };
+  const dropped = {
+    result: { agentId: "a1", provider: "codex", outcome: "interrupted", title: null },
+    said: ["[usage-auto-resume] dropped interrupted continue for a1"],
+    left: null,
+  };
+  await check(t, [
+    ["the found claim", job({ state: "sending", claimId: "c1" }), found, dropped],
+    ["another claim", job({ state: "sending", claimId: "c2" }), found, "kept"],
+    ["another reservation", job({ state: "sending", claimId: "c1", id: "B" }), found, "kept"],
+    ["pending", job(), found, "kept"],
+    ["sent", job({ state: "sent" }), found, "kept"],
+    ["a claim without an id", job({ state: "sending" }), legacy, dropped],
+    ["a claim that has one by now", job({ state: "sending", claimId: "c2" }), legacy, "kept"],
+  ]);
+});
+
+test("a provider turned off ends pending reservations of disabled providers; with an id, only that one", async (t) => {
+  const request = (settings: ProviderSettings, id?: string): Retire => ({
+    kind: "providerOff",
+    provider: "codex",
+    settings,
+    current: yes,
+    ...(id && { id }),
+  });
+  const ends = ending("provider_off", "automatic resume is turned off for codex");
+  await check(t, [
+    ["a replacement", job({ id: "B" }), request(off("codex")), ends],
+    ["switched off by the user", job({ enabled: false }), request(off("codex")), ends],
+    ["another provider is off", job(), request(off("claude")), "kept"],
+    ["sent", job({ state: "sent" }), request(off("codex")), "kept"],
+    ["being sent", job({ state: "sending" }), request(off("codex")), "kept"],
+    ["the named one", job(), request(off("codex"), "A"), ends],
+    ["not the named one", job({ id: "B" }), request(off("codex"), "A"), "kept"],
+  ]);
+});
+
+test("background resumes turned off end only the named background reservation, unless the latest settings turn them on", async (t) => {
+  const planned: Retire = { kind: "backgroundOff", id: "A", current: yes };
+  const swept: Retire = { ...planned, settings: background(false) };
+  const ends = ending("background_off", "automatic resume is turned off for background agents");
+  const cases = [planned, swept].flatMap((request): Case[] => [
+    ["the named one", job({ background: true }), request, ends],
+    ["another one", job({ background: true, id: "B" }), request, "kept"],
+    ["not a background agent", job({ background: false }), request, "kept"],
+    ["not known to be one", job(), request, "kept"],
+    ["being sent", job({ background: true, state: "sending" }), request, "kept"],
+  ]);
+  const on: Retire = { ...planned, settings: background(true) };
+  await check(t, [...cases, ["turned on again", job({ background: true }), on, "kept"]]);
+});
+
+test("turning Labs off ends pending overload retries, even turned-off ones; with an id, only that one", async (t) => {
+  const sweep: Retire = { kind: "overloadOff" };
+  const named: Retire = { kind: "overloadOff", id: "A" };
+  const ends = ending("overload_off", "overload retry turned off", { kind: "overload" });
+  const overload = (fields: Partial<ResumeJob> = {}) => job({ kind: "overload", ...fields });
+  await check(t, [
+    ["a turned-off replacement", overload({ id: "B", enabled: false }), sweep, ends],
+    ["a limit", job(), sweep, "kept"],
+    ["being sent", overload({ state: "sending" }), sweep, "kept"],
+    ["the named one", overload(), named, ends],
+    ["not the named one", overload({ id: "B" }), named, "kept"],
+  ]);
+});
+
 test("two cancellations of the same checked row remove it once and record it once", async (t) => {
   const f = await fixture(t, job());
-  const outcome = {
+  const cancellation = {
     ...canceled("model_changed", "model changed"),
     title: "Fix CI",
     trigger: "manual" as const,
   };
   const done = await Promise.all(
-    [1, 2].map(() => f.rows.retire("a1", { kind: "checked", checked: job() }, outcome)),
+    [1, 2].map(() => f.rows.retire("a1", { kind: "checked", checked: job(), cancellation })),
   );
   assert.deepEqual(done, [true, false]);
   assert.equal(await f.row(), null);
   assert.deepEqual(f.order, ["jobs", "history"]);
+  assert.deepEqual(f.said, ["[usage-auto-resume] canceled a1: model changed"]);
   assert.deepEqual(await f.results(), [
     {
       agentId: "a1",
@@ -139,32 +437,26 @@ test("two cancellations of the same checked row remove it once and record it onc
   ]);
 });
 
-test("a sent record is cleared without a result, by a finished turn or by archiving", async (t) => {
-  const sent = job({ state: "sent" });
-  const f = await fixture(t, sent);
-  await f.rows.clearFinished("a1", job({ state: "sent", id: "B" }));
-  assert.deepEqual(f.order, []);
-  await f.rows.clearFinished("a1", sent);
-  assert.equal(await f.row(), null);
-  await f.put(sent);
-  assert.equal(
-    await f.rows.retire("a1", { kind: "archived" }, canceled("archived", "agent was archived")),
-    false,
-  );
-  assert.equal(await f.row(), null);
-  assert.deepEqual(await f.results(), []);
-});
-
 test("a guard that no longer holds keeps the row, and one lost after the write keeps the result", async (t) => {
   const f = await fixture(t, job());
-  assert.equal(await f.rows.retire("a1", { kind: "archived" }, NEW_MESSAGE, no), false);
-  assert.deepEqual(f.order, []);
-  let asked = 0;
-  assert.equal(
-    await f.rows.retire("a1", { kind: "archived" }, NEW_MESSAGE, () => ++asked === 1),
-    true,
-  );
-  assert.equal((await f.results()).length, 1);
+  const guarded = (current: () => boolean): Retire[] => [
+    { kind: "checked", checked: job(), cancellation: CHECKED, current },
+    { kind: "api", provider: "codex", title: null, current },
+    { kind: "providerOff", provider: "codex", settings: off("codex"), current },
+  ];
+  for (const request of guarded(no)) {
+    assert.equal(await f.rows.retire("a1", request), false, request.kind);
+    assert.deepEqual([present(await f.row()), f.order, f.said], [present(job()), [], []]);
+  }
+  for (const [at, reason] of ["model_changed", "api_route", "provider_off"].entries()) {
+    const g = await fixture(t, job());
+    let asked = 0;
+    assert.equal(await g.rows.retire("a1", guarded(() => ++asked === 1)[at]!), true, reason);
+    assert.deepEqual(
+      [await g.row(), (await g.results()).map((entry) => entry.reason)],
+      [null, [reason]],
+    );
+  }
 });
 
 test("a slow history write does not hold the reservations, and a failed one is only logged", async (t) => {
@@ -174,18 +466,18 @@ test("a slow history write does not hold the reservations, and a failed one is o
   });
   const f = await fixture(t, job(), { append: () => held });
   let finished = false;
-  const done = f.rows.retire("a1", { kind: "archived" }, NEW_MESSAGE).then((result) => {
+  const done = f.rows.retire("a1", { kind: "archived" }).then((result) => {
     finished = true;
     return result;
   });
-  while (await f.row()) {}
+  await t.waitFor(async () => assert.equal(await f.row(), null));
   await f.put(job({ id: "B" }));
   assert.equal(finished, false);
   release();
   assert.equal(await done, true);
 
   const g = await fixture(t, job(), { append: () => Promise.reject(new Error("disk full")) });
-  assert.equal(await g.rows.retire("a1", { kind: "archived" }, NEW_MESSAGE), true);
+  assert.equal(await g.rows.retire("a1", { kind: "archived" }), true);
   assert.ok(g.said.some((line) => line.includes("could not record history")));
 });
 
@@ -247,9 +539,6 @@ test("a plan that changes nothing, waits, lost its turn or lost its session writ
   assert.deepEqual(await f.results(), []);
 });
 
-const skipped = (through: string) =>
-  ({ outcome: "skipped", detail: "turned off in Auto Resume", through }) as const;
-
 test("a scan plans over a settled stop only for a prompt after the time it covers or for another provider", async (t) => {
   const covered = "2026-10-05T23:50:00.000Z";
   type Rows = ReturnType<typeof createStoredReservations>;
@@ -267,7 +556,7 @@ test("a scan plans over a settled stop only for a prompt after the time it cover
     [
       "skipped",
       { enabled: false },
-      (rows, row) => rows.retire("a1", { kind: "checkedSkip", checked: row }, skipped(covered)),
+      (rows, row) => rows.retire("a1", { kind: "checkedSkip", checked: row, startedAt: covered }),
     ],
     ["attempts", { state: "sent", attempts: 23 }, giveUp("limit", { kind: "retry" })],
     ["retries", { state: "sent", attempts: 2, retries: 3 }, giveUp("limit", { kind: "retry" })],
@@ -324,9 +613,13 @@ test("a scan plans over a settled stop only for a prompt after the time it cover
 });
 
 test("a live stop after a settled one starts a new reservation", async (t) => {
-  const off = job({ enabled: false, attempts: 3, note: "go on" });
-  const f = await fixture(t, off);
-  await f.rows.retire("a1", { kind: "checkedSkip", checked: off }, skipped(NOW.toISOString()));
+  const skipped = job({ enabled: false, attempts: 3, note: "go on" });
+  const f = await fixture(t, skipped);
+  await f.rows.retire("a1", {
+    kind: "checkedSkip",
+    checked: skipped,
+    startedAt: NOW.toISOString(),
+  });
   const written = await f.rows.plan(
     stop(),
     "limit",
@@ -341,17 +634,21 @@ test("a live stop after a settled one starts a new reservation", async (t) => {
 });
 
 test("a settled stop holds without its history entry and through later endings", async (t) => {
-  const off = job({ enabled: false });
-  const f = await fixture(t, off, { append: () => Promise.reject(new Error("disk full")) });
+  const skipped = job({ enabled: false });
+  const f = await fixture(t, skipped, { append: () => Promise.reject(new Error("disk full")) });
   assert.equal(
-    await f.rows.retire("a1", { kind: "checkedSkip", checked: off }, skipped(NOW.toISOString())),
+    await f.rows.retire("a1", {
+      kind: "checkedSkip",
+      checked: skipped,
+      startedAt: NOW.toISOString(),
+    }),
     true,
   );
+  assert.equal(await f.rows.retire("a1", { kind: "archived" }), false);
   assert.equal(
-    await f.rows.retire("a1", { kind: "archived" }, canceled("archived", "agent was archived")),
+    await f.rows.retire("a1", { kind: "turnSent", seen: job({ state: "sent" }) }),
     false,
   );
-  await f.rows.clearFinished("a1", job({ state: "sent" }));
   assert.equal(
     await f.rows.plan(stop({ baseline: T0 }), "limit", { kind: "scan" }, yes, null),
     null,
@@ -360,11 +657,15 @@ test("a settled stop holds without its history entry and through later endings",
 });
 
 test("turning a reservation on before its skip is written keeps it", async (t) => {
-  const off = job({ enabled: false });
-  const f = await fixture(t, off);
-  await f.rows.setEnabled("a1", fullPin(off), true);
+  const skipped = job({ enabled: false });
+  const f = await fixture(t, skipped);
+  await f.rows.setEnabled("a1", fullPin(skipped), true);
   assert.equal(
-    await f.rows.retire("a1", { kind: "checkedSkip", checked: off }, skipped(NOW.toISOString())),
+    await f.rows.retire("a1", {
+      kind: "checkedSkip",
+      checked: skipped,
+      startedAt: NOW.toISOString(),
+    }),
     false,
   );
   assert.equal((await f.row())?.enabled, true);
