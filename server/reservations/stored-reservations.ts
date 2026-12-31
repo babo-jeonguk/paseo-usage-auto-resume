@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { RescheduleResult, SetNoteResult, Waiting } from "../../shared/rpc";
-import { RETRY_DELAYS_MS, rescheduleWindow } from "../../shared/schedule";
-import type { Outcome } from "./decisions";
+import type { RescheduleResult, SetEnabledResult, SetNoteResult, Waiting } from "../../shared/rpc";
+import { resumeNowOnly, RETRY_DELAYS_MS, rescheduleWindow } from "../../shared/schedule";
+import { laterTime, type Outcome } from "./decisions";
 import type { HistoryStore } from "./history";
 import {
+  canSwitch,
   claimEligible,
   claimed,
   finishClaim,
@@ -19,6 +20,7 @@ import {
   scanWaits,
   switched,
   turnOwns,
+  underChoice,
   verified,
   type ClaimTicket,
   type Pin,
@@ -27,6 +29,7 @@ import {
   type Stop,
   type TurnSeen,
 } from "./reservation";
+import { providerChoice, type ProviderSettings } from "../../shared/settings";
 import { AccountDenied, type Account } from "../paseo/access";
 import type { AtWrite } from "../session/session-freshness";
 import type { LaunchContext } from "../session/session-launch";
@@ -74,6 +77,14 @@ export interface StoredReservations {
     guard?: AtWrite,
   ): Promise<boolean>;
   clearFinished(agentId: string, seen: ResumeJob | null): Promise<void>;
+  /** Applies the provider's choice to the reservation with this ID; `created` when it was just planned. */
+  follow(
+    agentId: string,
+    id: string,
+    settings: ProviderSettings,
+    current: AtWrite,
+    created?: boolean,
+  ): Promise<void>;
   reroute(
     agentId: string,
     provider: string,
@@ -90,7 +101,13 @@ export interface StoredReservations {
     guard: AtWrite,
   ): Promise<Claim>;
   finish(ticket: ClaimTicket, end: SendEnd): Promise<void>;
-  setEnabled(agentId: string, pin: FullPin, enabled: boolean, account?: Account): Promise<boolean>;
+  setEnabled(
+    agentId: string,
+    pin: FullPin,
+    enabled: boolean,
+    account?: Account,
+  ): Promise<SetEnabledResult>;
+  dismiss(agentId: string, pin: FullPin, account?: Account): Promise<boolean>;
   setAllEnabled(enabled: boolean, jobs: readonly NamedPin[], account?: Account): Promise<number>;
   setNote(
     agentId: string,
@@ -132,6 +149,7 @@ export function createStoredReservations(deps: {
         reason: outcome.reason,
         title: outcome.title ?? null,
         trigger: outcome.trigger,
+        dismissed: outcome.dismissed,
       })
       .catch((error) =>
         console.error("[usage-auto-resume] could not record history", String(error)),
@@ -248,6 +266,23 @@ export function createStoredReservations(deps: {
       if (retirement(current, { kind: "turnSent", seen }) === "cleared")
         return { kind: "clearSent", result: undefined };
       return { kind: "leave", result: undefined };
+    });
+  }
+
+  async function follow(
+    agentId: string,
+    id: string,
+    settings: ProviderSettings,
+    current: AtWrite,
+    created?: boolean,
+  ): Promise<void> {
+    await transact(agentId, (row) => {
+      if (!current() || row?.id !== id) return { kind: "leave", result: undefined };
+      const next = underChoice(row, providerChoice(row.provider, settings), created);
+      if (!next) return { kind: "leave", result: undefined };
+      if (next.enabled !== row.enabled)
+        log(`${next.enabled ? "turned on" : "waiting for you"} ${agentId}`);
+      return { kind: "save", job: next, result: undefined };
     });
   }
 
@@ -374,12 +409,33 @@ export function createStoredReservations(deps: {
     pin: FullPin,
     enabled: boolean,
     account?: Account,
-  ): Promise<boolean> {
-    return transactConfirmed<boolean>(agentId, account, (current) => {
-      if (pinned(current, pin) !== "pending") return { kind: "leave", result: false };
+  ): Promise<SetEnabledResult> {
+    return transactConfirmed<SetEnabledResult>(agentId, account, (current) => {
+      if (pinned(current, pin) !== "pending") return { kind: "leave", result: { changed: false } };
+      if (!canSwitch(current!, enabled, now()))
+        return { kind: "leave", result: { changed: false, resumeNowOnly: true } };
       log(`${enabled ? "turned on" : "turned off"} ${agentId}`);
-      return { kind: "save", job: switched(current!, enabled), result: true };
+      return { kind: "save", job: switched(current!, enabled), result: { changed: true } };
     });
+  }
+
+  /** The stop is settled, as after a skip, so that a scan does not reserve it again. */
+  async function dismiss(agentId: string, pin: FullPin, account?: Account): Promise<boolean> {
+    type Dismissed = { job: ResumeJob; ending: Outcome } | null;
+    const dismissed = await transactConfirmed<Dismissed>(agentId, account, (current) => {
+      if (pinned(current, pin) !== "pending" || !current!.waitingForYou)
+        return { kind: "leave", result: null };
+      const ending: Outcome = {
+        outcome: "skipped",
+        dismissed: true,
+        through: laterTime(current!.baseline, now().toISOString()),
+      };
+      log(`dismissed ${agentId}`);
+      return { kind: "end", ending, result: { job: current!, ending } };
+    });
+    if (!dismissed) return false;
+    await record(dismissed.job, dismissed.ending);
+    return true;
   }
 
   async function setAllEnabled(
@@ -391,7 +447,11 @@ export function createStoredReservations(deps: {
     for (const { agentId, ...pin } of jobs) {
       try {
         const flipped = await transactConfirmed<boolean>(agentId, account, (current) => {
-          if (pinned(current, pin) !== "pending" || current!.enabled === enabled)
+          if (
+            pinned(current, pin) !== "pending" ||
+            current!.enabled === enabled ||
+            !canSwitch(current!, enabled, now())
+          )
             return { kind: "leave", result: false };
           log(`${enabled ? "turned on" : "turned off"} ${agentId}`);
           return { kind: "save", job: switched(current!, enabled), result: true };
@@ -432,6 +492,11 @@ export function createStoredReservations(deps: {
       if (state !== "pending") return { kind: "leave", result: { changed: false, reason: state } };
       if (!current) return { kind: "leave", result: { changed: false, reason: "changed" } };
       const at = now();
+      if (resumeNowOnly(current, at.getTime()))
+        return {
+          kind: "leave",
+          result: { changed: false, reason: "changed", resumeNowOnly: true },
+        };
       const { earliest, earliestMinute, latest } = rescheduleWindow(current.resetAt, at.getTime());
       if (target.getTime() < earliest) {
         return {
@@ -468,6 +533,7 @@ export function createStoredReservations(deps: {
     plan,
     retire,
     clearFinished,
+    follow,
     reroute,
     rerouteAgain,
     verifyHeld,
@@ -475,6 +541,7 @@ export function createStoredReservations(deps: {
     claim,
     finish,
     setEnabled,
+    dismiss,
     setAllEnabled,
     setNote,
     reschedule,

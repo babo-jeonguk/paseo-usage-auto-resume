@@ -50,4 +50,6 @@ test("days are named relative to today", () => {
   assert.equal(dayLabel(new Date(2026, 9, 6, 23, 59).toISOString(), now), "Today");
   assert.equal(dayLabel(new Date(2026, 9, 7, 0, 1).toISOString(), now), "Tomorrow");
   assert.equal(dayLabel(new Date(2026, 9, 9, 4, 13).toISOString(), now), "Fri, Oct 9");
+  assert.equal(dayLabel(new Date(2026, 9, 5, 23, 59).toISOString(), now), "Yesterday");
+  assert.equal(dayLabel(new Date(2026, 9, 4, 12, 0).toISOString(), now), "Sun, Oct 4");
 });

@@ -20,6 +20,10 @@ const JobSchema = z.object({
   attempts: z.number().int().nonnegative(),
   state: z.enum(["pending", "sending", "sent"]),
   enabled: z.boolean().default(true),
+  // A waiting resume is stored switched off, so that a version without this field never sends it.
+  waitingForYou: z.literal(true).optional().catch(undefined),
+  /** The Manual choice has been applied to this reservation, so it must not switch it off again. */
+  underManual: z.literal(true).optional().catch(undefined),
   retries: z.number().int().nonnegative().default(0),
   // Earlier plugin versions saved `waiting: "credits"`, which now has to be read as waiting for the usage windows.
   waiting: z

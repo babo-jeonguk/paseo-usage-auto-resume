@@ -50,6 +50,7 @@ test("background agents stay off by default, including in files saved before the
   assert.equal(DEFAULT_PROVIDER_SETTINGS.resumeBackground, false);
   assert.deepEqual(ProviderSettingsSchema.parse({ disabledProviders: ["codex"] }), {
     disabledProviders: ["codex"],
+    manualProviders: [],
     resumeBackground: false,
     trustedGateways: {},
   });
@@ -67,6 +68,10 @@ test("background agents stay off by default, including in files saved before the
 test("a damaged provider list cannot be stored", () => {
   for (const disabledProviders of [null, "codex", [""], [1], [null]]) {
     assert.equal(ProviderSettingsSchema.safeParse({ disabledProviders }).success, false);
+    assert.equal(
+      ProviderSettingsSchema.safeParse({ manualProviders: disabledProviders }).success,
+      false,
+    );
   }
 });
 

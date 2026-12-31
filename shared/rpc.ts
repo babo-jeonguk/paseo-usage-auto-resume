@@ -26,6 +26,7 @@ const ScheduledJobSchema = z.object({
   resetAt: z.string().nullable(),
   dueAt: z.string(),
   enabled: z.boolean(),
+  waitingForYou: z.boolean().optional(),
   sending: z.boolean(),
   waiting: WaitingSchema.optional(),
   note: z.string().optional(),
@@ -43,10 +44,17 @@ export const listScheduledRpc = defineRpc({
   output: z.object({ jobs: z.array(ScheduledJobSchema) }),
 });
 
+const SetEnabledResultSchema = z.discriminatedUnion("changed", [
+  z.object({ changed: z.literal(true) }),
+  z.object({ changed: z.literal(false), resumeNowOnly: z.literal(true).optional() }),
+]);
+
+export type SetEnabledResult = z.infer<typeof SetEnabledResultSchema>;
+
 export const setEnabledRpc = defineRpc({
   name: "auto-resume.set-enabled",
   input: z.object({ agentId: z.string(), id: z.string(), dueAt: z.string(), enabled: z.boolean() }),
-  output: z.object({ changed: z.boolean() }),
+  output: SetEnabledResultSchema,
 });
 
 const RescheduleResultSchema = z.discriminatedUnion("changed", [
@@ -55,6 +63,7 @@ const RescheduleResultSchema = z.discriminatedUnion("changed", [
     changed: z.literal(false),
     reason: z.enum(["changed", "sending", "too-early", "too-late"]),
     earliest: z.string().optional(),
+    resumeNowOnly: z.literal(true).optional(),
   }),
 ]);
 
@@ -91,6 +100,13 @@ export const setAllEnabledRpc = defineRpc({
     jobs: z.array(z.object({ agentId: z.string(), id: z.string(), dueAt: z.string() })),
   }),
   output: z.object({ changed: z.number().int().nonnegative() }),
+});
+
+/** Removes a resume that waits for the user, without sending it. */
+export const dismissRpc = defineRpc({
+  name: "auto-resume.dismiss",
+  input: z.object({ agentId: z.string(), id: z.string(), dueAt: z.string() }),
+  output: z.object({ changed: z.boolean() }),
 });
 
 const HistoryOutcomeSchema = z.enum([
@@ -158,6 +174,8 @@ export const HistoryEntrySchema = z.object({
   reason: HistoryReasonSchema.optional(),
   title: z.string().nullable(),
   trigger: z.enum(["manual"]).optional(),
+  // A separate field, not an outcome: apps and daemons without it must still read the entry, as a skip.
+  dismissed: z.literal(true).optional(),
 });
 
 export type HistoryEntry = z.infer<typeof HistoryEntrySchema>;

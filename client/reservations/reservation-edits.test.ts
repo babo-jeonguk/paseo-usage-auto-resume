@@ -104,6 +104,7 @@ function list(f: ReturnType<typeof fixture>, rpc: Partial<Parameters<typeof list
     setEnabled: unused,
     reschedule: unused,
     setAllEnabled: unused,
+    dismiss: unused,
     ...rpc,
   });
 }
@@ -120,6 +121,7 @@ function controls(
     setEnabled: unused,
     reschedule: unused,
     resumeNow: unused,
+    dismiss: unused,
     ...rpc,
   });
 }
@@ -271,6 +273,103 @@ test("a failed list change leaves a row that moved or was replaced since alone",
   }
 });
 
+test("a failed list change keeps the waiting that a refresh brought meanwhile", async (t) => {
+  const a = job("a", 1),
+    b = job("b", 2);
+  const waits = { ...a, enabled: false, waitingForYou: true, note: "new" };
+  for (const change of ["toggle", "bulk"] as const) {
+    const f = fixture(t, [a, b]);
+    const answer = deferred<never>();
+    const edits = list(f, {
+      setEnabled: () => answer.promise,
+      setAllEnabled: () => answer.promise,
+    });
+    const done =
+      change === "toggle"
+        ? f.run(edits.toggle, { job: a, enabled: false })
+        : f.run(edits.bulk, { jobs: [a, b], enabled: false });
+    await settle();
+    const shown = f.jobs()!;
+    assert.deepEqual(shown[0], { ...a, enabled: false }, change);
+    f.setJobs([waits, shown[1]!]);
+    answer.reject(new Error("offline"));
+    await assert.rejects(done, /offline/);
+    assert.deepEqual(f.jobs(), [waits, b], change);
+    assert.ok(f.log.includes("toast error: offline"), change);
+  }
+});
+
+test("a failed move of a waiting row brings back its time and waiting, unless a refresh changed either", async (t) => {
+  const a = job("a", 1, { enabled: false, waitingForYou: true }),
+    b = job("b", 2);
+  const moved = { ...job("a", 5), note: "new" };
+  const waitsThere = { ...a, dueAt: at(5) };
+  for (const [refreshed, left] of [
+    [
+      [b, moved],
+      [{ ...a, note: "new" }, b],
+    ],
+    [
+      [b, waitsThere],
+      [b, waitsThere],
+    ],
+  ] as const) {
+    const f = fixture(t, [a, b]);
+    const answer = deferred<never>();
+    const done = f.run(list(f, { reschedule: () => answer.promise }).move, {
+      job: a,
+      dueAt: at(5),
+    });
+    await settle();
+    assert.deepEqual(f.jobs(), [b, job("a", 5)]);
+    f.setJobs([...refreshed]);
+    answer.reject(new Error("offline"));
+    await assert.rejects(done, /offline/);
+    assert.deepEqual(f.jobs(), left);
+  }
+});
+
+test("turning a waiting row on ends its waiting at once, and a failure brings it back", async (t) => {
+  const a = job("a", 1, { enabled: false, waitingForYou: true });
+  const f = fixture(t, [a]);
+  const answer = deferred<never>();
+  const done = f.run(list(f, { setEnabled: () => answer.promise }).toggle, {
+    job: a,
+    enabled: true,
+  });
+  await settle();
+  const { waitingForYou: _waitingForYou, ...rest } = a;
+  assert.deepEqual(f.jobs(), [{ ...rest, enabled: true }]);
+  answer.reject(new Error("offline"));
+  await assert.rejects(done);
+  assert.deepEqual(f.jobs(), [a]);
+});
+
+test("a dismissed row leaves the list and closes the controls, and a refused one stays", async (t) => {
+  const a = job("a", 1, { enabled: false, waitingForYou: true });
+  for (const surface of ["list", "controls"] as const) {
+    const f = fixture(t, [a]);
+    const asked: unknown[] = [];
+    let changed = false;
+    const rpc = {
+      dismiss: async (input: unknown) => {
+        asked.push(input);
+        return { changed };
+      },
+    };
+    const { dismiss } = surface === "list" ? list(f, rpc) : controls(f, rpc);
+    await assert.rejects(f.run(dismiss, a));
+    assert.deepEqual(f.jobs(), [a]);
+    assert.ok(f.log.includes(`toast error: ${CHANGED}`));
+    changed = true;
+    await f.run(dismiss, a);
+    assert.deepEqual(f.jobs(), []);
+    assert.deepEqual(asked, [pin(a), pin(a)]);
+    assert.ok(f.log.includes("toast plain: Resume dismissed"));
+    assert.equal(f.log.includes("close"), surface === "controls");
+  }
+});
+
 test("a list that has not loaded stays unloaded through a change that fails", async (t) => {
   const f = fixture(t);
   await assert.rejects(
@@ -339,6 +438,44 @@ test("a refused move says why, naming the earliest time the server gave", async 
       { message },
     );
     assert.ok(g.log.includes(`toast error: ${message}`), message);
+  }
+});
+
+test("a refused switch or move says that only Resume now sends it when the answer says so, whatever the row shows", async (t) => {
+  const LATE = "Its time has passed. Only Resume now sends it.";
+  const waits = { enabled: false, waitingForYou: true };
+  const shown = [
+    job("a", 1, { ...waits, dueAt: "2020-01-01T00:00:00.000Z" }),
+    job("a", 1, { ...waits, dueAt: "2099-01-01T00:00:00.000Z" }),
+  ];
+  for (const row of shown) {
+    for (const [late, message] of [
+      [{ resumeNowOnly: true }, LATE],
+      [{}, CHANGED],
+    ] as const) {
+      const rpc = {
+        setEnabled: async () => ({ changed: false, ...late }) as const,
+        reschedule: async () => ({ changed: false, reason: "changed", ...late }) as const,
+      };
+      for (const action of [
+        { kind: "toggle", job: row, enabled: true },
+        { kind: "move", job: row, dueAt: at(3) },
+      ] as const) {
+        const f = fixture(t, [row]);
+        const edits = list(f, rpc);
+        await assert.rejects(
+          action.kind === "toggle" ? f.run(edits.toggle, action) : f.run(edits.move, action),
+          { message },
+        );
+        const g = fixture(t, [row]);
+        await assert.rejects(g.run(controls(g, rpc).action, action), { message });
+        for (const surface of [f, g]) {
+          assert.ok(surface.log.includes(`toast error: ${message}`), message);
+          assert.ok(surface.log.includes("invalidate jobs"));
+          assert.deepEqual(surface.jobs(), [row]);
+        }
+      }
+    }
   }
 });
 

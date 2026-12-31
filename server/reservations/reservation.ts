@@ -1,5 +1,11 @@
 import type { Waiting } from "../../shared/rpc";
-import { GRACE_MS, MAX_ATTEMPTS, MIN_DELAY_MS, RETRY_DELAYS_MS } from "../../shared/schedule";
+import {
+  GRACE_MS,
+  MAX_ATTEMPTS,
+  MIN_DELAY_MS,
+  resumeNowOnly,
+  RETRY_DELAYS_MS,
+} from "../../shared/schedule";
 import {
   ACCOUNT_CHANGED,
   canceled,
@@ -20,7 +26,7 @@ import {
   type LaunchContext,
 } from "../session/session-launch";
 import type { ResumeJob, StoredRow } from "./reservation-row";
-import { isProviderOn, type ProviderSettings } from "../../shared/settings";
+import { isProviderOn, type ProviderChoice, type ProviderSettings } from "../../shared/settings";
 
 export interface Pin {
   id: string;
@@ -35,8 +41,8 @@ export function pinned(current: ResumeJob | null, pin: Pin): "pending" | "sendin
 
 /**
  * A claim or a cancellation decided for `right` must fail when the stored reservation was replaced or a field compared
- * here changed since. `enabled` and `note` are left out on purpose: they do not outdate the checks, and `claimEligible`
- * and `checkedSkip` look at `enabled` themselves.
+ * here changed since. `enabled`, `waitingForYou` and `note` are left out on purpose: they do not outdate the checks, and
+ * `claimEligible` and `checkedSkip` look at the switch themselves.
  */
 export const isSameJob = (left: ResumeJob | null, right: ResumeJob) =>
   left !== null &&
@@ -147,6 +153,8 @@ export interface Stop {
   cli?: ResumeJob["cli"];
   evidence: StopEvidence;
   background?: boolean;
+  /** The provider's choice is Manual, which decides how a new reservation starts. */
+  manual?: boolean;
 }
 
 export type PlannedStop = Omit<Stop, "plan"> & { plan: Plan | (() => Plan | null) };
@@ -205,7 +213,17 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     attempts,
     retries,
     state: "pending",
-    enabled: kept?.enabled ?? true,
+    ...(kept
+      ? {
+          enabled: kept.enabled,
+          waitingForYou: kept.waitingForYou,
+          underManual: kept.underManual,
+        }
+      : {
+          enabled: !stop.manual,
+          waitingForYou: stop.manual || undefined,
+          underManual: stop.manual || undefined,
+        }),
     waiting: plan.kind === "check" ? plan.waiting : undefined,
     ...(stop.cli ? { cli: stop.cli } : {}),
     ...evidence,
@@ -303,16 +321,45 @@ export const rerouted = (
     : { ...current, launch: withRoute(current.launch ?? { env: {}, authEnv: {} }, opening) };
 
 export const rescheduled = (current: ResumeJob, dueAt: string): ResumeJob => ({
-  ...current,
+  ...switched(current, true),
   dueAt,
-  enabled: true,
   userChosenTime: true,
 });
 
+/** The user's own choice, on or off, ends the waiting. */
 export const switched = (current: ResumeJob, enabled: boolean): ResumeJob => ({
   ...current,
   enabled,
+  waitingForYou: undefined,
 });
+
+export const canSwitch = (current: ResumeJob, enabled: boolean, now: Date): boolean =>
+  !enabled || !resumeNowOnly(current, now.getTime());
+
+/**
+ * Applies a change of the provider's choice to a pending reservation, once: `underManual` records that Manual was
+ * applied, so a resume turned on since stays on. Overload retries stay automatic. Back on Automatic a listed resume stays
+ * as it is, except one that was still being planned, which follows the choice there is now.
+ */
+export function underChoice(
+  current: ResumeJob,
+  choice: ProviderChoice,
+  planning = false,
+): ResumeJob | undefined {
+  if (current.state !== "pending" || choice === "off") return undefined;
+  if (choice === "automatic") {
+    if (planning && current.waitingForYou)
+      return { ...switched(current, true), underManual: undefined };
+    return current.underManual ? { ...current, underManual: undefined } : undefined;
+  }
+  if (current.underManual) return undefined;
+  const held = current.enabled && current.kind !== "overload";
+  return {
+    ...current,
+    underManual: true,
+    ...(held ? { enabled: false, waitingForYou: true } : {}),
+  };
+}
 
 export const noted = (current: ResumeJob, note: string): ResumeJob => ({
   ...current,
@@ -397,7 +444,7 @@ export function retirement(current: ResumeJob | null, request: Retire): Retireme
       case "checked":
         return isSameJob(current, request.checked);
       case "checkedSkip":
-        return isSameJob(current, request.checked) && !current.enabled;
+        return isSameJob(current, request.checked) && !current.enabled && !current.waitingForYou;
       case "archived":
         return current.state === "pending";
       case "interrupted":
@@ -573,6 +620,7 @@ export function replanOverload(
     ...(stop.cli ? { cli: stop.cli } : {}),
     state: "pending",
     enabled: true,
+    underManual: stop.manual || undefined,
     background: stop.background || undefined,
   };
   return end ? { write, end } : { write };

@@ -411,6 +411,42 @@ test("a time that falls out of the range before Save is pressed is not sent", (t
   assert.deepEqual(editor.read().save(), move(on(6, 17, 3)));
 });
 
+test("a waiting reservation whose time comes keeps its editor open, and only Resume now sends it", (t) => {
+  const waits = { enabled: false, waitingForYou: true, dueAt: on(6, 17, 30).toISOString() };
+  const late = {
+    kind: "problem",
+    message: "Its time has passed. Only Resume now sends it.",
+  };
+  for (const [text, before] of [
+    ["18:00", move(on(6, 18, 0))],
+    ["17:30", { kind: "close" }],
+    ["noon", { kind: "stay" }],
+  ] as const) {
+    const editor = timeEditor(t, job(waits), on(6, 17, 0).getTime());
+    editor.type(text, 0);
+    editor.at(on(6, 17, 29, 59, 999));
+    const shown = editor.read();
+    assert.deepEqual(shown.save(), before, text);
+    editor.at(on(6, 17, 30));
+    editor.refresh({ title: "Renamed" });
+    assert.deepEqual(shown.save(), { kind: "stay" }, `${text}: the button drawn before`);
+    const field = editor.read();
+    assert.deepEqual(
+      [field.feedback, field.disabled, field.save()],
+      [late, true, { kind: "stay" }],
+      text,
+    );
+    assert.deepEqual(editor.entry(), { text, day: 0 }, "what was typed stays");
+    t.mock.restoreAll();
+  }
+
+  const other = timeEditor(t, job({ dueAt: waits.dueAt }), on(6, 17, 0).getTime());
+  other.at(on(6, 17, 30));
+  assert.deepEqual(other.read().save(), { kind: "close" });
+  other.type("18:00", 0);
+  assert.deepEqual(other.read().save(), move(on(6, 18, 0)));
+});
+
 test("a locked time editor saves nothing and keeps showing the time typed", (t) => {
   const editor = timeEditor(t, job({ dueAt: on(6, 18, 53).toISOString() }));
   assert.deepEqual(

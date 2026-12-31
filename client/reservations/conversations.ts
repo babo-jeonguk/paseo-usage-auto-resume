@@ -13,6 +13,7 @@ import { onScheduleChanged } from "./schedule-changes";
 /** Paseo's composer pill is narrow, so these labels must stay short. */
 function composerLabel(job: ScheduledJob, now: number): string {
   if (job.sending) return "Resuming…";
+  if (job.waitingForYou) return "Waiting for you";
   if (!job.enabled) return "Resume off";
   const time = clockLabel(job.dueAt);
   if (job.waiting) return `Check ${time}`;

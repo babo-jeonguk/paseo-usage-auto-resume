@@ -3,6 +3,7 @@ import type {
   RescheduleResult,
   ResumeNowResult,
   ScheduledJob,
+  SetEnabledResult,
   SetNoteResult,
   Waiting,
 } from "../../shared/rpc";
@@ -13,7 +14,7 @@ import { granted, NO_ACCESS, type Denied } from "../common/access";
 import { historyQueryKey, jobsQueryKey } from "../common/query-keys";
 import { byDueAt } from "./reservation-labels";
 import { outcomeLabel } from "./reservation-history";
-import { TOO_LATE, tooEarlyLabel } from "./reservation-time";
+import { RESUME_NOW_ONLY, TOO_LATE, tooEarlyLabel } from "./reservation-time";
 import { notifyScheduleChanged } from "./schedule-changes";
 
 type Pin = Pick<ScheduledJob, "agentId" | "id" | "dueAt">;
@@ -30,7 +31,8 @@ type Toast = {
 };
 type Common = { hostId: string; queryClient: QueryClient; toast: Toast; dispatch: Dispatch };
 type ScheduleRpc = {
-  setEnabled(input: Pin & { enabled: boolean }): Promise<{ changed: boolean }>;
+  setEnabled(input: Pin & { enabled: boolean }): Promise<SetEnabledResult>;
+  dismiss(input: Pin): Promise<{ changed: boolean }>;
   reschedule(input: Pin & { newDueAt: string }): Promise<RescheduleResult>;
 };
 type ListRpc = ScheduleRpc & {
@@ -57,8 +59,10 @@ export function resumeConfirmKey(job: ScheduledJob): string {
   return JSON.stringify(pin(job));
 }
 
-function assertChanged(result: { changed: boolean }) {
-  if (!result.changed) throw new Error(SCHEDULE_CHANGED);
+function assertChanged(result: { changed: boolean; resumeNowOnly?: true }) {
+  if (!result.changed) {
+    throw new Error(result.resumeNowOnly ? RESUME_NOW_ONLY : SCHEDULE_CHANGED);
+  }
 }
 
 function assertRescheduled(job: ScheduledJob, result: RescheduleResult) {
@@ -81,6 +85,10 @@ function updateJobs(
   });
 }
 
+function removeJob(queryClient: QueryClient, queryKey: readonly unknown[], job: ScheduledJob) {
+  updateJobs(queryClient, queryKey, (jobs) => jobs.filter((entry) => entry.id !== job.id));
+}
+
 function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: Undo | undefined) {
   if (!undo || undo.rows.length === 0) return;
   updateJobs(queryClient, queryKey, (jobs) => {
@@ -89,12 +97,20 @@ function undoRows(queryClient: QueryClient, queryKey: readonly unknown[], undo: 
       const change = undo.rows.find(
         (row) => row.before.agentId === entry.agentId && row.before.id === entry.id,
       );
-      if (!change || entry.dueAt !== change.after.dueAt || entry.enabled !== change.after.enabled)
+      if (
+        !change ||
+        entry.dueAt !== change.after.dueAt ||
+        entry.enabled !== change.after.enabled ||
+        Boolean(entry.waitingForYou) !== Boolean(change.after.waitingForYou)
+      )
         return entry;
       restored = true;
+      const { waitingForYou: _waitingForYou, ...rest } = entry;
+      const { waitingForYou } = change.before;
+      const switches = { enabled: change.before.enabled, ...(waitingForYou && { waitingForYou }) };
       return undo.kind === "move"
-        ? { ...entry, dueAt: change.before.dueAt, enabled: change.before.enabled }
-        : { ...entry, enabled: change.before.enabled };
+        ? { ...rest, dueAt: change.before.dueAt, ...switches }
+        : { ...rest, ...switches };
     });
     if (!restored) return jobs;
     return undo.kind === "move" ? byDueAt(next) : next;
@@ -116,10 +132,12 @@ function applyEdit(
   updateJobs(queryClient, queryKey, (jobs) => {
     const next = jobs.map((entry) => {
       if (shownAt.get(entry.id) !== entry.dueAt) return entry;
+      // The user's own choice, on or off, ends the waiting.
+      const { waitingForYou: _waitingForYou, ...rest } = entry;
       const after: ScheduledJob =
         edit.kind === "move"
-          ? { ...entry, dueAt: edit.dueAt, enabled: true }
-          : { ...entry, enabled: edit.enabled };
+          ? { ...rest, dueAt: edit.dueAt, enabled: true }
+          : { ...rest, enabled: edit.enabled };
       if (after.dueAt === entry.dueAt && after.enabled === entry.enabled) return entry;
       touched?.push({ before: entry, after });
       return after;
@@ -132,6 +150,7 @@ export function listEdits(d: Common & ListRpc): {
   toggle: Mutation<Toggle, void, Undo>;
   move: Mutation<Move, void, Undo>;
   bulk: Mutation<Bulk, number, Undo>;
+  dismiss: Mutation<ScheduledJob>;
 } {
   const { hostId, queryClient, toast, dispatch, setEnabled, reschedule, setAllEnabled } = d;
   const queryKey = jobsQueryKey(hostId);
@@ -185,12 +204,26 @@ export function listEdits(d: Common & ListRpc): {
     onSettled: settle,
   };
 
-  return { toggle, move, bulk };
+  const dismiss: Mutation<ScheduledJob> = {
+    mutationFn: async (job) => {
+      await queryClient.cancelQueries({ queryKey });
+      assertChanged(await d.dismiss(pin(job)));
+    },
+    onSuccess: (_result, job) => {
+      removeJob(queryClient, queryKey, job);
+      toast.show(DISMISSED);
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+    onSettled: settle,
+  };
+
+  return { toggle, move, bulk, dismiss };
 }
 
 export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close(): void }): {
   action: Mutation<Action>;
   resume: Mutation<ScheduledJob, ResumeNowResult>;
+  dismiss: Mutation<ScheduledJob>;
 } {
   const {
     hostId,
@@ -241,7 +274,7 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
       const { message, tone } = resumeNowToast(result, Date.now());
       toast.show(message, { variant: tone });
       if (result.result !== "sent") return;
-      updateJobs(queryClient, queryKey, (jobs) => jobs.filter((entry) => entry.id !== shown.id));
+      removeJob(queryClient, queryKey, shown);
       close();
     },
     // The message must not say that nothing was sent: after a timeout, a lost connection or a server error the daemon
@@ -261,7 +294,27 @@ export function controlsEdits(d: Common & ControlsRpc & { agentId: string; close
     },
   };
 
-  return { action, resume };
+  const dismiss: Mutation<ScheduledJob> = {
+    mutationFn: async (shown) => {
+      await queryClient.cancelQueries({ queryKey });
+      assertChanged(await d.dismiss(pin(shown, agentId)));
+    },
+    onSuccess: (_result, shown) => {
+      removeJob(queryClient, queryKey, shown);
+      toast.show(DISMISSED);
+      close();
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+    onSettled: () => {
+      notifyScheduleChanged();
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey }),
+        queryClient.invalidateQueries({ queryKey: historyQueryKey(hostId) }),
+      ]);
+    },
+  };
+
+  return { action, resume, dismiss };
 }
 
 export function noteEdit(d: Common & NoteRpc & { agentId: string }): Mutation<Note, SetNoteResult> {
@@ -303,6 +356,7 @@ export function noteEdit(d: Common & NoteRpc & { agentId: string }): Mutation<No
   };
 }
 
+const DISMISSED = "Resume dismissed";
 const SENDING = "This agent is continuing now.";
 const SCHEDULE_CHANGED = "This schedule already ran or changed.";
 
@@ -318,7 +372,7 @@ function refusalLabel(
     case "sending":
       return SENDING;
     case "changed":
-      return SCHEDULE_CHANGED;
+      return result.resumeNowOnly ? RESUME_NOW_ONLY : SCHEDULE_CHANGED;
   }
 }
 

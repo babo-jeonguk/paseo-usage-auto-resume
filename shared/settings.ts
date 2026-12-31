@@ -56,6 +56,7 @@ const TrustedGatewaysSchema = z
 
 export const ProviderSettingsSchema = z.object({
   disabledProviders: z.array(z.string().min(1)).default([]),
+  manualProviders: z.array(z.string().min(1)).default([]),
   resumeBackground: z.boolean().default(false),
   trustedGateways: TrustedGatewaysSchema,
 });
@@ -92,8 +93,17 @@ export const providerSettings = defineSettings({
   },
 });
 
+export const PROVIDER_CHOICES = ["automatic", "manual", "off"] as const;
+export type ProviderChoice = (typeof PROVIDER_CHOICES)[number];
+
+/** Off wins for a provider in both lists: versions without the Manual list add to the off list alone. */
+export function providerChoice(provider: string, settings: ProviderSettings): ProviderChoice {
+  if (settings.disabledProviders.includes(provider)) return "off";
+  return settings.manualProviders.includes(provider) ? "manual" : "automatic";
+}
+
 export function isProviderOn(provider: string, settings: ProviderSettings): boolean {
-  return !settings.disabledProviders.includes(provider);
+  return providerChoice(provider, settings) !== "off";
 }
 
 export function trustedUrls(

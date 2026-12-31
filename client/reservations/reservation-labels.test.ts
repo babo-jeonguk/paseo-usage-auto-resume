@@ -250,6 +250,11 @@ test("the list and the controls agree on a reservation's state, each in its own 
     [{ sending: true, enabled: false, waiting: "usage" }, "Continuing…", "Continuing…"],
     [{ enabled: false, waiting: "usage", kind: "overload" }, "Skipped", "Off"],
     [
+      { enabled: false, waitingForYou: true, waiting: "usage" },
+      "Waiting for you",
+      "Waiting for you",
+    ],
+    [
       { waiting: "auth", kind: "overload" },
       "Waiting for account verification",
       "Waiting for account verification",
@@ -272,4 +277,19 @@ test("the header and the order by time leave the list they are given as it is", 
   assert.deepEqual(byDueAt(jobs), [early, late]);
   assert.equal(summaryLabels(jobs).detail, "Next at 18:53");
   assert.deepEqual(jobs, [late, early]);
+});
+
+test("the header counts resumes that wait for the user apart from skipped ones", () => {
+  const held = job({ agentId: "held", enabled: false, waitingForYou: true }),
+    skipped = job({ agentId: "skipped", enabled: false }),
+    on = job({ agentId: "on" });
+  assert.deepEqual(summaryLabels([held]), { title: "1 agent waiting for you", detail: null });
+  assert.deepEqual(summaryLabels([held, { ...held, agentId: "other" }, skipped]), {
+    title: "2 agents waiting for you",
+    detail: "1 skipped",
+  });
+  assert.deepEqual(summaryLabels([held, skipped, on]), {
+    title: "1 agent will continue",
+    detail: "Next at 18:53 · 1 waiting for you · 1 skipped",
+  });
 });

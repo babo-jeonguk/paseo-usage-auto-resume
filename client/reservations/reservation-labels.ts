@@ -59,9 +59,16 @@ export function summaryLabels(jobs: readonly ScheduledJob[]): {
   detail: string | null;
 } {
   const on = jobs.filter((job) => job.enabled);
-  const skipped = jobs.length - on.length;
+  const held = jobs.filter((job) => job.waitingForYou).length;
+  const skipped = jobs.length - on.length - held;
   const skippedLabel = skipped > 0 ? `${skipped} skipped` : null;
-  if (on.length === 0) return { title: "All turned off", detail: null };
+  if (on.length === 0) {
+    if (held === 0) return { title: "All turned off", detail: null };
+    return {
+      title: `${held} agent${held === 1 ? "" : "s"} waiting for you`,
+      detail: skippedLabel,
+    };
+  }
   const continues = on.filter((job) => !job.waiting);
   const checks = on.filter((job) => job.waiting);
   const title = continues.length
@@ -76,7 +83,8 @@ export function summaryLabels(jobs: readonly ScheduledJob[]): {
     : !resume
       ? `Next check at ${clockLabel(check.dueAt)}`
       : bothLabel(check.dueAt, resume.dueAt);
-  return { title, detail: [next, skippedLabel].filter(Boolean).join(" · ") };
+  const heldLabel = held > 0 ? `${held} waiting for you` : null;
+  return { title, detail: [next, heldLabel, skippedLabel].filter(Boolean).join(" · ") };
 }
 
 function waitingLabel(job: ScheduledJob): string | null {
@@ -96,6 +104,7 @@ export function reservationStateLine(
   left: string,
 ): string {
   if (job.sending) return "Continuing…";
+  if (job.waitingForYou) return "Waiting for you";
   if (!job.enabled) return surface === "list" ? "Skipped" : "Off";
   const waiting = waitingLabel(job);
   if (waiting) return waiting;

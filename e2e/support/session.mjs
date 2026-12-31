@@ -103,16 +103,17 @@ export function pluginSession({
   };
   // Through Paseo's settings API: a file edit does not notify subscribers, and the background switch's sweep and rescan
   // hang off that notification.
-  const setResumeBackground = async (resumeBackground) => {
+  const saveProviderSettings = async (patch) => {
     const current = await rpc("settings.providers.read");
     assert.equal(current.status, "ready", JSON.stringify(current));
     const saved = await rpc("settings.providers.write", {
       revision: current.revision,
-      values: { ...current.values, resumeBackground },
+      values: { ...current.values, ...patch },
     });
     assert.equal(saved.status, "saved", JSON.stringify(saved));
     return saved.values;
   };
+  const setResumeBackground = (resumeBackground) => saveProviderSettings({ resumeBackground });
 
   // After a restart this list poll connects older hosts; on hosts with a plugin connection it is ordinary app traffic.
   const newContinues = continueEvidence({
@@ -404,6 +405,7 @@ export function pluginSession({
     setModel,
     allRequests,
     writeSettings,
+    saveProviderSettings,
     setResumeBackground,
     newContinues,
     pluginDir,

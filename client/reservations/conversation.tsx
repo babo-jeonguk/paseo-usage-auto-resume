@@ -4,10 +4,17 @@ import * as sdkUi from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
-import { listScheduledRpc, rescheduleRpc, resumeNowRpc, setEnabledRpc } from "../../shared/rpc";
+import {
+  dismissRpc,
+  listScheduledRpc,
+  rescheduleRpc,
+  resumeNowRpc,
+  setEnabledRpc,
+} from "../../shared/rpc";
+import { resumeNowOnly } from "../../shared/schedule";
 import { clockLabel, dayLabel, relativeLabel, relativeSpoken } from "./local-time";
 import { isChangeable, notePreview, reservationStateLine } from "./reservation-labels";
-import { delayChoices } from "./reservation-time";
+import { delayChoices, RESUME_NOW_ONLY } from "./reservation-time";
 import { editorLocks, openEditor } from "./edit-session";
 import { NoteEditor } from "./note-editor";
 import { SpokenText } from "./spoken-text";
@@ -45,6 +52,7 @@ function AgentControls({
   const setEnabled = useRpc(setEnabledRpc);
   const reschedule = useRpc(rescheduleRpc);
   const resumeNow = useRpc(resumeNowRpc);
+  const dismiss = useRpc(dismissRpc);
   const queryClient = useQueryClient();
   const toast = useToast();
   const queryKey = jobsQueryKey(host.id);
@@ -58,6 +66,8 @@ function AgentControls({
   const [session, dispatch] = useEditSession(query.data);
   const job = granted(query.data)?.find((entry) => entry.agentId === agentId);
   const changeable = job ? isChangeable(job) : false;
+  const late = job ? resumeNowOnly(job, now) : false;
+  const schedulable = changeable && !late;
   const editing = session?.kind ?? null;
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 10_000);
@@ -74,13 +84,15 @@ function AgentControls({
     setEnabled,
     reschedule,
     resumeNow,
+    dismiss,
   });
   const action = useMutation(edits.action);
   const resume = useMutation(edits.resume);
+  const remove = useMutation(edits.dismiss);
   const { colors } = theme;
   const muted = mutedText(theme);
   const text = bodyText(theme);
-  const busy = action.isPending || resume.isPending || !!job?.sending;
+  const busy = action.isPending || resume.isPending || remove.isPending || !!job?.sending;
   const disabled = busy || query.isError || query.isPending;
   const locks = editorLocks(session);
   const noteLocked = disabled || locks.note;
@@ -171,7 +183,7 @@ function AgentControls({
                   style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}
                 >
                   <Text style={clockText(theme)}>{clockLabel(job.dueAt)}</Text>
-                  {changeable ? (
+                  {schedulable ? (
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel="Change time"
@@ -197,12 +209,13 @@ function AgentControls({
                 >
                   {reservationStateLine("controls", job, relativeLabel(job.dueAt, now))}
                 </SpokenText>
-                {job.waiting ? (
+                {late ? <Text style={muted}>{RESUME_NOW_ONLY}</Text> : null}
+                {job.waiting && !job.waitingForYou ? (
                   <SpokenText style={muted} spoken={`Next check ${relativeSpoken(job.dueAt, now)}`}>
                     Next check {relativeLabel(job.dueAt, now)}
                   </SpokenText>
                 ) : null}
-                {changeable ? (
+                {schedulable ? (
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
                     {delayChoices(job, now).map((choice) => {
                       const unavailable = changeLocked || !!choice.problem;
@@ -230,7 +243,7 @@ function AgentControls({
                 ) : null}
               </View>
             )}
-            {changeable ? (
+            {schedulable ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
                 <Text style={{ ...text, flex: 1 }}>Resume this reservation</Text>
                 <Toggle
@@ -307,6 +320,9 @@ function AgentControls({
                   pending={resume.isPending}
                   onSend={() => resume.mutate(job)}
                 />
+                {job.waitingForYou
+                  ? button("Dismiss", () => remove.mutate(job), "X", changeLocked)
+                  : null}
                 {action.isPending ? (
                   <ActivityIndicator size="small" color={colors.foregroundMuted} />
                 ) : null}

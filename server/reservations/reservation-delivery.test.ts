@@ -159,6 +159,7 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
     rows: queued,
     sessions,
     trust,
+    settingsGuard: () => () => true,
     readResumeSettings: async () => {
       trace.push("resume");
       return take(script.resume === undefined ? labs() : script.resume);

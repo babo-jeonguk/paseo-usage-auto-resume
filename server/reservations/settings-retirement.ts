@@ -1,20 +1,23 @@
 import { backgroundOff, canceled, providerOff } from "./decisions";
-import { isProviderOn, type ProviderSettings } from "../../shared/settings";
+import { isProviderOn, providerChoice, type ProviderSettings } from "../../shared/settings";
 import { isConnectionClosed } from "../paseo/connection";
 import type { AgentRead, Paseo } from "../paseo/paseo";
+import type { AtWrite } from "../session/session-freshness";
 import type { ResumeJob } from "./reservation-row";
 import type { StoredReservations } from "./stored-reservations";
+import { underChoice } from "./reservation";
 import { isSubagent } from "../paseo/subagent";
 
 export function createSettingsRetirement(deps: {
-  rows: Pick<StoredReservations, "list" | "retire">;
-  readSettings: () => Promise<ProviderSettings | null>;
+  rows: Pick<StoredReservations, "list" | "retire" | "follow">;
+  /** `current` tells whether the settings are still the ones read. */
+  readSettings: () => Promise<{ settings: ProviderSettings | null; current: AtWrite }>;
   overloadRetry: () => Promise<boolean | null>;
   currentPaseo: () => Paseo | null;
 }): {
   reconcileProviders(): Promise<void>;
   reconcileOverload(): Promise<void>;
-  afterPlan(written: ResumeJob): Promise<void>;
+  afterPlan(written: ResumeJob, created?: boolean): Promise<void>;
 } {
   const { rows, readSettings, overloadRetry, currentPaseo } = deps;
 
@@ -27,20 +30,27 @@ export function createSettingsRetirement(deps: {
   function retireProvider(
     job: ResumeJob,
     settings: ProviderSettings,
+    current: AtWrite,
     id?: string,
   ): Promise<boolean> {
     return rows.retire(
       job.agentId,
       { kind: "providerOff", settings, ...only(id) },
       providerOff(job.provider),
+      current,
     );
   }
 
-  function retireBackground(job: ResumeJob, settings?: ProviderSettings): Promise<boolean> {
+  function retireBackground(
+    job: ResumeJob,
+    current: AtWrite,
+    settings?: ProviderSettings,
+  ): Promise<boolean> {
     return rows.retire(
       job.agentId,
       { kind: "backgroundOff", id: job.id, ...(settings && { settings }) },
       backgroundOff(),
+      current,
     );
   }
 
@@ -58,12 +68,14 @@ export function createSettingsRetirement(deps: {
    * the due-time check, which gives the right reason, and an unreadable agent shows nothing.
    */
   async function reconcileProviders(): Promise<void> {
-    const settings = await readSettings();
+    const { settings, current } = await readSettings();
     if (!settings) return;
     const jobs = await rows.list();
     for (const job of jobs) {
-      if (job.state !== "pending" || isProviderOn(job.provider, settings)) continue;
-      await retireProvider(job, settings);
+      if (job.state !== "pending") continue;
+      if (!isProviderOn(job.provider, settings)) await retireProvider(job, settings, current);
+      else if (underChoice(job, providerChoice(job.provider, settings)))
+        await rows.follow(job.agentId, job.id, settings, current);
     }
     if (settings.resumeBackground || !currentPaseo()) return;
     for (const job of jobs) {
@@ -88,9 +100,9 @@ export function createSettingsRetirement(deps: {
       if (read.kind === "unreadable" || (read.agent && isSubagent(read.agent))) continue;
       // The settings must be read again, because the user may have turned background resumption back on while the agent
       // was read. Only the reservation that was checked may be removed, since another one may have replaced it.
-      const latest = await readSettings();
+      const { settings: latest, current: latestCurrent } = await readSettings();
       if (!latest || latest.resumeBackground) return;
-      await retireBackground(job, latest);
+      await retireBackground(job, latestCurrent, latest);
     }
   }
 
@@ -104,17 +116,23 @@ export function createSettingsRetirement(deps: {
 
   /**
    * The switches must be read again after the write. The plan read them before it, and turning a switch off only
-   * removes the reservations stored at that moment, so a reservation written just afterwards would stay.
+   * removes the reservations stored at that moment, so a reservation written just afterwards would stay. The pass
+   * repeats because a change during it makes the settings it read stale.
    */
-  async function afterPlan(written: ResumeJob): Promise<void> {
-    const settings = await readSettings();
-    if (
-      settings &&
-      !isProviderOn(written.provider, settings) &&
-      (await retireProvider(written, settings, written.id))
-    )
-      return;
-    if (settings && !settings.resumeBackground && (await retireBackground(written))) return;
+  async function afterPlan(written: ResumeJob, created?: boolean): Promise<void> {
+    for (;;) {
+      const { settings, current } = await readSettings();
+      if (
+        settings &&
+        !isProviderOn(written.provider, settings) &&
+        (await retireProvider(written, settings, current, written.id))
+      )
+        return;
+      if (settings && !settings.resumeBackground && (await retireBackground(written, current)))
+        return;
+      if (settings) await rows.follow(written.agentId, written.id, settings, current, created);
+      if (current()) break;
+    }
     if ((await overloadRetry()) === false) await retireOverload(written, written.id);
   }
 

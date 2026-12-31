@@ -57,6 +57,9 @@ const checks = {
     scenario.startupScan(provider, provider, "Missed while disabled"),
   "closed-by-restart": ({ scenario, provider }) =>
     scenario.closedAgent(provider, provider, "Closed by a restart"),
+  async "manual-waits"({ scenario, provider }) {
+    return noted(await scenario.manualWaits(provider, provider, "Manual"));
+  },
   async background({ session: s, scenario, provider }) {
     await s.setResumeBackground(true);
     const agent = await s.mkAgent("Background", provider, { background: true });
@@ -76,7 +79,7 @@ const checks = {
 const SMOKE = ["installed", "limit-reserved", "tick-continues-once", "resume-now"];
 const SUITES = {
   smoke: SMOKE,
-  full: [...SMOKE, "provider-off", "missed-while-off", "closed-by-restart"],
+  full: [...SMOKE, "provider-off", "manual-waits", "missed-while-off", "closed-by-restart"],
   upgrade: ["installed", "limit-reserved", "upgraded", "tick-continues-once", "resume-now"],
 };
 export const suiteNames = Object.keys(SUITES);

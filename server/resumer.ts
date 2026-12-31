@@ -38,6 +38,7 @@ import {
   DEFAULT_PROVIDER_SETTINGS,
   DEFAULT_RESUME_SETTINGS,
   isProviderOn,
+  providerChoice,
   type ProviderSettings,
   type ResumeSettings,
   type UsageSource,
@@ -55,7 +56,11 @@ import {
 import { unknownCheck } from "./accounts/quota";
 import { isConnectionClosed, throwIfConnectionClosed } from "./paseo/connection";
 import { isSubagent } from "./paseo/subagent";
-import { createSessionFreshness, type Observation } from "./session/session-freshness";
+import {
+  createSessionFreshness,
+  type AtWrite,
+  type Observation,
+} from "./session/session-freshness";
 import { createReservationLists } from "./reservations/reservation-lists";
 
 const SCAN_WINDOW_MS = 12 * 3_600_000;
@@ -113,9 +118,17 @@ export function createResumer(options: {
   const random = options.random ?? Math.random;
   const rows = createStoredReservations({ store: options.store, history, random, now });
   let attached: Paseo | null = null;
+  let settingsVersion = 0;
+  const settingsGuard = (): AtWrite => {
+    const version = settingsVersion;
+    return () => version === settingsVersion;
+  };
   const settingsRetirement = createSettingsRetirement({
     rows,
-    readSettings,
+    readSettings: async () => {
+      const current = settingsGuard();
+      return { settings: await readSettings(), current };
+    },
     overloadRetry,
     currentPaseo: () => attached,
   });
@@ -136,6 +149,7 @@ export function createResumer(options: {
    * before sending and could otherwise miss the change.
    */
   function providerSettingsChanged(settings: ProviderSettings | null): void {
+    settingsVersion += 1;
     trust.observe(settings);
   }
 
@@ -143,6 +157,7 @@ export function createResumer(options: {
     rows,
     sessions,
     trust,
+    settingsGuard,
     readResumeSettings,
     readSubscription,
   });
@@ -345,6 +360,7 @@ export function createResumer(options: {
       cli: source,
       evidence,
       background,
+      manual: providerChoice(seen.provider, settings) === "manual",
     };
     const written = await rows.plan(
       stop,
@@ -353,7 +369,7 @@ export function createResumer(options: {
       admitted.guard,
       titleOf(agent),
     );
-    if (written) await settingsRetirement.afterPlan(written);
+    if (written) await settingsRetirement.afterPlan(written, written.id === stop.id);
   }
 
   async function considerLiveStop(paseo: Paseo, offer: LiveStopOpportunity): Promise<void> {
@@ -562,6 +578,7 @@ export function createResumer(options: {
     scanIfAttached,
     ...lists,
     setEnabled: rows.setEnabled,
+    dismiss: rows.dismiss,
     setAllEnabled: rows.setAllEnabled,
     reschedule: rows.reschedule,
     setNote: rows.setNote,

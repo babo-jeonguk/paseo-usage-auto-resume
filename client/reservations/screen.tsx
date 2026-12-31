@@ -12,6 +12,7 @@ import {
   View,
 } from "react-native";
 import {
+  dismissRpc,
   listHistoryRpc,
   listScheduledRpc,
   rescheduleRpc,
@@ -20,6 +21,7 @@ import {
   type HistoryRow,
   type ScheduledJob,
 } from "../../shared/rpc";
+import { resumeNowOnly } from "../../shared/schedule";
 import { clockLabel, relativeLabel, relativeSpoken } from "./local-time";
 import { historyDateLabel, historyLabel, historySummary } from "./reservation-history";
 import {
@@ -32,7 +34,7 @@ import {
   reservationStateLine,
   summaryLabels,
 } from "./reservation-labels";
-import { delayChoices } from "./reservation-time";
+import { delayChoices, RESUME_NOW_ONLY } from "./reservation-time";
 import {
   granted,
   isDenied,
@@ -333,17 +335,20 @@ function JobRow(props: {
   styles: Styles;
   onReschedule(job: ScheduledJob, dueAt: string): void;
   onToggle(job: ScheduledJob, enabled: boolean): void;
+  onDismiss(job: ScheduledJob): void;
   onOpen?: (agentId: string) => void;
 }) {
   const { job, now, styles, theme, onOpen, session, dispatch } = props;
   const changeable = isChangeable(job);
+  const late = resumeNowOnly(job, now);
+  const schedulable = changeable && !late;
   const editing = session?.reservation === job.id ? session.kind : null;
   const on = job.enabled;
   const busy = job.sending;
   const locks = editorLocks(session);
   const timeLocked = busy || locks.time;
   const noteLocked = busy || locks.note;
-  const tone = on ? theme.colors.foreground : theme.colors.foregroundMuted;
+  const tone = on || job.waitingForYou ? theme.colors.foreground : theme.colors.foregroundMuted;
   const title = job.title ?? "Untitled agent";
   const place = placeLabel(job);
   const bump = delayChoices(job, now)[0]!;
@@ -399,7 +404,7 @@ function JobRow(props: {
         <View style={styles.jobBody}>
           {editing === "time" ? null : (
             <View style={styles.timeLine}>
-              {changeable ? (
+              {schedulable ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`Change time for ${title}, now ${clockLabel(job.dueAt)}`}
@@ -424,6 +429,9 @@ function JobRow(props: {
               </SpokenText>
             </View>
           )}
+          {late && editing !== "time" ? (
+            <Text style={styles.relative}>{RESUME_NOW_ONLY}</Text>
+          ) : null}
           <View style={styles.titleLine}>
             <Text style={[styles.title, styles.titleText, { color: tone }]} numberOfLines={1}>
               {title}
@@ -455,7 +463,7 @@ function JobRow(props: {
         </View>
         {editing ? null : (
           <View style={styles.rowActions}>
-            {changeable ? (
+            {schedulable ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={`${bump.spoken} for ${title}`}
@@ -470,6 +478,22 @@ function JobRow(props: {
                 ]}
               >
                 <Text style={styles.pillText}>{bump.label}</Text>
+              </Pressable>
+            ) : null}
+            {changeable && job.waitingForYou ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Dismiss ${title}`}
+                disabled={busy}
+                hitSlop={6}
+                onPress={() => props.onDismiss(job)}
+                style={({ pressed }) => [
+                  styles.pill,
+                  busy ? styles.disabled : null,
+                  pressed ? styles.pressed : null,
+                ]}
+              >
+                <Text style={styles.pillText}>Dismiss</Text>
               </Pressable>
             ) : null}
             {changeable && !props.compact ? noteButton : null}
@@ -489,7 +513,7 @@ function JobRow(props: {
                 <Icon name="SquareArrowOutUpRight" size={18} color={theme.colors.foregroundMuted} />
               </Pressable>
             ) : null}
-            {changeable ? (
+            {schedulable ? (
               <Toggle
                 value={on}
                 disabled={busy}
@@ -650,6 +674,7 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
   const setEnabled = useRpc(setEnabledRpc);
   const setAllEnabled = useRpc(setAllEnabledRpc);
   const reschedule = useRpc(rescheduleRpc);
+  const dismiss = useRpc(dismissRpc);
   const queryClient = useQueryClient();
   const toast = useToast();
   const now = useNow(15_000);
@@ -682,16 +707,19 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
     setEnabled,
     reschedule,
     setAllEnabled,
+    dismiss,
   });
   const toggle = useMutation(edits.toggle);
   const move = useMutation(edits.move);
   const toggleAll = useMutation(edits.bulk);
+  const remove = useMutation(edits.dismiss);
 
   const openAgent = navigation ? (agentId: string) => navigation.openAgent({ agentId }) : undefined;
   const jobs = granted(query.data) ?? [];
   const changeableJobs = jobs.filter(isChangeable);
+  const switchableJobs = changeableJobs.filter((job) => !resumeNowOnly(job, now));
   const summary = summaryLabels(jobs);
-  const bulk = bulkAction(changeableJobs);
+  const bulk = bulkAction(switchableJobs);
 
   let content;
   if (query.isPending) {
@@ -753,7 +781,7 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
               <Text style={styles.summaryDetail}>{READ_ONLY}</Text>
             ) : null}
           </View>
-          {changeableJobs.length > 0 ? (
+          {switchableJobs.length > 0 ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={bulk.label}
@@ -761,7 +789,7 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
               onPress={() =>
                 toggleAll.mutate({
                   enabled: bulk.enabled,
-                  jobs: changeableJobs.filter((job) => !job.sending),
+                  jobs: switchableJobs.filter((job) => !job.sending),
                 })
               }
               style={({ pressed }) => [styles.button, pressed ? styles.pressed : null]}
@@ -805,6 +833,7 @@ export function AutoResumeScreen({ theme, host, layout, navigation }: PluginScre
                   onOpen={openAgent}
                   onReschedule={(target, dueAt) => move.mutate({ job: target, dueAt })}
                   onToggle={(target, enabled) => toggle.mutate({ job: target, enabled })}
+                  onDismiss={(target) => remove.mutate(target)}
                 />
               ))}
             </View>

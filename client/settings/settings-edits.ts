@@ -1,14 +1,15 @@
 import type { SettingsState } from "@getpaseo/plugin/client";
 import type { DiscoveredProvider } from "../../shared/rpc";
 import {
-  isProviderOn,
+  providerChoice,
+  type ProviderChoice,
   type ProviderSettings,
   type ProviderSettingsSchema,
   type ResumeSettingsSchema,
   type TrustedGatewayCli,
 } from "../../shared/settings";
 import { saveFailure, type SaveTarget } from "./save-failure";
-import { promptToSave } from "./settings-values";
+import { PROVIDER_CHOICE_LABELS, promptToSave } from "./settings-values";
 
 export const OVERLOAD_RETRY_LABEL = "Retry after a provider overload";
 
@@ -45,7 +46,7 @@ type Edits<S, Ready> = { retryRead(): Promise<void> } & (
 export type ProviderEdits = Edits<
   Providers,
   {
-    provider(p: Row): SaveControl<[on: boolean]>;
+    provider(p: Row): SaveControl<[choice: ProviderChoice]>;
     background: SaveControl<[on: boolean]>;
     trustedGateways(
       p: Row & { cli: TrustedGatewayCli },
@@ -157,10 +158,21 @@ function controlsOf(
  * A settings save replaces the whole document, so every other value must travel with the change: a save of the disabled
  * list alone would reset the background switch to its default.
  */
-function switchProvider(values: ProviderSettings, provider: string, on: boolean): ProviderSettings {
-  if (isProviderOn(provider, values) === on) return values;
-  const others = values.disabledProviders.filter((id) => id !== provider);
-  return { ...values, disabledProviders: [...new Set(on ? others : [...others, provider])].sort() };
+function chooseProvider(
+  values: ProviderSettings,
+  provider: string,
+  choice: ProviderChoice,
+): ProviderSettings {
+  if (providerChoice(provider, values) === choice) return values;
+  const listed = (ids: readonly string[], included: boolean) => {
+    const others = ids.filter((id) => id !== provider);
+    return [...new Set(included ? [...others, provider] : others)].sort();
+  };
+  return {
+    ...values,
+    disabledProviders: listed(values.disabledProviders, choice === "off"),
+    manualProviders: listed(values.manualProviders, choice === "manual"),
+  };
 }
 
 function trustGateways(
@@ -193,11 +205,12 @@ function bindProviders(state: State, settings: Providers, effects: Effects): Bou
         const { note, run } = control(id);
         return {
           note,
-          save: async (on) => {
-            const saved = await run({ kind: "switch", label, on }, () =>
-              settings.save(switchProvider(values, id, on), revision),
+          save: async (choice) => {
+            const name = PROVIDER_CHOICE_LABELS[choice];
+            const saved = await run({ kind: "choice", label, choice: name }, () =>
+              settings.save(chooseProvider(values, id, choice), revision),
             );
-            if (saved) effects.success(`${label} turned ${on ? "on" : "off"}`);
+            if (saved) effects.success(`${label} set to ${name}`);
             return saved;
           },
         };

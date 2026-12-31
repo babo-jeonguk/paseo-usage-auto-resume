@@ -203,6 +203,7 @@ test("a pill reads sending, off, check, retry, then the time on its own local da
     [{ dueAt: tomorrow }, "Tmr 08:30"],
     [{ dueAt: weekly }, "Sun 08:30"],
     [{ dueAt: today, enabled: false }, "Resume off"],
+    [{ dueAt: today, enabled: false, waitingForYou: true, waiting: "usage" }, "Waiting for you"],
     [{ dueAt: today, sending: true, enabled: false }, "Resuming…"],
     [{ dueAt: tomorrow, waiting: "auth" }, "Check 08:30"],
     [{ dueAt: today, kind: "overload" }, "Retry 18:53"],

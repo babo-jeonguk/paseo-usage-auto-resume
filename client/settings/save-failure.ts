@@ -1,5 +1,6 @@
 export type SaveTarget =
   | { kind: "switch"; label: string; on: boolean }
+  | { kind: "choice"; label: string; choice: string }
   | { kind: "named"; name: string }
   | { kind: "unknown" };
 
@@ -15,11 +16,18 @@ export function saveFailure(error: string | null, target: SaveTarget): SaveFailu
   if (error && CONFLICT.test(error)) {
     return { message: "Settings changed elsewhere. Reload and try again.", reload: true };
   }
-  const message =
-    target.kind === "switch"
-      ? `Couldn’t turn ${target.on ? "on" : "off"} ${target.label}. Try again.`
-      : target.kind === "named"
-        ? `Couldn’t save the ${target.name}. Try again.`
-        : "Couldn’t save the setting. Try again.";
-  return { message, reload: false };
+  return { message: unsaved(target), reload: false };
+}
+
+function unsaved(target: SaveTarget): string {
+  switch (target.kind) {
+    case "switch":
+      return `Couldn’t turn ${target.on ? "on" : "off"} ${target.label}. Try again.`;
+    case "choice":
+      return `Couldn’t set ${target.label} to ${target.choice}. Try again.`;
+    case "named":
+      return `Couldn’t save the ${target.name}. Try again.`;
+    case "unknown":
+      return "Couldn’t save the setting. Try again.";
+  }
 }
