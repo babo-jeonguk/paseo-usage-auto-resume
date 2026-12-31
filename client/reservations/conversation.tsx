@@ -11,10 +11,9 @@ import {
   resumeNowRpc,
   setEnabledRpc,
 } from "../../shared/rpc";
-import { resumeNowOnly } from "../../shared/schedule";
+import { conversationActions } from "./reservation-actions";
 import { clockLabel, dayLabel, relativeLabel, relativeSpoken } from "./local-time";
-import { isChangeable, notePreview, reservationStateLine } from "./reservation-labels";
-import { delayChoices, RESUME_NOW_ONLY } from "./reservation-time";
+import { notePreview, reservationStateLine } from "./reservation-labels";
 import { editorLocks, openEditor } from "./edit-session";
 import { NoteEditor } from "./note-editor";
 import { SpokenText } from "./spoken-text";
@@ -65,9 +64,7 @@ function AgentControls({
   const [now, setNow] = useState(Date.now);
   const [session, dispatch] = useEditSession(query.data);
   const job = granted(query.data)?.find((entry) => entry.agentId === agentId);
-  const changeable = job ? isChangeable(job) : false;
-  const late = job ? resumeNowOnly(job, now) : false;
-  const schedulable = changeable && !late;
+  const actions = job ? conversationActions(job, now) : null;
   const editing = session?.kind ?? null;
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 10_000);
@@ -161,7 +158,7 @@ function AgentControls({
           </>
         ) : (
           <>
-            {changeable ? null : <Text style={muted}>{READ_ONLY}</Text>}
+            {actions?.readOnly ? <Text style={muted}>{READ_ONLY}</Text> : null}
             {editing === "time" && !busy && session?.time ? (
               <TimeEditor
                 key={job.dueAt}
@@ -183,7 +180,7 @@ function AgentControls({
                   style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}
                 >
                   <Text style={clockText(theme)}>{clockLabel(job.dueAt)}</Text>
-                  {schedulable ? (
+                  {actions?.schedule ? (
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel="Change time"
@@ -209,15 +206,15 @@ function AgentControls({
                 >
                   {reservationStateLine("controls", job, relativeLabel(job.dueAt, now))}
                 </SpokenText>
-                {late ? <Text style={muted}>{RESUME_NOW_ONLY}</Text> : null}
+                {actions?.notice ? <Text style={muted}>{actions.notice}</Text> : null}
                 {job.waiting && !job.waitingForYou ? (
                   <SpokenText style={muted} spoken={`Next check ${relativeSpoken(job.dueAt, now)}`}>
                     Next check {relativeLabel(job.dueAt, now)}
                   </SpokenText>
                 ) : null}
-                {schedulable ? (
+                {actions?.schedule ? (
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
-                    {delayChoices(job, now).map((choice) => {
+                    {actions.schedule.delays().map((choice) => {
                       const unavailable = changeLocked || !!choice.problem;
                       return (
                         <Pressable
@@ -243,7 +240,7 @@ function AgentControls({
                 ) : null}
               </View>
             )}
-            {schedulable ? (
+            {actions?.schedule ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
                 <Text style={{ ...text, flex: 1 }}>Resume this reservation</Text>
                 <Toggle
@@ -255,7 +252,7 @@ function AgentControls({
                 />
               </View>
             ) : null}
-            {changeable ? (
+            {actions?.instructions === "edit" ? (
               session?.kind === "note" ? (
                 <NoteEditor
                   job={job}
@@ -308,25 +305,23 @@ function AgentControls({
                 </Text>
               </View>
             ) : null}
-            {changeable ? (
-              <>
-                {/* `job.dueAt` alone must not be the key: a question opened for one reservation would stay open for
-                  another that replaced it at the same time, and Send would continue that one. TimeEditor, a sibling,
-                  already has `job.dueAt` as its key. */}
-                <ResumeNow
-                  key={resumeConfirmKey(job)}
-                  theme={theme}
-                  disabled={changeLocked}
-                  pending={resume.isPending}
-                  onSend={() => resume.mutate(job)}
-                />
-                {job.waitingForYou
-                  ? button("Dismiss", () => remove.mutate(job), "X", changeLocked)
-                  : null}
-                {action.isPending ? (
-                  <ActivityIndicator size="small" color={colors.foregroundMuted} />
-                ) : null}
-              </>
+            {/* `job.dueAt` alone must not be the key: a question opened for one reservation would stay open for
+              another that replaced it at the same time, and Send would continue that one. TimeEditor, a sibling,
+              already has `job.dueAt` as its key. */}
+            {actions?.resumeNow ? (
+              <ResumeNow
+                key={resumeConfirmKey(job)}
+                theme={theme}
+                disabled={changeLocked}
+                pending={resume.isPending}
+                onSend={() => resume.mutate(job)}
+              />
+            ) : null}
+            {actions?.dismiss
+              ? button("Dismiss", () => remove.mutate(job), "X", changeLocked)
+              : null}
+            {actions && !actions.readOnly && action.isPending ? (
+              <ActivityIndicator size="small" color={colors.foregroundMuted} />
             ) : null}
           </>
         )}

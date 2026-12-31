@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ScheduledJob } from "../../shared/rpc";
 import {
-  bulkAction,
   byDueAt,
   groupByDay,
   notePreview,
@@ -222,19 +221,6 @@ test("provider chips use Paseo's current name, then the built-in name, then the 
   assert.equal(providerLabel({ provider: "claude", providerLabel: "   " }), "Claude");
   assert.equal(providerLabel({ provider: "claude-sub", providerLabel: "" }), "claude-sub");
   assert.equal(providerLabel({ provider: "constructor" }), "constructor");
-});
-
-test("one bulk button turns everything off while anything is on", () => {
-  assert.deepEqual(bulkAction([job({}), job({ enabled: false })]), {
-    enabled: false,
-    label: "Turn all off",
-    shortLabel: "All off",
-  });
-  assert.deepEqual(bulkAction([job({ enabled: false }), job({ sending: true })]), {
-    enabled: true,
-    label: "Turn all on",
-    shortLabel: "All on",
-  });
 });
 
 test("a note preview is one line, cut with an ellipsis", () => {
