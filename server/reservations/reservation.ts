@@ -158,9 +158,7 @@ export interface Stop {
   cli?: ResumeJob["cli"];
   evidence: StopEvidence;
   background?: boolean;
-  /** The provider's choice is Manual, which decides how a new reservation starts. */
-  manual?: boolean;
-  choice?: Exclude<ProviderChoice, "off">;
+  choice: Exclude<ProviderChoice, "off">;
 }
 
 export type PlannedStop = Omit<Stop, "plan"> & { plan: Plan | (() => Plan | null) };
@@ -219,17 +217,9 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     attempts,
     retries,
     state: "pending",
-    ...(kept
-      ? {
-          enabled: kept.enabled,
-          waitingForYou: kept.waitingForYou,
-          underManual: kept.underManual,
-        }
-      : {
-          enabled: !stop.manual,
-          waitingForYou: stop.manual || undefined,
-          underManual: stop.manual || undefined,
-        }),
+    enabled: kept?.enabled ?? true,
+    waitingForYou: kept?.waitingForYou,
+    underManual: kept?.underManual,
     waiting: plan.kind === "check" ? plan.waiting : undefined,
     ...(stop.cli ? { cli: stop.cli } : {}),
     ...evidence,
@@ -238,7 +228,8 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     userChosenTime: keepTime || undefined,
   };
   if (kept && !kept.kind && unchanged(kept, job)) return null;
-  return end ? { write: job, end } : { write: job };
+  const write = kept ? job : (underChoice(job, stop.choice) ?? job);
+  return end ? { write, end } : { write };
 }
 
 /**
@@ -350,11 +341,11 @@ export const canSwitch = (current: ResumeJob, enabled: boolean, now: Date): bool
 export function underChoice(
   current: ResumeJob,
   choice: ProviderChoice,
-  planning = false,
+  proposedId?: string,
 ): ResumeJob | undefined {
   if (current.state !== "pending" || choice === "off") return undefined;
   if (choice === "automatic") {
-    if (planning && current.waitingForYou)
+    if (current.id === proposedId && current.waitingForYou)
       return { ...switched(current, true), underManual: undefined };
     return current.underManual ? { ...current, underManual: undefined } : undefined;
   }
@@ -610,7 +601,7 @@ export function replanOverload(
       },
     };
   const overloadStep = (done + 1) as OverloadStep;
-  const write: ResumeJob = {
+  const job: ResumeJob = {
     id: stop.id,
     agentId: stop.agentId,
     provider: stop.provider,
@@ -626,8 +617,8 @@ export function replanOverload(
     ...(stop.cli ? { cli: stop.cli } : {}),
     state: "pending",
     enabled: true,
-    underManual: stop.manual || undefined,
     background: stop.background || undefined,
   };
+  const write = underChoice(job, stop.choice) ?? job;
   return end ? { write, end } : { write };
 }

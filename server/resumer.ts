@@ -37,7 +37,7 @@ import {
   type UsageSource,
 } from "../shared/settings";
 import { cliFor, hasAccountSettings } from "./accounts/provider-config";
-import { createGatewayTrust } from "./accounts/gateway-trust";
+import { createGatewayTrust, type ProviderTrust } from "./accounts/gateway-trust";
 import type { CodexConfigReader } from "./accounts/codex-route";
 import { readOpenedRoute } from "./accounts/opened-route";
 import {
@@ -112,16 +112,18 @@ export function createResumer(options: {
   const rows = createStoredReservations({ store: options.store, history, random, now });
   let attached: Paseo | null = null;
   let settingsVersion = 0;
-  const settingsGuard = (): AtWrite => {
+  function readChoice(): Promise<{ settings: ProviderSettings | null; current: AtWrite }>;
+  function readChoice(provider: string): Promise<(ProviderTrust & { current: AtWrite }) | null>;
+  async function readChoice(provider?: string) {
     const version = settingsVersion;
-    return () => version === settingsVersion;
-  };
+    const current = () => version === settingsVersion;
+    if (provider === undefined) return { settings: await trust.read(), current };
+    const read = await trust.read(provider);
+    return read && { ...read, current };
+  }
   const settingsRetirement = createSettingsRetirement({
     rows,
-    readSettings: async () => {
-      const current = settingsGuard();
-      return { settings: await readSettings(), current };
-    },
+    readSettings: readChoice,
     overloadRetry,
     currentPaseo: () => attached,
   });
@@ -150,7 +152,7 @@ export function createResumer(options: {
     rows,
     sessions,
     trust,
-    settingsGuard,
+    readChoice,
     readResumeSettings,
     readSubscription,
   });
@@ -320,7 +322,8 @@ export function createResumer(options: {
       });
       return;
     }
-    if (!isProviderOn(agent.provider, settings)) return;
+    const choice = providerChoice(agent.provider, settings);
+    if (choice === "off") return;
     const background = await paseo.isBackground(agent);
     if (background && !settings.resumeBackground) return;
     if (overload && !(await overloadRetry())) return;
@@ -351,7 +354,7 @@ export function createResumer(options: {
       cli: source,
       evidence,
       background,
-      manual: providerChoice(seen.provider, settings) === "manual",
+      choice,
     };
     const written = await rows.plan(
       stop,

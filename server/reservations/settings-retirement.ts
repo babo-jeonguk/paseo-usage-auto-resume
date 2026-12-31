@@ -1,13 +1,12 @@
-import { isProviderOn, providerChoice, type ProviderSettings } from "../../shared/settings";
+import { isProviderOn, type ProviderSettings } from "../../shared/settings";
 import { isConnectionClosed } from "../paseo/connection";
 import type { AgentRead, Paseo } from "../paseo/paseo";
 import type { AtWrite } from "../session/session-freshness";
 import type { StoredReservations, WrittenPlan } from "./stored-reservations";
-import { underChoice } from "./reservation";
 import { isSubagent } from "../paseo/subagent";
 
 export function createSettingsRetirement(deps: {
-  rows: Pick<StoredReservations, "list" | "retire" | "follow">;
+  rows: Pick<StoredReservations, "list" | "retire" | "applyListedChoices" | "applyPlannedSettings">;
   /** `current` tells whether the settings are still the ones read. */
   readSettings: () => Promise<{ settings: ProviderSettings | null; current: AtWrite }>;
   overloadRetry: () => Promise<boolean | null>;
@@ -32,18 +31,7 @@ export function createSettingsRetirement(deps: {
     const { settings, current } = await readSettings();
     if (!settings) return;
     const jobs = await rows.list();
-    for (const job of jobs) {
-      if (job.state !== "pending") continue;
-      if (!isProviderOn(job.provider, settings))
-        await rows.retire(job.agentId, {
-          kind: "providerOff",
-          provider: job.provider,
-          settings,
-          current,
-        });
-      else if (underChoice(job, providerChoice(job.provider, settings)))
-        await rows.follow(job.agentId, job.id, settings, current);
-    }
+    await rows.applyListedChoices(jobs, { settings, current });
     if (settings.resumeBackground || !currentPaseo()) return;
     for (const job of jobs) {
       if (
@@ -91,33 +79,14 @@ export function createSettingsRetirement(deps: {
    * removes the reservations stored at that moment, so a reservation written just afterwards would stay. The pass
    * repeats because a change during it makes the settings it read stale.
    */
-  async function afterPlan({ row: written, proposedId }: WrittenPlan): Promise<void> {
-    const created = written.id === proposedId;
+  async function afterPlan(plan: WrittenPlan): Promise<void> {
     for (;;) {
       const { settings, current } = await readSettings();
-      if (
-        settings &&
-        !isProviderOn(written.provider, settings) &&
-        (await rows.retire(written.agentId, {
-          kind: "providerOff",
-          provider: written.provider,
-          settings,
-          id: written.id,
-          current,
-        }))
-      )
-        return;
-      if (
-        settings &&
-        !settings.resumeBackground &&
-        (await rows.retire(written.agentId, { kind: "backgroundOff", id: written.id, current }))
-      )
-        return;
-      if (settings) await rows.follow(written.agentId, written.id, settings, current, created);
+      if (settings && (await rows.applyPlannedSettings(plan, { settings, current }))) return;
       if (current()) break;
     }
     if ((await overloadRetry()) === false)
-      await rows.retire(written.agentId, { kind: "overloadOff", id: written.id });
+      await rows.retire(plan.row.agentId, { kind: "overloadOff", id: plan.row.id });
   }
 
   return { reconcileProviders, reconcileOverload, afterPlan };

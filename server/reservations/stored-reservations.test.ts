@@ -8,7 +8,7 @@ import { createPaseoBinder } from "../paseo/paseo-adapter";
 import { rawPaseo, scriptedPaseo } from "../paseo/test-paseo";
 import { canceled } from "./decisions";
 import { createHistoryStore, type HistoryRecord } from "./history";
-import { evidenceAtStop, type Plan, type Retire, type Stop } from "./reservation";
+import { evidenceAtStop, type Plan, type Stop } from "./reservation";
 import type { ResumeJob, StoredRow } from "./reservation-row";
 import { createJobStore } from "./store";
 import { createStoredReservations } from "./stored-reservations";
@@ -132,7 +132,8 @@ const background = (resumeBackground: boolean): ProviderSettings => ({
 });
 
 type Rows = Awaited<ReturnType<typeof fixture>>["rows"];
-type Act = Parameters<Rows["retire"]>[1] | ((rows: Rows) => Promise<boolean | void>);
+type Retire = Parameters<Rows["retire"]>[1];
+type Act = Retire | ((rows: Rows) => Promise<boolean | void>);
 /**
  * What an act that can end a reservation did to the row: "kept" left it as it was, "cleared" removed it without a word.
  * An ending gives its history entry, its log line and the row it left.
@@ -175,7 +176,7 @@ async function check(t: TestContext, cases: Case[]) {
 }
 
 test("nothing ends in an empty slot or after a settled stop", async (t) => {
-  const requests: Parameters<Rows["retire"]>[1][] = [
+  const requests: Retire[] = [
     { kind: "turnPending", seen: job() },
     { kind: "turnSent", seen: job({ state: "sent" }) },
     { kind: "newer", seen: job(), marker: T2 },

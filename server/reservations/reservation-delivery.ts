@@ -1,7 +1,5 @@
 import type { ResumeNowResult, Waiting } from "../../shared/rpc";
 import {
-  isProviderOn,
-  providerChoice,
   type ProviderSettings,
   type ResumeSettings,
   type UsageSource,
@@ -21,7 +19,6 @@ import {
   CLI_CHANGED,
   NEW_MESSAGE,
   OVERLOAD_OFF,
-  providerOff,
   subagentCanceled,
   type Cancellation,
 } from "./decisions";
@@ -40,7 +37,6 @@ import {
 } from "../accounts/quota";
 import type { AssessedRoute, AtWrite, SessionFreshness } from "../session/session-freshness";
 import type { StoredReservations } from "./stored-reservations";
-import { underChoice } from "./reservation";
 import type { ResumeJob } from "./reservation-row";
 import { isSubagent } from "../paseo/subagent";
 
@@ -145,11 +141,11 @@ export function createReservationDelivery(deps: {
   rows: StoredReservations;
   sessions: SessionFreshness;
   trust: GatewayTrust;
-  settingsGuard: () => AtWrite;
+  readChoice: (provider: string) => Promise<(ProviderTrust & { current: AtWrite }) | null>;
   readResumeSettings: () => Promise<ResumeSettings | null>;
   readSubscription: SubscriptionReader;
 }): ReservationDelivery {
-  const { rows, sessions, trust, settingsGuard, readResumeSettings, readSubscription } = deps;
+  const { rows, sessions, trust, readChoice, readResumeSettings, readSubscription } = deps;
   /**
    * Must not throw: after a claim, an error would leave the reservation `sending`, which is never sent again and is
    * dropped at the next start. Settings that cannot be read authorize nothing instead.
@@ -222,18 +218,9 @@ export function createReservationDelivery(deps: {
     const providerGate = async (
       title: string | null,
     ): Promise<(ProviderTrust & { current: AtWrite }) | AutoResult> => {
-      const current = settingsGuard();
-      const read = await trust.read(job.provider);
+      const read = await readChoice(job.provider);
       if (!read) return { result: "unavailable" };
-      if (!isProviderOn(job.provider, read.settings))
-        return cancel({ ...providerOff(job.provider), title }, current);
-      // The clean-up after a change to Manual may not have reached this reservation yet.
-      const choice = providerChoice(job.provider, read.settings);
-      if (!manual && job.enabled && underChoice(job, choice)?.waitingForYou) {
-        await rows.follow(job.agentId, job.id, read.settings, current);
-        return { result: "held" };
-      }
-      return { ...read, current };
+      return rows.stopForChoice(job, read, trigger, title) ?? read;
     };
     const liveCheck = async (
       agent: PaseoAgent | null,
