@@ -32,7 +32,7 @@ const agent = (fields: Partial<PaseoAgent> = {}) =>
     activeTurn: null,
     ...fields,
   }) as PaseoAgent;
-const reason = (action: { cancel?: { reason: string } }) => action.cancel?.reason ?? null;
+const reason = (action: ReturnType<typeof turnAction>) => action.cancel ?? null;
 const gate = (row: ResumeJob, snapshot: PaseoAgent | null, mode: "auto" | "manual" = "auto") => {
   const result = agentGate(row, snapshot, mode, "codex");
   return result && typeof result === "object" ? result.reason : result;

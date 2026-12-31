@@ -8,11 +8,15 @@ import {
 } from "../../shared/schedule";
 import {
   ACCOUNT_CHANGED,
+  API_ROUTE,
+  backgroundOff,
   canceled,
   CLI_CHANGED,
   isLater,
   laterTime,
   NEW_MESSAGE,
+  OVERLOAD_OFF,
+  providerOff,
   type Cancellation,
   type Outcome,
 } from "./decisions";
@@ -25,6 +29,7 @@ import {
   withRoute,
   type LaunchContext,
 } from "../session/session-launch";
+import type { AtWrite } from "../session/session-freshness";
 import type { ResumeJob, StoredRow } from "./reservation-row";
 import { isProviderOn, type ProviderChoice, type ProviderSettings } from "../../shared/settings";
 
@@ -153,8 +158,7 @@ export interface Stop {
   cli?: ResumeJob["cli"];
   evidence: StopEvidence;
   background?: boolean;
-  /** The provider's choice is Manual, which decides how a new reservation starts. */
-  manual?: boolean;
+  choice: Exclude<ProviderChoice, "off">;
 }
 
 export type PlannedStop = Omit<Stop, "plan"> & { plan: Plan | (() => Plan | null) };
@@ -213,17 +217,9 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     attempts,
     retries,
     state: "pending",
-    ...(kept
-      ? {
-          enabled: kept.enabled,
-          waitingForYou: kept.waitingForYou,
-          underManual: kept.underManual,
-        }
-      : {
-          enabled: !stop.manual,
-          waitingForYou: stop.manual || undefined,
-          underManual: stop.manual || undefined,
-        }),
+    enabled: kept?.enabled ?? true,
+    waitingForYou: kept?.waitingForYou,
+    underManual: kept?.underManual,
     waiting: plan.kind === "check" ? plan.waiting : undefined,
     ...(stop.cli ? { cli: stop.cli } : {}),
     ...evidence,
@@ -232,7 +228,8 @@ export function replan(current: ResumeJob | null, stop: Stop): Replan {
     userChosenTime: keepTime || undefined,
   };
   if (kept && !kept.kind && unchanged(kept, job)) return null;
-  return end ? { write: job, end } : { write: job };
+  const write = kept ? job : (underChoice(job, stop.choice) ?? job);
+  return end ? { write, end } : { write };
 }
 
 /**
@@ -344,11 +341,11 @@ export const canSwitch = (current: ResumeJob, enabled: boolean, now: Date): bool
 export function underChoice(
   current: ResumeJob,
   choice: ProviderChoice,
-  planning = false,
+  proposedId?: string,
 ): ResumeJob | undefined {
   if (current.state !== "pending" || choice === "off") return undefined;
   if (choice === "automatic") {
-    if (planning && current.waitingForYou)
+    if (current.id === proposedId && current.waitingForYou)
       return { ...switched(current, true), underManual: undefined };
     return current.underManual ? { ...current, underManual: undefined } : undefined;
   }
@@ -398,16 +395,20 @@ export type Retire =
   | { kind: "turnPending"; seen: ResumeJob | null }
   | { kind: "turnSent"; seen: ResumeJob | null }
   | { kind: "newer"; seen: ResumeJob | null; marker: string }
-  | { kind: "api"; provider: string; seen?: TurnSeen }
-  | { kind: "checked"; checked: ResumeJob }
-  | { kind: "checkedSkip"; checked: ResumeJob }
+  | { kind: "api"; provider: string; seen?: TurnSeen; title: string | null; current: AtWrite }
+  | { kind: "checked"; checked: ResumeJob; cancellation: Cancellation; current?: AtWrite }
+  | { kind: "checkedSkip"; checked: ResumeJob; startedAt: string }
   | { kind: "archived" }
   | { kind: "interrupted"; id: string; claimId: string | undefined }
-  | { kind: "providerOff"; settings: ProviderSettings; id?: string }
-  | { kind: "backgroundOff"; settings?: ProviderSettings; id: string }
+  | {
+      kind: "providerOff";
+      provider: string;
+      settings: ProviderSettings;
+      id?: string;
+      current: AtWrite;
+    }
+  | { kind: "backgroundOff"; settings?: ProviderSettings; id: string; current: AtWrite }
   | { kind: "overloadOff"; id?: string };
-
-export type Retirement = "removed" | "cleared" | "kept";
 
 const sawRow = (
   current: ResumeJob,
@@ -424,67 +425,63 @@ const apiPinned = (current: ResumeJob, provider: string, seen: TurnSeen | undefi
   (!seen ||
     (!!seen.row && current.id === seen.row.id && !isLater(current.baseline, seen.row.baseline)));
 
-export function retirement(current: ResumeJob | null, request: Retire): Retirement {
-  if (!current) return "kept";
-  const removes = (() => {
-    switch (request.kind) {
-      case "turnPending":
-        return sawRow(current, request.seen, "pending");
-      case "turnSent":
-        return false;
-      case "newer":
-        return (
-          !!request.seen &&
-          current.id === request.seen.id &&
-          current.state === "pending" &&
-          isLater(request.marker, current.baseline)
-        );
-      case "api":
-        return current.state === "pending" && apiPinned(current, request.provider, request.seen);
-      case "checked":
-        return isSameJob(current, request.checked);
-      case "checkedSkip":
-        return isSameJob(current, request.checked) && !current.enabled && !current.waitingForYou;
-      case "archived":
-        return current.state === "pending";
-      case "interrupted":
-        return (
-          current.state === "sending" &&
-          current.id === request.id &&
-          current.claimId === request.claimId
-        );
-      case "providerOff":
-        return (
-          current.state === "pending" &&
-          !isProviderOn(current.provider, request.settings) &&
-          (request.id === undefined || current.id === request.id)
-        );
-      case "backgroundOff":
-        return (
-          current.state === "pending" &&
-          current.id === request.id &&
-          current.background === true &&
-          (!request.settings || !request.settings.resumeBackground)
-        );
-      case "overloadOff":
-        return (
-          current.state === "pending" &&
-          current.kind === "overload" &&
-          (request.id === undefined || current.id === request.id)
-        );
-    }
-  })();
-  if (removes) return "removed";
-  if (current.state !== "sent") return "kept";
+export function retirement(current: ResumeJob, request: Retire): Outcome | "clearSent" | null {
   switch (request.kind) {
+    case "turnPending":
+      return sawRow(current, request.seen, "pending")
+        ? canceled("turn_finished", "a turn finished before the scheduled continue")
+        : null;
     case "turnSent":
-      return sawRow(current, request.seen, "sent") ? "cleared" : "kept";
+      return sawRow(current, request.seen, "sent") ? "clearSent" : null;
+    case "newer":
+      return request.seen &&
+        current.id === request.seen.id &&
+        current.state === "pending" &&
+        isLater(request.marker, current.baseline)
+        ? NEW_MESSAGE
+        : null;
     case "api":
-      return apiPinned(current, request.provider, request.seen) ? "cleared" : "kept";
+      if (!apiPinned(current, request.provider, request.seen)) return null;
+      if (current.state === "sent") return "clearSent";
+      return current.state === "pending" ? { ...API_ROUTE, title: request.title } : null;
+    case "checked":
+      return isSameJob(current, request.checked) ? request.cancellation : null;
+    case "checkedSkip":
+      return isSameJob(current, request.checked) && !current.enabled && !current.waitingForYou
+        ? {
+            outcome: "skipped",
+            detail: "turned off in Auto Resume",
+            through: laterTime(current.baseline, request.startedAt),
+          }
+        : null;
     case "archived":
-      return "cleared";
-    default:
-      return "kept";
+      if (current.state === "sent") return "clearSent";
+      return current.state === "pending" ? canceled("archived", "agent was archived") : null;
+    case "interrupted":
+      return current.state === "sending" &&
+        current.id === request.id &&
+        current.claimId === request.claimId
+        ? { outcome: "interrupted" }
+        : null;
+    case "providerOff":
+      return current.state === "pending" &&
+        !isProviderOn(current.provider, request.settings) &&
+        (request.id === undefined || current.id === request.id)
+        ? providerOff(request.provider)
+        : null;
+    case "backgroundOff":
+      return current.state === "pending" &&
+        current.id === request.id &&
+        current.background === true &&
+        (!request.settings || !request.settings.resumeBackground)
+        ? backgroundOff()
+        : null;
+    case "overloadOff":
+      return current.state === "pending" &&
+        current.kind === "overload" &&
+        (request.id === undefined || current.id === request.id)
+        ? OVERLOAD_OFF
+        : null;
   }
 }
 
@@ -604,7 +601,7 @@ export function replanOverload(
       },
     };
   const overloadStep = (done + 1) as OverloadStep;
-  const write: ResumeJob = {
+  const job: ResumeJob = {
     id: stop.id,
     agentId: stop.agentId,
     provider: stop.provider,
@@ -620,8 +617,8 @@ export function replanOverload(
     ...(stop.cli ? { cli: stop.cli } : {}),
     state: "pending",
     enabled: true,
-    underManual: stop.manual || undefined,
     background: stop.background || undefined,
   };
+  const write = underChoice(job, stop.choice) ?? job;
   return end ? { write, end } : { write };
 }

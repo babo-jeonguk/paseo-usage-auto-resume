@@ -79,7 +79,7 @@ export const NEW_MESSAGE = canceled("new_message", "a newer message reached the 
 export const ACCOUNT_CHANGED = canceled("account_changed", "account or model changed");
 export const CLI_CHANGED = canceled("provider_changed", "the provider now runs another CLI");
 export const API_ROUTE = canceled("api_route", "authentication uses API billing");
-const TURN_FINISHED = canceled("turn_finished", "a turn finished before the scheduled continue");
+export const OVERLOAD_OFF = canceled("overload_off", "overload retry turned off");
 
 export const providerOff = (provider: string) =>
   canceled("provider_off", `automatic resume is turned off for ${provider}`);
@@ -109,7 +109,7 @@ export type TurnEvent =
   "started" | "finished" | "failed" | "stopped" | "limit" | "overload" | "unconfirmed-completion";
 
 export interface TurnAction {
-  cancel?: Cancellation;
+  cancel?: "new_message" | "turn_finished";
   clearSent?: boolean;
   schedules?: boolean;
 }
@@ -126,8 +126,8 @@ export function turnAction(
 ): TurnAction {
   const schedules = event === "limit" || event === "overload";
   if (row?.state === "pending") {
-    if (agent && hasNewMessage(agent, row)) return { cancel: NEW_MESSAGE, schedules };
-    if (event === "finished") return { cancel: TURN_FINISHED };
+    if (agent && hasNewMessage(agent, row)) return { cancel: "new_message", schedules };
+    if (event === "finished") return { cancel: "turn_finished" };
     return { schedules: event === "overload" && row.provider === provider ? false : schedules };
   }
   // A finished turn must not clear a `sending` row: that row is the claim that keeps a second continue from being sent.

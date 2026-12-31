@@ -1,7 +1,5 @@
 import type { ResumeNowResult, Waiting } from "../../shared/rpc";
 import {
-  isProviderOn,
-  providerChoice,
   type ProviderSettings,
   type ResumeSettings,
   type UsageSource,
@@ -19,9 +17,8 @@ import {
   backgroundOff,
   canceled,
   CLI_CHANGED,
-  laterTime,
   NEW_MESSAGE,
-  providerOff,
+  OVERLOAD_OFF,
   subagentCanceled,
   type Cancellation,
 } from "./decisions";
@@ -40,7 +37,6 @@ import {
 } from "../accounts/quota";
 import type { AssessedRoute, AtWrite, SessionFreshness } from "../session/session-freshness";
 import type { StoredReservations } from "./stored-reservations";
-import { underChoice } from "./reservation";
 import type { ResumeJob } from "./reservation-row";
 import { isSubagent } from "../paseo/subagent";
 
@@ -145,11 +141,11 @@ export function createReservationDelivery(deps: {
   rows: StoredReservations;
   sessions: SessionFreshness;
   trust: GatewayTrust;
-  settingsGuard: () => AtWrite;
+  readChoice: (provider: string) => Promise<(ProviderTrust & { current: AtWrite }) | null>;
   readResumeSettings: () => Promise<ResumeSettings | null>;
   readSubscription: SubscriptionReader;
 }): ReservationDelivery {
-  const { rows, sessions, trust, settingsGuard, readResumeSettings, readSubscription } = deps;
+  const { rows, sessions, trust, readChoice, readResumeSettings, readSubscription } = deps;
   /**
    * Must not throw: after a claim, an error would leave the reservation `sending`, which is never sent again and is
    * dropped at the next start. Settings that cannot be read authorize nothing instead.
@@ -204,37 +200,27 @@ export function createReservationDelivery(deps: {
     const trigger = manual ? "manual" : undefined;
     const stale = (): AutoResult => ({ result: "changed" });
     const cancel = async (outcome: Cancellation, guard?: AtWrite): Promise<AutoResult> => {
-      const removed = await rows.retire(
-        job.agentId,
-        { kind: "checked", checked: job },
-        { ...outcome, trigger },
-        guard,
-      );
+      const removed = await rows.retire(job.agentId, {
+        kind: "checked",
+        checked: job,
+        cancellation: { ...outcome, trigger },
+        ...(guard && { current: guard }),
+      });
       return removed ? { result: "canceled", reason: outcome.reason } : stale();
     };
     const labsGate = async (title: string | null): Promise<AutoResult | null> => {
       if (job.kind !== "overload") return null;
       const on = await overloadRetry();
       if (on === null) return { result: "unavailable" };
-      if (on === false)
-        return cancel({ ...canceled("overload_off", "overload retry turned off"), title });
+      if (on === false) return cancel({ ...OVERLOAD_OFF, title });
       return null;
     };
     const providerGate = async (
       title: string | null,
     ): Promise<(ProviderTrust & { current: AtWrite }) | AutoResult> => {
-      const current = settingsGuard();
-      const read = await trust.read(job.provider);
+      const read = await readChoice(job.provider);
       if (!read) return { result: "unavailable" };
-      if (!isProviderOn(job.provider, read.settings))
-        return cancel({ ...providerOff(job.provider), title }, current);
-      // The clean-up after a change to Manual may not have reached this reservation yet.
-      const choice = providerChoice(job.provider, read.settings);
-      if (!manual && job.enabled && underChoice(job, choice)?.waitingForYou) {
-        await rows.follow(job.agentId, job.id, read.settings, current);
-        return { result: "held" };
-      }
-      return { ...read, current };
+      return rows.stopForChoice(job, read, trigger, title) ?? read;
     };
     const liveCheck = async (
       agent: PaseoAgent | null,
@@ -254,15 +240,11 @@ export function createReservationDelivery(deps: {
       // The cancellations above apply to a waiting resume too; the usage check and the send are left to the user.
       if (gate === "hold") return { result: "held" };
       if (gate === "skip") {
-        const removed = await rows.retire(
-          job.agentId,
-          { kind: "checkedSkip", checked: job },
-          {
-            outcome: "skipped",
-            detail: "turned off in Auto Resume",
-            through: laterTime(job.baseline, at.toISOString()),
-          },
-        );
+        const removed = await rows.retire(job.agentId, {
+          kind: "checkedSkip",
+          checked: job,
+          startedAt: at.toISOString(),
+        });
         return removed ? { result: "skipped" } : stale();
       }
       return agent!;

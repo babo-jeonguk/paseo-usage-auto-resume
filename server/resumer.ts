@@ -10,15 +10,8 @@ import {
 } from "./paseo/paseo-types";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
-import { API_ROUTE, canceled, NEW_MESSAGE, turnAction } from "./reservations/decisions";
-import {
-  evidenceAtStop,
-  pinned,
-  planFor,
-  type Pin,
-  type Plan,
-  type Retire,
-} from "./reservations/reservation";
+import { turnAction } from "./reservations/decisions";
+import { evidenceAtStop, pinned, planFor, type Pin, type Plan } from "./reservations/reservation";
 import { createReservationDelivery } from "./reservations/reservation-delivery";
 import { createSettingsRetirement } from "./reservations/settings-retirement";
 import { createStoredReservations } from "./reservations/stored-reservations";
@@ -44,7 +37,7 @@ import {
   type UsageSource,
 } from "../shared/settings";
 import { cliFor, hasAccountSettings } from "./accounts/provider-config";
-import { createGatewayTrust } from "./accounts/gateway-trust";
+import { createGatewayTrust, type ProviderTrust } from "./accounts/gateway-trust";
 import type { CodexConfigReader } from "./accounts/codex-route";
 import { readOpenedRoute } from "./accounts/opened-route";
 import {
@@ -119,16 +112,18 @@ export function createResumer(options: {
   const rows = createStoredReservations({ store: options.store, history, random, now });
   let attached: Paseo | null = null;
   let settingsVersion = 0;
-  const settingsGuard = (): AtWrite => {
+  function readChoice(): Promise<{ settings: ProviderSettings | null; current: AtWrite }>;
+  function readChoice(provider: string): Promise<(ProviderTrust & { current: AtWrite }) | null>;
+  async function readChoice(provider?: string) {
     const version = settingsVersion;
-    return () => version === settingsVersion;
-  };
+    const current = () => version === settingsVersion;
+    if (provider === undefined) return { settings: await trust.read(), current };
+    const read = await trust.read(provider);
+    return read && { ...read, current };
+  }
   const settingsRetirement = createSettingsRetirement({
     rows,
-    readSettings: async () => {
-      const current = settingsGuard();
-      return { settings: await readSettings(), current };
-    },
+    readSettings: readChoice,
     overloadRetry,
     currentPaseo: () => attached,
   });
@@ -157,7 +152,7 @@ export function createResumer(options: {
     rows,
     sessions,
     trust,
-    settingsGuard,
+    readChoice,
     readResumeSettings,
     readSubscription,
   });
@@ -318,18 +313,17 @@ export function createResumer(options: {
       // must be judged by the same route.
       const admitted = await admitStop();
       if (!admitted) return;
-      const request: Exclude<Retire, { kind: "turnSent" }> = admitted.seen
-        ? { kind: "api", provider: seen.provider, seen: admitted.seen }
-        : { kind: "api", provider: seen.provider };
-      await rows.retire(
-        agent.id,
-        request,
-        { ...API_ROUTE, title: titleOf(agent) },
-        () => admitted.guard() && read.unchanged(),
-      );
+      await rows.retire(agent.id, {
+        kind: "api",
+        provider: seen.provider,
+        ...(admitted.seen && { seen: admitted.seen }),
+        title: titleOf(agent),
+        current: () => admitted.guard() && read.unchanged(),
+      });
       return;
     }
-    if (!isProviderOn(agent.provider, settings)) return;
+    const choice = providerChoice(agent.provider, settings);
+    if (choice === "off") return;
     const background = await paseo.isBackground(agent);
     if (background && !settings.resumeBackground) return;
     if (overload && !(await overloadRetry())) return;
@@ -360,7 +354,7 @@ export function createResumer(options: {
       cli: source,
       evidence,
       background,
-      manual: providerChoice(seen.provider, settings) === "manual",
+      choice,
     };
     const written = await rows.plan(
       stop,
@@ -369,7 +363,7 @@ export function createResumer(options: {
       admitted.guard,
       titleOf(agent),
     );
-    if (written) await settingsRetirement.afterPlan(written, written.id === stop.id);
+    if (written) await settingsRetirement.afterPlan(written);
   }
 
   async function considerLiveStop(paseo: Paseo, offer: LiveStopOpportunity): Promise<void> {
@@ -391,7 +385,7 @@ export function createResumer(options: {
     marker: string | null,
   ): Promise<boolean> {
     if (!row || row.state !== "pending" || !marker) return false;
-    return rows.retire(agentId, { kind: "newer", seen: row, marker }, NEW_MESSAGE);
+    return rows.retire(agentId, { kind: "newer", seen: row, marker });
   }
 
   /** The timeline of a closed agent must not be read: on Paseo 0.18 and earlier that loads the agent again. */
@@ -447,7 +441,7 @@ export function createResumer(options: {
 
   async function forget(agentId: string): Promise<void> {
     const forgotten = sessions.forgotten(agentId);
-    await rows.retire(agentId, { kind: "archived" }, canceled("archived", "agent was archived"));
+    await rows.retire(agentId, { kind: "archived" });
     await forgotten;
   }
 
@@ -554,11 +548,7 @@ export function createResumer(options: {
   const ready = untilDone(async () => {
     for (const job of await recall()) {
       await rows
-        .retire(
-          job.agentId,
-          { kind: "interrupted", id: job.id, claimId: job.claimId },
-          { outcome: "interrupted" },
-        )
+        .retire(job.agentId, { kind: "interrupted", id: job.id, claimId: job.claimId })
         .catch(dropFailed);
     }
   });

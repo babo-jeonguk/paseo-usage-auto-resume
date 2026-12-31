@@ -159,7 +159,10 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
     rows: queued,
     sessions,
     trust,
-    settingsGuard: () => () => true,
+    readChoice: async (provider) => {
+      const read = await trust.read(provider);
+      return read && { ...read, current: () => true };
+    },
     readResumeSettings: async () => {
       trace.push("resume");
       return take(script.resume === undefined ? labs() : script.resume);
@@ -186,6 +189,7 @@ async function world(t: TestContext, row: ResumeJob, script: World = {}) {
         ? delivery.attempt(row, paseo, AT, "auto")
         : delivery.attempt(row, paseo, AT, "manual"),
     row: async () => (await store.list())[0] ?? null,
+    titles: async () => (await history.list()).map((entry) => entry.title),
     results: async () =>
       (await history.list()).map(
         (entry) =>
@@ -790,6 +794,22 @@ test("a provider turned off during the identity check before the claim cancels a
       assert.deepEqual(await w.results(), [
         mode === "manual" ? "canceled/provider_off (manual)" : "canceled/provider_off",
       ]);
+    }
+});
+
+test("a provider that is off cancels without a title before the agent is read, and with its title after", async (t) => {
+  for (const mode of ["auto", "manual"] as const)
+    for (const [offAt, title] of [
+      [1, null],
+      [2, "Fix CI"],
+    ] as const) {
+      let reads = 0;
+      const w = await world(t, job(), {
+        agents: [agent({ title: "Fix CI" })],
+        provider: () => provider({ disabledProviders: ++reads >= offAt ? ["codex"] : [] }),
+      });
+      assert.deepEqual(await w.attempt(mode), { result: "canceled", reason: "provider_off" });
+      assert.deepEqual([reads, await w.titles()], [offAt, [title]]);
     }
 });
 

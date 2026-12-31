@@ -1,13 +1,7 @@
 import type { PluginHookEvents, PluginTurnOutcome } from "@getpaseo/plugin/server";
 import type { UsageSource } from "../../shared/settings";
 import { isConnectionClosed, throwIfConnectionClosed } from "../paseo/connection";
-import {
-  isLater,
-  NEW_MESSAGE,
-  turnAction,
-  type TurnAction,
-  type TurnEvent,
-} from "../reservations/decisions";
+import { isLater, turnAction, type TurnAction, type TurnEvent } from "../reservations/decisions";
 import { detectLimitStop } from "./limit";
 import { detectOverloadStop } from "./overload";
 import type { AgentRead, Paseo } from "../paseo/paseo";
@@ -247,10 +241,9 @@ export function createLiveTurns(deps: {
     provider: string,
   ): Promise<TurnAction> => {
     const action = turnAction(row, agent, event, provider);
-    if (action.cancel && action.cancel.reason !== "new_message") {
-      await rows.retire(agentId, { kind: "turnPending", seen: row }, action.cancel);
-    }
-    if (action.clearSent) await rows.clearFinished(agentId, row);
+    if (action.cancel === "turn_finished")
+      await rows.retire(agentId, { kind: "turnPending", seen: row });
+    if (action.clearSent) await rows.retire(agentId, { kind: "turnSent", seen: row });
     return action;
   };
 
@@ -342,7 +335,7 @@ export function createLiveTurns(deps: {
         }
       : undefined;
     const markers = createMarkers({ seenRow, initialMarker, latestMarker }, (row, marker) =>
-      rows.retire(agentId, { kind: "newer", seen: row, marker }, NEW_MESSAGE),
+      rows.retire(agentId, { kind: "newer", seen: row, marker }),
     );
     const context: TurnContext = {
       paseo,

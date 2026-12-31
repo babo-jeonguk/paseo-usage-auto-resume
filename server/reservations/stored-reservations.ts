@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RescheduleResult, SetEnabledResult, SetNoteResult, Waiting } from "../../shared/rpc";
 import { resumeNowOnly, RETRY_DELAYS_MS, rescheduleWindow } from "../../shared/schedule";
-import { laterTime, type Outcome } from "./decisions";
+import { laterTime, providerOff, type Cancellation, type Outcome } from "./decisions";
 import type { HistoryStore } from "./history";
 import {
   canSwitch,
@@ -29,7 +29,7 @@ import {
   type Stop,
   type TurnSeen,
 } from "./reservation";
-import { providerChoice, type ProviderSettings } from "../../shared/settings";
+import { isProviderOn, providerChoice, type ProviderSettings } from "../../shared/settings";
 import { AccountDenied, type Account } from "../paseo/access";
 import type { AtWrite } from "../session/session-freshness";
 import type { LaunchContext } from "../session/session-launch";
@@ -56,6 +56,21 @@ type SendEnd =
   | { kind: "sent"; title: string | null; trigger?: "manual" }
   | { kind: "failed"; title: string | null; trigger?: "manual"; cause: unknown };
 
+export interface WrittenPlan {
+  readonly row: ResumeJob;
+  readonly proposedId: string;
+}
+
+interface SettingsAtRead {
+  readonly settings: ProviderSettings;
+  readonly current: AtWrite;
+}
+
+type ChoiceStop =
+  | { result: "changed" }
+  | { result: "canceled"; reason: Cancellation["reason"] }
+  | { result: "held" };
+
 export interface StoredReservations {
   list(): Promise<ResumeJob[]>;
   /** Reads the agent's row once: tells a scan to leave its stop alone, or gives the reservation it has now. */
@@ -69,22 +84,18 @@ export interface StoredReservations {
     origin: Origin,
     guard: AtWrite,
     title: string | null,
-  ): Promise<ResumeJob | null>;
-  retire(
-    agentId: string,
-    request: Exclude<Retire, { kind: "turnSent" }>,
-    outcome: Outcome,
-    guard?: AtWrite,
-  ): Promise<boolean>;
-  clearFinished(agentId: string, seen: ResumeJob | null): Promise<void>;
-  /** Applies the provider's choice to the reservation with this ID; `created` when it was just planned. */
-  follow(
-    agentId: string,
-    id: string,
-    settings: ProviderSettings,
-    current: AtWrite,
-    created?: boolean,
-  ): Promise<void>;
+  ): Promise<WrittenPlan | null>;
+  retire(agentId: string, request: Exclude<Retire, { kind: "providerOff" }>): Promise<boolean>;
+  applyListedChoices(jobs: readonly ResumeJob[], read: SettingsAtRead): Promise<void>;
+  /** Whether a switch that is off ended the reservation, so that no other one has to be read. */
+  applyPlannedSettings(plan: WrittenPlan, read: SettingsAtRead): Promise<boolean>;
+  /** Gives null, without writing, when the choice lets this attempt go on. */
+  stopForChoice(
+    checked: ResumeJob,
+    read: SettingsAtRead,
+    trigger: "manual" | undefined,
+    title: string | null,
+  ): Promise<ChoiceStop> | null;
   reroute(
     agentId: string,
     provider: string,
@@ -209,7 +220,7 @@ export function createStoredReservations(deps: {
     origin: Origin,
     guard: AtWrite,
     title: string | null,
-  ): Promise<ResumeJob | null> {
+  ): Promise<WrittenPlan | null> {
     const outcome = await transact<PlanFacts>(planned.agentId, (current, row) => {
       if (!guard()) return { kind: "leave", result: { ended: null, written: null } };
       const owned =
@@ -235,55 +246,102 @@ export function createStoredReservations(deps: {
     // The history must be written after `transact`, not inside it: every other change of a reservation would otherwise
     // wait for the history file.
     if (outcome.ended) await record(outcome.ended.row, { ...outcome.ended.outcome, title });
-    return outcome.written;
+    return outcome.written ? { row: outcome.written, proposedId: planned.id } : null;
   }
 
-  async function retire(
-    agentId: string,
-    request: Exclude<Retire, { kind: "turnSent" }>,
-    outcome: Outcome,
-    guard?: AtWrite,
-  ): Promise<boolean> {
-    const removed = await transact<ResumeJob | null>(agentId, (current) => {
-      if (guard && !guard()) return { kind: "leave", result: null };
-      const r = retirement(current, request);
-      if (r === "removed") return { kind: "end", ending: outcome, result: current };
-      if (r === "cleared") return { kind: "clearSent", result: null };
-      return { kind: "leave", result: null };
+  async function retire(agentId: string, request: Retire): Promise<boolean> {
+    const removed = await transact<{ row: ResumeJob; ending: Outcome } | null>(agentId, (row) => {
+      if ("current" in request && request.current && !request.current())
+        return { kind: "leave", result: null };
+      if (!row) return { kind: "leave", result: null };
+      const ending = retirement(row, request);
+      if (ending === "clearSent") return { kind: "clearSent", result: null };
+      if (ending === null) return { kind: "leave", result: null };
+      return { kind: "end", ending, result: { row, ending } };
     });
     if (!removed) return false;
+    const { row, ending } = removed;
     log(
-      outcome.outcome === "interrupted"
+      ending.outcome === "interrupted"
         ? `dropped interrupted continue for ${agentId}`
-        : `${outcome.outcome} ${agentId}: ${outcome.detail}`,
+        : `${ending.outcome} ${agentId}: ${ending.detail}`,
     );
-    await record(removed, outcome);
+    await record(row, ending);
     return true;
   }
 
-  async function clearFinished(agentId: string, seen: ResumeJob | null): Promise<void> {
-    await transact(agentId, (current) => {
-      if (retirement(current, { kind: "turnSent", seen }) === "cleared")
-        return { kind: "clearSent", result: undefined };
-      return { kind: "leave", result: undefined };
+  async function saveChoice(
+    observed: ResumeJob,
+    read: SettingsAtRead,
+    proposedId?: string,
+  ): Promise<void> {
+    await transact(observed.agentId, (row) => {
+      if (!read.current() || row?.id !== observed.id) return { kind: "leave", result: undefined };
+      const next = underChoice(row, providerChoice(row.provider, read.settings), proposedId);
+      if (!next) return { kind: "leave", result: undefined };
+      if (next.enabled !== row.enabled)
+        log(`${next.enabled ? "turned on" : "waiting for you"} ${observed.agentId}`);
+      return { kind: "save", job: next, result: undefined };
     });
   }
 
-  async function follow(
-    agentId: string,
-    id: string,
-    settings: ProviderSettings,
-    current: AtWrite,
-    created?: boolean,
+  async function applyListedChoices(
+    jobs: readonly ResumeJob[],
+    read: SettingsAtRead,
   ): Promise<void> {
-    await transact(agentId, (row) => {
-      if (!current() || row?.id !== id) return { kind: "leave", result: undefined };
-      const next = underChoice(row, providerChoice(row.provider, settings), created);
-      if (!next) return { kind: "leave", result: undefined };
-      if (next.enabled !== row.enabled)
-        log(`${next.enabled ? "turned on" : "waiting for you"} ${agentId}`);
-      return { kind: "save", job: next, result: undefined };
-    });
+    for (const job of jobs) {
+      if (job.state !== "pending") continue;
+      const choice = providerChoice(job.provider, read.settings);
+      if (choice === "off")
+        await retire(job.agentId, { kind: "providerOff", provider: job.provider, ...read });
+      else if (underChoice(job, choice)) await saveChoice(job, read);
+    }
+  }
+
+  async function applyPlannedSettings(plan: WrittenPlan, read: SettingsAtRead): Promise<boolean> {
+    const { row, proposedId } = plan;
+    if (
+      !isProviderOn(row.provider, read.settings) &&
+      (await retire(row.agentId, {
+        kind: "providerOff",
+        provider: row.provider,
+        id: row.id,
+        ...read,
+      }))
+    )
+      return true;
+    if (
+      !read.settings.resumeBackground &&
+      (await retire(row.agentId, { kind: "backgroundOff", id: row.id, current: read.current }))
+    )
+      return true;
+    await saveChoice(row, read, proposedId);
+    return false;
+  }
+
+  function stopForChoice(
+    checked: ResumeJob,
+    read: SettingsAtRead,
+    trigger: "manual" | undefined,
+    title: string | null,
+  ): Promise<ChoiceStop> | null {
+    const choice = providerChoice(checked.provider, read.settings);
+    if (choice === "off") {
+      const cancellation = { ...providerOff(checked.provider), title, trigger };
+      return retire(checked.agentId, {
+        kind: "checked",
+        checked,
+        cancellation,
+        current: read.current,
+      }).then((removed): ChoiceStop =>
+        removed ? { result: "canceled", reason: cancellation.reason } : { result: "changed" },
+      );
+    }
+    // The clean-up after a change to Manual may not have reached this reservation yet. A tick must stop even when the
+    // write loses: only a later check may use the newer choice.
+    if (!trigger && checked.enabled && underChoice(checked, choice)?.waitingForYou)
+      return saveChoice(checked, read).then((): ChoiceStop => ({ result: "held" }));
+    return null;
   }
 
   const unsavedRoutes = new Map<string, (row: ResumeJob) => ResumeJob | undefined>();
@@ -532,8 +590,9 @@ export function createStoredReservations(deps: {
     },
     plan,
     retire,
-    clearFinished,
-    follow,
+    applyListedChoices,
+    applyPlannedSettings,
+    stopForChoice,
     reroute,
     rerouteAgain,
     verifyHeld,
